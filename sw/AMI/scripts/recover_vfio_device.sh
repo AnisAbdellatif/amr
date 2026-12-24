@@ -269,7 +269,10 @@ rollback() {
 
 tmpdir=""
 cleanup() {
-  if [[ $? -ne 0 ]]; then
+  local rc=$?
+  trap '' HUP INT TERM PIPE
+  set +e
+  if [[ $rc -ne 0 ]]; then
     rollback
   fi
   if [[ -n "$tmpdir" ]]; then
@@ -278,7 +281,7 @@ cleanup() {
 }
 
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 1' HUP INT TERM PIPE
 
 if [[ "$VERIFY" -eq 1 ]]; then
   if ! command -v ami_tool >/dev/null 2>&1; then

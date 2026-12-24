@@ -7,10 +7,8 @@
 
 /* Standard includes */
 #include <sys/ioctl.h>
-#include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
-#include <dirent.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -131,6 +129,10 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;  /* last error is set by ami_open_cdev */
 
+	/* No reset of any card while this one is written */
+	if (ami_pci_lock(false) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
 	if (read_file(path, &img_data, &img_size) == AMI_STATUS_OK) {
 		calculate_md5(img_data, img_size, payload.pdi_md5);
 		payload.size = img_size;
@@ -165,7 +167,30 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 			ami_stop_watching_events(&evt_data);
 	}
 
+	ami_pci_unlock();
+
 	return ret;
+}
+
+/**
+ * find_ready() - Get a handle for a card that was reset.
+ * @dev: Pointer to device handle.
+ * @addr: PCI address of the device.
+ *
+ * Finding the cdev is not sufficient: the kernel driver's probe() binds
+ * successfully even when the AMC/GCQ bring-up inside it fails (e.g. because of
+ * a transient PCIe re-enumeration race when multiple cards are hot-plugged
+ * concurrently), leaving the device in PF_DEV_STATE_NO_AMC while still
+ * "present" on the bus. So check the driver-reported state too.
+ *
+ * Return: AMI_STATUS_OK if the device is READY.
+ */
+static int find_ready(ami_device **dev, const struct ami_pci_addr *addr)
+{
+	if (ami_dev_check_state(addr, true) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	return ami_dev_find_addr(dev, addr);
 }
 
 /*****************************************************************************/
@@ -209,14 +234,14 @@ int ami_prog_update_fpt(ami_device *dev, const char *path, uint8_t boot_device,
 }
 
 /*
- * Set the device boot partition.
+ * Set the device boot partition, with the lock held.
  *
  * FW triggers a full system POR via XilPM after selecting the partition.
  * The POR brings down the PCIe link, so every PF on the slot must be
  * removed from the PCI tree before the link goes down.  Sequence:
  *   1. Issue the ioctl (tells FW to select partition + trigger POR)
  *   2. Release our device handle (closes cdev fd)
- *   3. Remove all sibling PFs from the PCI tree via sysfs
+ *   3. Remove all PFs from the PCI tree via sysfs
  *   4. Wait for POR to complete
  *   5. Rescan the PCI bus
  *   6. Re-acquire the device handle
@@ -233,166 +258,108 @@ int ami_prog_update_fpt(ami_device *dev, const char *path, uint8_t boot_device,
 #define POR_REACQUIRE_RETRY_COUNT	(5)
 #define POR_REACQUIRE_RETRY_DELAY_MS	(2000)
 
-/*
- * /sys/bus/pci/rescan is a single, system-wide trigger - not scoped to any
- * one card's bus/bridge. Writing to it is a synchronous kernel call: the
- * write() does not return until the kernel has finished walking the PCI
- * tree and (re)allocating bridge resources for anything newly present.
- *
- * If two ami_tool processes each running device_boot for a different card
- * write to it at (or close to) the same time, the kernel can end up doing
- * two concurrent bus rescans that contend over the same upstream bridge's
- * resource window - this is what produces
- * "pcieport ...: bridge window ... can't assign; no space" and can leave
- * one card's re-enumeration in a bad state.
- *
- * Serialise just the rescan trigger itself (not the whole device_boot
- * call) across all processes on the host using an flock() on a fixed
- * lock file, so at most one process is ever inside the kernel's rescan
- * path at a time. Every other part of device_boot (remove, sleeps,
- * reacquire retries) remains fully concurrent across cards.
- */
-#define PCI_RESCAN_LOCK_FILE	"/var/lock/ami-pci-rescan.lock"
-
-static void pci_rescan_bus(void)
+static int device_boot(struct ami_device **dev, uint32_t partition)
 {
-	int lock_fd = AMI_INVALID_FD;
-	int rescan_fd = AMI_INVALID_FD;
-
-	lock_fd = open(PCI_RESCAN_LOCK_FILE, O_CREAT | O_RDWR, 0666);
-	if (lock_fd >= 0) {
-		/* Blocks here until any other process's rescan completes. */
-		flock(lock_fd, LOCK_EX);
-	}
-
-	rescan_fd = open("/sys/bus/pci/rescan", O_WRONLY);
-	if (rescan_fd >= 0) {
-		write(rescan_fd, "1", 1);
-		close(rescan_fd);
-	}
-
-	if (lock_fd >= 0) {
-		flock(lock_fd, LOCK_UN);
-		close(lock_fd);
-	}
-}
-
-static void pci_remove_all_pf(uint8_t bus, uint8_t dev_num)
-{
-	DIR *pci_dir = NULL;
-	struct dirent *entry = NULL;
-	unsigned int domain, bus_scan, dev_scan, fn_scan;
-	char path[256];
-	int fd;
-
-	pci_dir = opendir("/sys/bus/pci/devices");
-	if (!pci_dir)
-		return;
-
-	while ((entry = readdir(pci_dir)) != NULL) {
-		if (sscanf(entry->d_name, "%x:%x:%x.%x",
-				&domain, &bus_scan, &dev_scan, &fn_scan) != 4)
-			continue;
-
-		if (domain != 0 || bus_scan != bus || dev_scan != dev_num)
-			continue;
-
-		snprintf(path, sizeof(path),
-			"/sys/bus/pci/devices/%04x:%02x:%02x.%x/remove",
-			domain, bus_scan, dev_scan, fn_scan);
-
-		fd = open(path, O_WRONLY);
-		if (fd >= 0) {
-			write(fd, "1", 1);
-			close(fd);
-		}
-	}
-
-	closedir(pci_dir);
-}
-
-int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
-{
-	int ret = AMI_STATUS_ERROR;
+	int ret = AMI_STATUS_OK;
 	struct ami_ioc_data_payload payload = { 0 };
-	uint16_t saved_bdf = 0;
-	int cdev_fd = AMI_INVALID_FD;
+	struct ami_error_state err = { 0 };
+	struct ami_pci_addr addr = { 0 };
+	struct ami_pci_addr funcs[AMI_PCI_FUNCS_MAX] = { 0 };
+	int n_funcs = 0;
 	int attempt = 0;
-
-	if (!dev || !(*dev))
-		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (ami_open_cdev(*dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;
 
-	saved_bdf = (*dev)->bdf;
-	cdev_fd = (*dev)->cdev;
+	/* before the POR, while an error can still stop it */
+	addr = ami_dev_get_addr(*dev);
+	if (ami_pci_find_card(&addr, funcs, &n_funcs) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
 	payload.partition = partition;
 
 	errno = 0;
-	if (ioctl(cdev_fd, AMI_IOC_DEVICE_BOOT, &payload) == AMI_LINUX_STATUS_ERROR) {
+	if (ioctl((*dev)->cdev, AMI_IOC_DEVICE_BOOT, &payload) == AMI_LINUX_STATUS_ERROR)
 		return AMI_API_ERROR_M(
 			AMI_ERROR_EIO,
 			"errno %d (%s)",
 			errno,
 			strerror(errno)
 		);
-	} else {
+
+	/* Ioctl succeeded - POR is imminent. Release our device handle. */
+	ami_dev_delete(dev);
+
+	/*
+	 * Rescan the PCI bus so the host re-enumerates the device, then try to
+	 * re-acquire the device handle. If the device isn't READY yet
+	 * (link/firmware not fully up), retry rather than giving up after a
+	 * single fixed-length wait.
+	 */
+	for (attempt = 0; attempt < POR_REACQUIRE_RETRY_COUNT; attempt++) {
+		int removed = AMI_STATUS_OK;
+		int step = AMI_STATUS_ERROR;
+
 		/*
-		 * Ioctl succeeded — POR is imminent.
-		 * Release our device handle, then remove every PF on the slot
-		 * so no driver is still bound when the PCIe link drops.
+		 * Remove every PF on the slot: the first time so that no driver is
+		 * still bound when the PCIe link drops, later because a rescan
+		 * leaves a device alone that is there but not working.
 		 */
-		ami_dev_delete(dev);
-		pci_remove_all_pf(AMI_PCI_BUS(saved_bdf), AMI_PCI_DEV(saved_bdf));
+		for (int i = 0; i < n_funcs; i++) {
+			if (!ami_pci_present(&funcs[i]))
+				continue;
 
-		ami_msleep(POR_RESCAN_DELAY_MS);
+			step = ami_pci_remove(&funcs[i]);
+			ret = ami_keep_first(ret, step, &err);
 
-		/*
-		 * Rescan the PCI bus so the host re-enumerates the device, then
-		 * try to re-acquire the device handle. If the device isn't found
-		 * yet (link/firmware not fully up), retry rather than giving up
-		 * after a single fixed-length wait.
-		 *
-		 * Finding the cdev is not sufficient: the kernel driver's probe()
-		 * binds successfully even when the AMC/GCQ bring-up inside it
-		 * fails (e.g. because of a transient PCIe re-enumeration race
-		 * when multiple cards are hot-plugged concurrently), leaving the
-		 * device in PF_DEV_STATE_NO_AMC while still "present" on the bus.
-		 * Explicitly check the driver-reported state and keep retrying
-		 * the rescan cycle until the device is fully READY, rather than
-		 * declaring success as soon as the cdev shows up.
-		 */
-		for (attempt = 0; attempt < POR_REACQUIRE_RETRY_COUNT; attempt++) {
-			char state_buf[AMI_DEV_STATE_SIZE] = { 0 };
-
-			pci_rescan_bus();
-
-			ami_msleep(POR_POST_RESCAN_MS);
-
-			ret = ami_dev_find_next(dev, AMI_PCI_BUS(saved_bdf),
-				AMI_PCI_DEV(saved_bdf), AMI_PCI_FUNC(saved_bdf), NULL);
-
-			if (ret == AMI_STATUS_OK) {
-				if ((ami_dev_get_state(*dev, state_buf) == AMI_STATUS_OK) &&
-					(strcmp(state_buf, AMI_DEV_READY_STR) == 0)) {
-					break;
-				}
-
-				/*
-				 * Device is bound but not actually ready (e.g. NO_AMC
-				 * after a failed AMC/GCQ bring-up) - drop this handle
-				 * and retry the rescan cycle rather than returning a
-				 * false success.
-				 */
-				ami_dev_delete(dev);
-				ret = AMI_STATUS_ERROR;
-			}
-
-			if (attempt < (POR_REACQUIRE_RETRY_COUNT - 1))
-				ami_msleep(POR_REACQUIRE_RETRY_DELAY_MS);
+			if (step != AMI_STATUS_OK)
+				removed = step;
 		}
+
+		if (attempt == 0)
+			ami_msleep(POR_RESCAN_DELAY_MS);
+
+		step = ami_pci_rescan();
+		ret = ami_keep_first(ret, step, &err);
+
+		if (step != AMI_STATUS_OK)
+			break;
+
+		ami_msleep(POR_POST_RESCAN_MS);
+
+		/* the other functions may differ, this can be another image */
+		step = find_ready(dev, &addr);
+
+		if ((step == AMI_STATUS_OK) && (removed == AMI_STATUS_OK))
+			return AMI_STATUS_OK;
+
+		ret = ami_keep_first(ret, step, &err);
+		ami_dev_delete(dev);
+
+		if (attempt < (POR_REACQUIRE_RETRY_COUNT - 1))
+			ami_msleep(POR_REACQUIRE_RETRY_DELAY_MS);
 	}
+
+	ami_restore_error(&err);
+	return ret;
+}
+
+/*
+ * Set the device boot partition.
+ */
+int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
+{
+	int ret = AMI_STATUS_ERROR;
+
+	if (!dev || !(*dev))
+		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	if (ami_pci_lock(true) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	ret = device_boot(dev, partition);
+	ami_pci_unlock();
+
 	return ret;
 }
 
@@ -413,6 +380,9 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
+
+	if (ami_pci_lock(false) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
 
 	payload.src_device = src_device;
 	payload.src_part = src_part;
@@ -439,6 +409,8 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 
 	if (progress_handler && (evt_data.efd != AMI_INVALID_FD))
 		ami_stop_watching_events(&evt_data);
+
+	ami_pci_unlock();
 
 	return ret;
 }
@@ -494,6 +466,9 @@ int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
 
+	if (ami_pci_lock(false) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
 	data.boot_device = boot_device;
 	data.partition = num;
 	data.type = partition->type;
@@ -515,6 +490,8 @@ int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 	} else {
 		ret = AMI_STATUS_OK;
 	}
+
+	ami_pci_unlock();
 
 	return ret;
 }

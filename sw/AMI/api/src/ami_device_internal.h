@@ -16,13 +16,14 @@
 
 /* Private API includes */
 #include "ami_internal.h"
+#include "ami_pci.h"
 #include "ami_sensor_internal.h"
 
 /*****************************************************************************/
 /* Defines                                                                   */
 /*****************************************************************************/
 
-#define AMI_DEV_SYSFS_DIR	"/sys/bus/pci/drivers/ami/0000:%02x:%02x.%1x"
+#define AMI_DEV_SYSFS_DIR	"/sys/bus/pci/drivers/ami/%s"
 #define AMI_DEV_SYSFS_NODE	AMI_DEV_SYSFS_DIR "/%s"
 #define AMI_SYSFS_PATH_MAX	(256)
 #define AMI_SYSFS_STR_MAX	(256)
@@ -34,6 +35,7 @@
 /**
  * struct ami_device - represents a single PCI device
  * @bdf: device BDF
+ * @domain: PCI domain of the device
  * @cap_override: set by `ami_dev_request_access`, ignored by the driver
  * @cdev_num: character device number
  * @cdev: character device file handle (may be invalid)
@@ -41,9 +43,11 @@
  * @num_sensors: number of suported sensors (eg. vccint, 12v_pex, etc...)
  * @num_total_sensors: total number of sensors  (e.g. vccint temp, vccint power, etc...)
  * @sensors: list of supported sensors (head)
+ * @cdev_name: name of the character device file
  */
 struct ami_device {
 	uint16_t            bdf;
+	uint32_t            domain;
 	bool                cap_override;
 	int                 cdev_num;
 	int                 cdev;
@@ -57,6 +61,32 @@ struct ami_device {
 /*****************************************************************************/
 /* Private API function declarations                                         */
 /*****************************************************************************/
+
+/**
+ * ami_dev_get_addr() - Get the full PCI address of a device.
+ * @dev: Device handle.
+ *
+ * Return: The address.
+ */
+struct ami_pci_addr ami_dev_get_addr(const ami_device *dev);
+
+/**
+ * ami_dev_find_addr() - Find the device with exactly this PCI address.
+ * @dev: Pointer to device handle.
+ * @addr: Address; without a domain, only one such device may exist.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
+ */
+int ami_dev_find_addr(ami_device **dev, const struct ami_pci_addr *addr);
+
+/**
+ * ami_dev_check_state() - Check that the driver has a device up and running.
+ * @addr: Full PCI address of the device; no handle is needed.
+ * @ready: Must the device be READY? If not, any readable state will do.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
+ */
+int ami_dev_check_state(const struct ami_pci_addr *addr, bool ready);
 
 /*
  * ami_open_cdev() - Open a character device file if not already opened.

@@ -2,6 +2,8 @@
 /*
  * test_ami_device.c - Unit test file for ami_device.c
  *
+ * Finding, reloading and resetting a device is tested in test_ami_reset.c.
+ *
  * Copyright (c) 2023-2026 Advanced Micro Devices, Inc. All rights reserved.
  */
 
@@ -57,6 +59,15 @@ int __wrap_ami_get_driver_version(struct ami_version *ami_version)
 	return (int)mock();
 }
 
+volatile enum ami_error ami_last_error = AMI_ERROR_NONE;
+
+const char *ami_get_last_error(void)
+{
+	static char str[1] = { 0 };
+
+	return str;
+}
+
 int __wrap_ami_set_last_error(enum ami_error err, const char *ctxt, ...)
 {
 	check_expected(err);
@@ -71,33 +82,6 @@ uint16_t __wrap_ami_parse_bdf(const char *bdf)
 
 int __wrap_ami_sensor_discover(ami_device *dev)
 {
-	function_called();
-
-	if ((int)mock() == AMI_STATUS_OK) {
-		/* Create dummy data */
-		dev->num_sensors = 1;
-		dev->num_total_sensors = 4;
-
-		dev->sensors = malloc(sizeof(struct ami_sensor));
-
-		dev->sensors[0].next = NULL;
-		dev->sensors[0].sensor_data = malloc(sizeof(struct ami_sensor_internal));
-
-		dev->sensors[0].sensor_data->temp = malloc(sizeof(struct ami_sensor_data));
-		dev->sensors[0].sensor_data->temp->next = NULL;
-
-		dev->sensors[0].sensor_data->power = malloc(sizeof(struct ami_sensor_data));
-		dev->sensors[0].sensor_data->power->next = NULL;
-
-		dev->sensors[0].sensor_data->current = malloc(sizeof(struct ami_sensor_data));
-		dev->sensors[0].sensor_data->current->next = NULL;
-
-		dev->sensors[0].sensor_data->voltage = malloc(sizeof(struct ami_sensor_data));
-		dev->sensors[0].sensor_data->voltage->next = NULL;
-
-		return AMI_STATUS_OK;
-	}
-
 	return AMI_STATUS_ERROR;
 }
 
@@ -311,113 +295,9 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 	return (int)mock();
 }
 
-ssize_t __wrap_readlink(const char *restrict pathname, char *restrict buf,
-		size_t bufsiz)
-{
-	return (ssize_t)mock();
-}
-
-char *__wrap_dirname(char *path)
-{
-	return "";
-}
-
-char *__wrap_basename(char *path)
-{
-	return "";
-}
-
-unsigned int __wrap_sleep(unsigned int seconds)
-{
-	return 0;
-}
-
-off_t __wrap_lseek(int fd, off_t offset, int whence)
-{
-	return (off_t)mock();
-}
-
 /*****************************************************************************/
 /* Tests                                                                     */
 /*****************************************************************************/
-
-void test_happy_ami_dev_find_next(void **state)
-{
-	ami_device *dev = NULL;
-
-	/* Happy path - specify PF */
-	will_return(__wrap_getline, "2");
-	will_return(__wrap_getline, "c1:00.1 1 2");
-	will_return(__wrap_getline, "c1:00.0 2 3");
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MAJOR);
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MINOR);
-	will_return(__wrap_ami_get_driver_version, AMI_STATUS_OK);
-	assert_int_equal(
-		ami_dev_find_next(&dev, AMI_ANY_DEV, AMI_ANY_DEV, 0, NULL),
-		AMI_STATUS_OK
-	);
-	assert_non_null(dev);
-	assert_int_equal(dev->cdev_num, 2);
-	assert_int_equal(dev->hwmon_num, 3);
-	assert_int_equal(dev->bdf, AMI_MK_BDF(0xC1, 0x00, 0x00));
-
-	ami_dev_delete(&dev);
-	assert_null(dev);
-
-	/* Happy path - specify bus */
-	will_return(__wrap_getline, "1");
-	will_return(__wrap_getline, "c1:00.0 1 2");
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MAJOR);
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MINOR);
-	will_return(__wrap_ami_get_driver_version, AMI_STATUS_OK);
-	assert_int_equal(
-		ami_dev_find_next(&dev, 0xC1, AMI_ANY_DEV, AMI_ANY_DEV, NULL),
-		AMI_STATUS_OK
-	);
-	assert_non_null(dev);
-	assert_int_equal(dev->cdev_num, 1);
-	assert_int_equal(dev->hwmon_num, 2);
-	assert_int_equal(dev->bdf, AMI_MK_BDF(0xC1, 0x00, 0x00));
-
-	ami_dev_delete(&dev);
-	assert_null(dev);
-
-	/* Happy path - specify device */
-	will_return(__wrap_getline, "1");
-	will_return(__wrap_getline, "c1:00.0 1 2");
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MAJOR);
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MINOR);
-	will_return(__wrap_ami_get_driver_version, AMI_STATUS_OK);
-	assert_int_equal(
-		ami_dev_find_next(&dev, AMI_ANY_DEV, 0x00, AMI_ANY_DEV, NULL),
-		AMI_STATUS_OK
-	);
-	assert_non_null(dev);
-	assert_int_equal(dev->cdev_num, 1);
-	assert_int_equal(dev->hwmon_num, 2);
-	assert_int_equal(dev->bdf, AMI_MK_BDF(0xC1, 0x00, 0x00));
-
-	ami_dev_delete(&dev);
-	assert_null(dev);
-
-	/* Happy path - specify bus, device, and function */
-	will_return(__wrap_getline, "1");
-	will_return(__wrap_getline, "c1:00.0 1 2");
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MAJOR);
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MINOR);
-	will_return(__wrap_ami_get_driver_version, AMI_STATUS_OK);
-	assert_int_equal(
-		ami_dev_find_next(&dev, 0xC1, 0x00, 0x00, NULL),
-		AMI_STATUS_OK
-	);
-	assert_non_null(dev);
-	assert_int_equal(dev->cdev_num, 1);
-	assert_int_equal(dev->hwmon_num, 2);
-	assert_int_equal(dev->bdf, AMI_MK_BDF(0xC1, 0x00, 0x00));
-
-	ami_dev_delete(&dev);
-	assert_null(dev);
-}
 
 void test_fail_ami_dev_find_next(void **state)
 {
@@ -427,7 +307,7 @@ void test_fail_ami_dev_find_next(void **state)
 	/* Failure path - could not allocate memory for device */
 	WRAPPER_ACTION(FAIL, calloc);
 	will_return(__wrap_getline, "1");
-	will_return(__wrap_getline, "c1:00.0 1 2");
+	will_return(__wrap_getline, "0000:c1:00.0 1 2");
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_ENOMEM);
 	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MAJOR);
@@ -534,27 +414,6 @@ void test_fail_ami_dev_find_next(void **state)
 	assert_null(dev);
 }
 
-void test_happy_ami_dev_find(void **state)
-{
-	ami_device *dev = NULL;
-
-	/* Happy path - find a device with the previously identified BDF */
-	will_return(__wrap_ami_parse_bdf, AMI_MK_BDF(0xC1, 0x00, 0x00));
-	will_return(__wrap_getline, "1");
-	will_return(__wrap_getline, "c1:00.0 1 2");
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MAJOR);
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MINOR);
-	will_return(__wrap_ami_get_driver_version, AMI_STATUS_OK);
-	assert_int_equal(
-		ami_dev_find("", &dev),
-		AMI_STATUS_OK
-	);
-	assert_non_null(dev);
-
-	ami_dev_delete(&dev);
-	assert_null(dev);
-}
-
 void test_fail_ami_dev_find(void **state)
 {
 	ami_device *dev = NULL;
@@ -566,29 +425,6 @@ void test_fail_ami_dev_find(void **state)
 		ami_dev_find("", NULL),
 		AMI_STATUS_ERROR
 	);
-	assert_null(dev);
-}
-
-void test_happy_ami_dev_bringup(void **state)
-{
-	ami_device *dev = NULL;
-
-	/* Happy path - find a device and setup sensors */
-	expect_function_call(__wrap_ami_sensor_discover);
-	will_return(__wrap_ami_sensor_discover, AMI_STATUS_OK);
-	will_return(__wrap_ami_parse_bdf, AMI_MK_BDF(0xC1, 0x00, 0x00));
-	will_return(__wrap_getline, "1");
-	will_return(__wrap_getline, "c1:00.0 1 2");
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MAJOR);
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MINOR);
-	will_return(__wrap_ami_get_driver_version, AMI_STATUS_OK);
-	assert_int_equal(
-		ami_dev_bringup("", &dev),
-		AMI_STATUS_OK
-	);
-	assert_non_null(dev);
-
-	ami_dev_delete(&dev);
 	assert_null(dev);
 }
 
@@ -641,47 +477,6 @@ void test_fail_ami_dev_request_access(void **state)
 	);
 }
 
-void test_happy_ami_dev_pci_reload(void **state)
-{
-	ami_device *dev = NULL;
-
-	dev = calloc(1, sizeof(ami_device));
-	assert_non_null(dev);
-	dev->bdf = AMI_MK_BDF(0xC1, 0x00, 0x00);
-
-	/* Happy path - Device handle given */
-	dev->cdev = AMI_INVALID_FD;
-	WRAPPER_ACTION_C(OK, open, 2);
-	WRAPPER_ACTION_C(OK, close, 2);
-	WRAPPER_ACTION_C(OK, write, 2);
-	/* Set values for ami_dev_find_next */
-	will_return(__wrap_getline, "1");
-	will_return(__wrap_getline, "c1:00.0 2 3");
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MAJOR);
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MINOR);
-	will_return(__wrap_ami_get_driver_version, AMI_STATUS_OK);
-	assert_int_equal(
-		ami_dev_pci_reload(&dev, NULL),
-		AMI_STATUS_OK
-	);
-	assert_non_null(dev);
-	assert_int_equal(dev->cdev_num, 2);
-	assert_int_equal(dev->hwmon_num, 3);
-	assert_int_equal(dev->bdf, AMI_MK_BDF(0xC1, 0x00, 0x00));
-
-	/* Happy path - BDF string given */
-	WRAPPER_ACTION_C(OK, open, 2);
-	WRAPPER_ACTION_C(OK, close, 2);
-	WRAPPER_ACTION_C(OK, write, 2);
-	will_return(__wrap_ami_parse_bdf, AMI_MK_BDF(0xC1, 0x00, 0x00));
-	assert_int_equal(
-		ami_dev_pci_reload(NULL, "c1:00.0"),
-		AMI_STATUS_OK
-	);
-
-	free(dev);
-}
-
 void test_fail_ami_dev_pci_reload(void **state)
 {
 	ami_device *dev = NULL;
@@ -716,54 +511,8 @@ void test_fail_ami_dev_pci_reload(void **state)
 	);
 }
 
-void test_happy_ami_dev_hot_reset(void **state)
-{
-	ami_device *dev = NULL;
-
-	dev = calloc(1, sizeof(ami_device));
-	assert_non_null(dev);
-	dev->bdf = AMI_MK_BDF(0xC1, 0x00, 0x00);
-	dev->cdev = AMI_INVALID_FD;
-
-	/*
-	 * open+close for PCI config
-	 * open+close for PCI remove
-	 * open+close for PCI rescan
-	 * 2 writes for PCI remove+rescan
-	 * 1 read + 2 writes for reset
-	 */
-
-	/* Happy path */
-	WRAPPER_ACTION_C(OK, open, 3);
-	WRAPPER_ACTION_C(OK, close, 3);
-	WRAPPER_ACTION(OK, read);
-	will_return(__wrap_read, "");
-	WRAPPER_ACTION_C(OK, write, 4);
-	will_return_count(__wrap_lseek, 0, 3);
-	will_return(__wrap_readlink, 0);
-	/* Set values for ami_dev_find_next */
-	will_return(__wrap_getline, "1");
-	will_return(__wrap_getline, "c1:00.0 2 3");
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MAJOR);
-	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MINOR);
-	will_return(__wrap_ami_get_driver_version, AMI_STATUS_OK);
-	assert_int_equal(
-		ami_dev_hot_reset(&dev),
-		AMI_STATUS_OK
-	);
-
-	free(dev);
-}
-
 void test_fail_ami_dev_hot_reset(void **state)
 {
-	ami_device *dev = NULL;
-
-	dev = calloc(1, sizeof(ami_device));
-	assert_non_null(dev);
-	dev->bdf = AMI_MK_BDF(0xC1, 0x00, 0x00);
-	dev->cdev = AMI_INVALID_FD;
-
 	/* Invalid `dev` argument */
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
@@ -771,160 +520,6 @@ void test_fail_ami_dev_hot_reset(void **state)
 		ami_dev_hot_reset(NULL),
 		AMI_STATUS_ERROR
 	);
-
-	/* ami_dev_get_pci_port fails */
-	will_return(__wrap_readlink, AMI_LINUX_STATUS_ERROR);
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_ERET);
-	assert_int_equal(
-		ami_dev_hot_reset(&dev),
-		AMI_STATUS_ERROR
-	);
-
-	/* config open fails */
-	WRAPPER_ACTION(FAIL, open);
-	will_return(__wrap_readlink, 0);
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EBADF);
-	assert_int_equal(
-		ami_dev_hot_reset(&dev),
-		AMI_STATUS_ERROR
-	);
-
-	/* pci_remove fails */
-	WRAPPER_ACTION_C(OK, open, 2);
-	WRAPPER_ACTION_C(OK, close, 2);
-	WRAPPER_ACTION(FAIL, write);
-	will_return(__wrap_readlink, 0);
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
-	assert_int_equal(
-		ami_dev_hot_reset(&dev),
-		AMI_STATUS_ERROR
-	);
-	assert_null(dev);
-	dev = calloc(1, sizeof(ami_device));
-	dev->bdf = AMI_MK_BDF(0xC1, 0x00, 0x00);
-	dev->cdev = AMI_INVALID_FD;
-
-	/* first lseek fails */
-	WRAPPER_ACTION_C(OK, open, 2);
-	WRAPPER_ACTION_C(OK, close, 2);
-	WRAPPER_ACTION(OK, write);
-	will_return(__wrap_readlink, 0);
-	will_return(__wrap_lseek, AMI_LINUX_STATUS_ERROR);
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
-	assert_int_equal(
-		ami_dev_hot_reset(&dev),
-		AMI_STATUS_ERROR
-	);
-	assert_null(dev);
-	dev = calloc(1, sizeof(ami_device));
-	dev->bdf = AMI_MK_BDF(0xC1, 0x00, 0x00);
-	dev->cdev = AMI_INVALID_FD;
-
-	/* first read fails */
-	WRAPPER_ACTION_C(OK, open, 2);
-	WRAPPER_ACTION_C(OK, close, 2);
-	WRAPPER_ACTION(OK, write);
-	WRAPPER_ACTION(FAIL, read);
-	will_return(__wrap_readlink, 0);
-	will_return(__wrap_lseek, AMI_LINUX_STATUS_OK);
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
-	assert_int_equal(
-		ami_dev_hot_reset(&dev),
-		AMI_STATUS_ERROR
-	);
-	assert_null(dev);
-	dev = calloc(1, sizeof(ami_device));
-	dev->bdf = AMI_MK_BDF(0xC1, 0x00, 0x00);
-	dev->cdev = AMI_INVALID_FD;
-
-	/* second lseek fails */
-	WRAPPER_ACTION_C(OK, open, 2);
-	WRAPPER_ACTION_C(OK, close, 2);
-	WRAPPER_ACTION(OK, write);
-	WRAPPER_ACTION(OK, read);
-	will_return(__wrap_read, "");
-	will_return(__wrap_readlink, 0);
-	will_return(__wrap_lseek, AMI_LINUX_STATUS_OK);
-	will_return(__wrap_lseek, AMI_LINUX_STATUS_ERROR);
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
-	assert_int_equal(
-		ami_dev_hot_reset(&dev),
-		AMI_STATUS_ERROR
-	);
-	assert_null(dev);
-	dev = calloc(1, sizeof(ami_device));
-	dev->bdf = AMI_MK_BDF(0xC1, 0x00, 0x00);
-	dev->cdev = AMI_INVALID_FD;
-
-	/* first write fails */
-	WRAPPER_ACTION_C(OK, open, 2);
-	WRAPPER_ACTION_C(OK, close, 2);
-	WRAPPER_ACTION_C(CMOCKA, write, 2);
-	will_return(__wrap_write, OK);
-	will_return(__wrap_write, FAIL);
-	WRAPPER_ACTION(OK, read);
-	will_return(__wrap_read, "");
-	will_return(__wrap_readlink, 0);
-	will_return_count(__wrap_lseek, AMI_LINUX_STATUS_OK, 2);
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
-	assert_int_equal(
-		ami_dev_hot_reset(&dev),
-		AMI_STATUS_ERROR
-	);
-	assert_null(dev);
-	dev = calloc(1, sizeof(ami_device));
-	dev->bdf = AMI_MK_BDF(0xC1, 0x00, 0x00);
-	dev->cdev = AMI_INVALID_FD;
-
-	/* third lseek fails */
-	WRAPPER_ACTION_C(OK, open, 2);
-	WRAPPER_ACTION_C(OK, close, 2);
-	WRAPPER_ACTION_C(OK, write, 2);
-	WRAPPER_ACTION(OK, read);
-	will_return(__wrap_read, "");
-	will_return(__wrap_readlink, 0);
-	will_return_count(__wrap_lseek, AMI_LINUX_STATUS_OK, 2);
-	will_return(__wrap_lseek, AMI_LINUX_STATUS_ERROR);
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
-	assert_int_equal(
-		ami_dev_hot_reset(&dev),
-		AMI_STATUS_ERROR
-	);
-	assert_null(dev);
-	dev = calloc(1, sizeof(ami_device));
-	dev->bdf = AMI_MK_BDF(0xC1, 0x00, 0x00);
-	dev->cdev = AMI_INVALID_FD;
-
-	/* second write fails */
-	WRAPPER_ACTION_C(OK, open, 2);
-	WRAPPER_ACTION_C(OK, close, 2);
-	WRAPPER_ACTION_C(CMOCKA, write, 3);
-	will_return_count(__wrap_write, OK, 2);
-	will_return(__wrap_write, FAIL);
-	WRAPPER_ACTION(OK, read);
-	will_return(__wrap_read, "");
-	will_return(__wrap_readlink, 0);
-	will_return_count(__wrap_lseek, AMI_LINUX_STATUS_OK, 3);
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
-	assert_int_equal(
-		ami_dev_hot_reset(&dev),
-		AMI_STATUS_ERROR
-	);
-	assert_null(dev);
-	dev = calloc(1, sizeof(ami_device));
-	dev->bdf = AMI_MK_BDF(0xC1, 0x00, 0x00);
-	dev->cdev = AMI_INVALID_FD;
-
-	free(dev);
 }
 
 void test_happy_ami_dev_read_uuid(void **state)
@@ -937,6 +532,29 @@ void test_happy_ami_dev_read_uuid(void **state)
 	WRAPPER_ACTION(OK, open);
 	WRAPPER_ACTION(OK, close);
 	will_return(__wrap_read, "84b455ddf4566d48b0118c3f375e4cbc");
+	assert_int_equal(
+		ami_dev_read_uuid(&dev, buf),
+		AMI_STATUS_OK
+	);
+	assert_string_equal(buf, "84b455ddf4566d48b0118c3f375e4cbc");
+
+	/* Happy path - the string ends at the newline, whatever was in the buffer */
+	memset(buf, 'x', sizeof(buf));
+	WRAPPER_ACTION(OK, read);
+	WRAPPER_ACTION(OK, open);
+	WRAPPER_ACTION(OK, close);
+	will_return(__wrap_read, "84b455dd\n");
+	assert_int_equal(
+		ami_dev_read_uuid(&dev, buf),
+		AMI_STATUS_OK
+	);
+	assert_string_equal(buf, "84b455dd");
+
+	memset(buf, 'x', sizeof(buf));
+	WRAPPER_ACTION(OK, read);
+	WRAPPER_ACTION(OK, open);
+	WRAPPER_ACTION(OK, close);
+	will_return(__wrap_read, "84b455ddf4566d48b0118c3f375e4cbc\n");
 	assert_int_equal(
 		ami_dev_read_uuid(&dev, buf),
 		AMI_STATUS_OK
@@ -962,6 +580,18 @@ void test_fail_ami_dev_read_uuid(void **state)
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
 	assert_int_equal(
 		ami_dev_read_uuid(&dev, NULL),
+		AMI_STATUS_ERROR
+	);
+
+	/* Failure path - the driver has no uuid */
+	WRAPPER_ACTION(OK, read);
+	WRAPPER_ACTION(OK, open);
+	WRAPPER_ACTION(OK, close);
+	will_return(__wrap_read, "\n");
+	expect_function_call(__wrap_ami_set_last_error);
+	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_ERET);
+	assert_int_equal(
+		ami_dev_read_uuid(&dev, buf),
 		AMI_STATUS_ERROR
 	);
 }
@@ -1485,19 +1115,6 @@ void test_fail_ami_dev_get_amc_version(void **state)
 	);
 }
 
-void test_happy_ami_dev_get_pci_port(void **state)
-{
-	ami_device dev = { 0 };
-	char buf[AMI_DEV_PCI_PORT_SIZE] = { 0 };
-
-	/* Happy path */
-	will_return(__wrap_readlink, AMI_LINUX_STATUS_OK);
-	assert_int_equal(
-		ami_dev_get_pci_port(&dev, buf),
-		AMI_STATUS_OK
-	);
-}
-
 void test_fail_ami_dev_get_pci_port(void **state)
 {
 	ami_device dev = { 0 };
@@ -1765,79 +1382,17 @@ void test_fail_read_sysfs(void **state)
 	);
 }
 
-/* Using `ami_dev_pci_reload` to test `pci_remove` */
-void test_fail_pci_remove(void **state)
-{
-	/* open fails */
-	WRAPPER_ACTION(FAIL, open);
-	will_return(__wrap_ami_parse_bdf, AMI_MK_BDF(0xC1, 0x00, 0x00));
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EBADF);
-	assert_int_equal(
-		ami_dev_pci_reload(NULL, "c1:00.0"),
-		AMI_STATUS_ERROR
-	);
-
-	/* write fails */
-	WRAPPER_ACTION(OK, open);
-	WRAPPER_ACTION(FAIL, write);
-	WRAPPER_ACTION(OK, close);
-	will_return(__wrap_ami_parse_bdf, AMI_MK_BDF(0xC1, 0x00, 0x00));
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
-	assert_int_equal(
-		ami_dev_pci_reload(NULL, "c1:00.0"),
-		AMI_STATUS_ERROR
-	);
-}
-
-/* Using `ami_dev_pci_reload` to test `pci_rescan` */
-void test_fail_pci_rescan(void **state)
-{
-	/* open fails */
-	WRAPPER_ACTION_C(CMOCKA, open, 2);
-	will_return(__wrap_open, OK);
-	will_return(__wrap_open, FAIL);
-	WRAPPER_ACTION(OK, write);
-	will_return(__wrap_ami_parse_bdf, AMI_MK_BDF(0xC1, 0x00, 0x00));
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EBADF);
-	assert_int_equal(
-		ami_dev_pci_reload(NULL, "c1:00.0"),
-		AMI_STATUS_ERROR
-	);
-
-	/* write fails */
-	WRAPPER_ACTION_C(OK, open, 2);
-	WRAPPER_ACTION_C(OK, close, 2);
-	WRAPPER_ACTION_C(CMOCKA, write, 2);
-	will_return(__wrap_write, OK);
-	will_return(__wrap_write, FAIL);
-	will_return(__wrap_ami_parse_bdf, AMI_MK_BDF(0xC1, 0x00, 0x00));
-	expect_function_call(__wrap_ami_set_last_error);
-	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
-	assert_int_equal(
-		ami_dev_pci_reload(NULL, "c1:00.0"),
-		AMI_STATUS_ERROR
-	);
-}
-
 /*****************************************************************************/
 
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
-		cmocka_unit_test(test_happy_ami_dev_find_next),
 		cmocka_unit_test(test_fail_ami_dev_find_next),
-		cmocka_unit_test(test_happy_ami_dev_find),
 		cmocka_unit_test(test_fail_ami_dev_find),
-		cmocka_unit_test(test_happy_ami_dev_bringup),
 		cmocka_unit_test(test_fail_ami_dev_bringup),
 		cmocka_unit_test(test_happy_ami_dev_request_access),
 		cmocka_unit_test(test_fail_ami_dev_request_access),
-		cmocka_unit_test(test_happy_ami_dev_pci_reload),
 		cmocka_unit_test(test_fail_ami_dev_pci_reload),
-		cmocka_unit_test(test_happy_ami_dev_hot_reset),
 		cmocka_unit_test(test_fail_ami_dev_hot_reset),
 		cmocka_unit_test(test_happy_ami_dev_read_uuid),
 		cmocka_unit_test(test_fail_ami_dev_read_uuid),
@@ -1861,7 +1416,6 @@ int main(void)
 		cmocka_unit_test(test_fail_ami_dev_get_name),
 		cmocka_unit_test(test_happy_ami_dev_get_amc_version),
 		cmocka_unit_test(test_fail_ami_dev_get_amc_version),
-		cmocka_unit_test(test_happy_ami_dev_get_pci_port),
 		cmocka_unit_test(test_fail_ami_dev_get_pci_port),
 		cmocka_unit_test(test_happy_ami_dev_get_pci_bdf),
 		cmocka_unit_test(test_fail_ami_dev_get_pci_bdf),
@@ -1874,8 +1428,6 @@ int main(void)
 		cmocka_unit_test(test_happy_close_cdev),
 		cmocka_unit_test(test_fail_close_cdev),
 		cmocka_unit_test(test_fail_read_sysfs),
-		cmocka_unit_test(test_fail_pci_remove),
-		cmocka_unit_test(test_fail_pci_rescan),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

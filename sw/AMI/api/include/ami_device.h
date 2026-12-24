@@ -116,8 +116,8 @@ enum AMI_PCIE_DEVICE_ID {
  * attached to the AMI driver. Upon success, it populates all necessary
  * fields in the device struct that gets passed into this function. This
  * can then be used as a device handle to all other API calls that need it.
- * If no device is found, or the end of list has been reached an error is
- * returned and the `dev` parameter is not modified.
+ * If no device is found, the end of list has been reached, or the device cannot
+ * be set up, an error is returned and `*dev` is still NULL.
  *
  * Note that `prev` must not be a handle to a device which was deleted.
  *
@@ -148,9 +148,10 @@ int ami_dev_find_next(ami_device **dev, int b, int d, int f, ami_device *prev);
  * and returns the handle if successful. No extra logic or setup is
  * performed. For a higher level function, see `ami_dev_bringup`.
  *
- * The format of the BDF string is "bb:dd.f" where bb is the bus,
- * dd is the device, and f is the function. This is automatically
- * converted to a numeric representation internally
+ * The format of the BDF string is "[dddd:]bb:dd.f" where dddd is the PCI
+ * domain, bb is the bus, dd is the device, and f is the function (all
+ * hexadecimal). Anything that is not a complete, valid address is refused, and
+ * so is an address without a domain that exists in several domains.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
  */
@@ -160,6 +161,8 @@ int ami_dev_find(const char *bdf, ami_device **dev);
  * ami_dev_bringup() - Find a device and perform additional setup logic on it.
  * @bdf: Human readable BDF of the device to search for.
  * @dev: Pointer to device handle.
+ *
+ * On error, `*dev` is still NULL and there is nothing to delete.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
  */
@@ -188,16 +191,29 @@ int ami_dev_request_access(ami_device *dev);
 /**
  * ami_dev_pci_reload() - Remove a device from the PCI tree and rescan the bus.
  * @dev: Device handle.
- * @bdf: Device BDF.
+ * @bdf: Device BDF, see `ami_dev_find` for the format.
  *
  * This function accepts either a device handle or a BDF string for the device
  * to be reloaded. If a device handle is given, an attempt is made to update
  * the handle once the reload is complete. If both arguments are provided,
  * an error will be returned. Unlike the other reloading functions, here
  * we allow a string BDF to be given in case a device is no longer attached
- * to the AMI driver and must be recovered. It is important that you
+ * to the AMI driver and must be recovered. If it is missing from the PCI tree,
+ * the bus is rescanned first to find it. It is important that you
  * do not have any open device handles pointing to the same device - this
  * could lead to stability issues!
+ *
+ * It is an error if a function of the card does not come back, if the driver
+ * does not take the device again, or if the device was READY before and is not
+ * any more.
+ *
+ * After an error, `*dev` is either a valid handle (the old one or a new one),
+ * which must still be deleted with `ami_dev_delete`, or NULL.
+ *
+ * Only one reload, reset or device boot runs on a host at a time, and none
+ * while a card is being flashed. This function waits up to two minutes for the
+ * others and then fails, with the device untouched. Meanwhile, SIGINT, SIGTERM
+ * and SIGHUP are blocked for the calling thread and take effect at the end.
  *
  * This function requires sudo/root permissions.
  *
@@ -213,6 +229,18 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf);
  * re-initialise it once the hot reset is complete. It is important that you
  * do not have any other open device handles pointing to the same device - this
  * could lead to stability issues!
+ *
+ * It is an error if a function of the card does not come back, if the driver
+ * does not take the device again, or if the device was READY before and is not
+ * any more.
+ *
+ * After an error, `*dev` is either a valid handle (the old one or a new one),
+ * which must still be deleted with `ami_dev_delete`, or NULL.
+ *
+ * Only one reload, reset or device boot runs on a host at a time, and none
+ * while a card is being flashed. This function waits up to two minutes for the
+ * others and then fails, with the device untouched. Meanwhile, SIGINT, SIGTERM
+ * and SIGHUP are blocked for the calling thread and take effect at the end.
  *
  * This function requires sudo/root permissions.
  *
@@ -233,6 +261,8 @@ int ami_dev_set_amc_debug_level(ami_device *dev, enum ami_amc_debug_level level)
  * ami_dev_read_uuid() - Read the logic uuid sysfs node.
  * @dev: Device handle.
  * @buf: Buffer to hold output string.
+ *
+ * A device whose AMC is not running has no logic uuid; this is an error.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
  */

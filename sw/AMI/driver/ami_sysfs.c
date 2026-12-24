@@ -100,6 +100,34 @@ static ssize_t logic_uuid_show(struct device		*dev,
 }
 static DEVICE_ATTR_RO(logic_uuid);
 
+/**
+ * base_show() - Sysfs read callback.
+ * @dev: Device this attribute belongs to.
+ * @da: Pointer to device attribute struct.
+ * @buf: Output character buffer.
+ *
+ * Return: Number of bytes written to output buffer.
+ */
+static ssize_t base_show(struct device			*dev,
+			 struct device_attribute	*da,
+			 char				*buf)
+{
+	int ret = 0;
+	struct pf_dev_struct *pf_dev = NULL;
+
+	if (!dev || !da || !buf)
+		return -EINVAL;
+
+	pf_dev = get_pf_dev_entry(dev, PF_DEV_CACHE_DEV);
+	if (!pf_dev)
+		return -ENODEV;
+
+	ret = sprintf(buf, "%s\n", pf_dev->base->name);
+	put_pf_dev_entry(pf_dev);
+	return ret;
+}
+static DEVICE_ATTR_RO(base);
+
 /*
  * NOTE: We create the below sysfs attributes because on some systems (RHEL),
  * the pre-existing sysfs nodes (current_link_speed, current_link_width, etc...)
@@ -794,6 +822,7 @@ static DEVICE_MFG_ATTR(mfg_capability, read_mfg_field, SYSFS_MFG_CAPABILITY);
  */
 static const struct device_attribute *mgmt_attrs[] = {
 	&dev_attr_logic_uuid,
+	&dev_attr_base,
 	&dev_attr_link_speed_max,
 	&dev_attr_link_speed_current,
 	&dev_attr_link_width_max,

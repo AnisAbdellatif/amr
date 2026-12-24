@@ -20,6 +20,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <pthread.h>
 #include <sys/mman.h>
 
 /* Shared memory magic number from AMC firmware */
@@ -27,281 +28,164 @@
 
 /*
  * The pending response queue and CID allocator are per-context (stored in
- * gcq_metal_ctx, reached via gcq_userspace_pending()/gcq_userspace_cid_counter()).
+ * gcq_metal_ctx, reached via gcq_userspace_pending()).
  * Keeping them per-device means command IDs and out-of-order completions never
  * cross between devices, so separate devices can be probed on separate threads
- * concurrently without a shared lock. Within a single context the ordering is
- * unchanged from the previous global implementation.
+ * concurrently without a shared lock. Within a context the heartbeat thread and
+ * the callers share them, under the lock of the queue.
  */
 
-static void add_to_pending_queue(gcq_metal_ctx *ctx, struct com_queue_entry *resp);
-static int ami_gcq_drain_cq_hardware(gcq_metal_ctx *ctx);
-
-static int pending_queue_has_cid(struct gcq_pending_queue *pq, uint16_t cid)
-{
-    for (int i = 0; i < pq->count; i++) {
-        if (pq->responses[i].hdr.cid == cid)
-            return 1;
-    }
-    return 0;
-}
-
-/* Drop responses for commands that already completed (cid <= max_cid). */
-static void purge_pending_cid_le(gcq_metal_ctx *ctx, uint16_t max_cid)
+uint16_t ami_gcq_allocate_cid(gcq_metal_ctx *ctx)
 {
     struct gcq_pending_queue *pq = gcq_userspace_pending(ctx);
-    int w = 0;
+    uint16_t cid = 0;
+    int tries;
+
+    if (!pq)
+        return 1;
+
+    pthread_mutex_lock(&pq->lock);
+
+    /* Skip 0 and every ID that still waits for a reply. */
+    for (tries = 0; tries < GCQ_NUM_CIDS; tries++) {
+        cid = ++pq->last_cid;
+        if ((cid != 0) && (pq->cid_state[cid] == GCQ_CID_FREE))
+            break;
+    }
+
+    pq->cid_state[cid] = GCQ_CID_WAITING;
+    pthread_mutex_unlock(&pq->lock);
+
+    return cid;
+}
+
+/* Remove the reply with this CID from the queue; resp_out may be NULL. */
+static bool take_reply(struct gcq_pending_queue *pq, uint16_t cid,
+                       struct com_queue_entry *resp_out)
+{
+    for (int i = 0; i < pq->count; i++) {
+        if (pq->responses[i].hdr.cid != cid)
+            continue;
+
+        if (resp_out)
+            *resp_out = pq->responses[i];
+
+        pq->count--;
+        memmove(&pq->responses[i], &pq->responses[i + 1],
+                (pq->count - i) * sizeof(pq->responses[0]));
+        return true;
+    }
+
+    return false;
+}
+
+void ami_gcq_free_cid(gcq_metal_ctx *ctx, uint16_t cid)
+{
+    struct gcq_pending_queue *pq = gcq_userspace_pending(ctx);
 
     if (!pq)
         return;
 
-    for (int i = 0; i < pq->count; i++) {
-        if (pq->responses[i].hdr.cid > max_cid)
-            pq->responses[w++] = pq->responses[i];
+    pthread_mutex_lock(&pq->lock);
+
+    if (pq->cid_state[cid] == GCQ_CID_ANSWERED) {
+        (void)take_reply(pq, cid, NULL);
+        pq->cid_state[cid] = GCQ_CID_FREE;
+    } else {
+        /* The reply may still come: keep the ID until then. */
+        pq->cid_state[cid] = GCQ_CID_ABANDONED;
     }
-    pq->count = w;
+
+    pthread_mutex_unlock(&pq->lock);
 }
 
-/* Read every completion currently in the hardware CQ into the pending queue. */
-static void drain_hardware_cq_to_pending(gcq_metal_ctx *ctx)
+/*
+ * Read every completion currently in the hardware CQ (4 slots) and park the
+ * ones a command waits for. Replies nobody waits for (late or posted twice) are
+ * dropped. The caller holds the lock.
+ *
+ * Return: the result of the read that ended it.
+ */
+static uint32_t collect_replies(gcq_metal_ctx *ctx, struct gcq_pending_queue *pq)
 {
     struct com_queue_entry resp;
     uint32_t resp_size;
     uint32_t result;
-
-    if (!ctx)
-        return;
 
     while (1) {
         resp_size = sizeof(resp);
         result = gcq_userspace_read(ctx, (uint8_t *)&resp, &resp_size, 0);
         if (result != GCQ_ERRORS_NONE)
+            return result;
+
+        switch (pq->cid_state[resp.hdr.cid]) {
+        case GCQ_CID_WAITING:
+            if (pq->count >= GCQ_MAX_PENDING_RESPONSES) {
+                fprintf(stderr, "[GCQ] WARNING: Pending queue full (%d), dropping response CID %u\n",
+                        pq->count, resp.hdr.cid);
+                break;
+            }
+            pq->responses[pq->count++] = resp;
+            pq->cid_state[resp.hdr.cid] = GCQ_CID_ANSWERED;
             break;
-        add_to_pending_queue(ctx, &resp);
+
+        case GCQ_CID_ABANDONED:
+            pq->cid_state[resp.hdr.cid] = GCQ_CID_FREE;
+            break;
+
+        default:
+            break;
+        }
     }
 }
 
-uint16_t ami_gcq_allocate_cid(gcq_metal_ctx *ctx)
-{
-    uint16_t *counter = gcq_userspace_cid_counter(ctx);
-
-    if (!counter)
-        return 1;
-
-    /* Atomic: within a context the heartbeat thread and the caller thread can
-     * both allocate CIDs; keep the increment race-free. */
-    return __atomic_fetch_add(counter, 1, __ATOMIC_RELAXED);
-}
-
-void ami_gcq_free_cid(uint16_t cid)
-{
-    /* Simple implementation - just increment counter */
-    (void)cid;
-}
-
-/**
- * Check if a response with the given CID exists in the pending queue
- * If found, copy it to resp_out and remove it from the queue
- */
-static int check_pending_queue(gcq_metal_ctx *ctx, uint16_t expected_cid,
-                               struct com_queue_entry *resp_out)
+void ami_gcq_collect_replies(gcq_metal_ctx *ctx)
 {
     struct gcq_pending_queue *pq = gcq_userspace_pending(ctx);
 
     if (!pq)
-        return -1;
-
-    for (int i = 0; i < pq->count; i++) {
-        if (pq->responses[i].hdr.cid == expected_cid) {
-            /* Found matching response - copy it out */
-            memcpy(resp_out, &pq->responses[i], sizeof(*resp_out));
-
-            /* Remove from queue by shifting remaining entries */
-            for (int j = i; j < pq->count - 1; j++) {
-                pq->responses[j] = pq->responses[j + 1];
-            }
-            pq->count--;
-
-            return 0;  /* Success */
-        }
-    }
-    return -1;  /* Not found */
-}
-
-/**
- * Add a response to the pending queue (ignore duplicate CIDs).
- */
-static void add_to_pending_queue(gcq_metal_ctx *ctx, struct com_queue_entry *resp)
-{
-    struct gcq_pending_queue *pq = gcq_userspace_pending(ctx);
-
-    if (!pq || !resp)
         return;
 
-    /* Firmware may post the same completion more than once; keep the first copy. */
-    if (pending_queue_has_cid(pq, resp->hdr.cid))
-        return;
-
-    /* Background heartbeat completions are fire-and-forget — never queue them */
-    if (resp->hdr.cid == GCQ_HEARTBEAT_CID)
-        return;
-
-    if (pq->count < GCQ_MAX_PENDING_RESPONSES) {
-        memcpy(&pq->responses[pq->count], resp, sizeof(*resp));
-        pq->count++;
-        return;
-    }
-
-    /* Queue full: discard stale low-CID entries, then append. */
-    if (pq->count > 0) {
-        uint16_t min_cid = pq->responses[0].hdr.cid;
-
-        for (int i = 1; i < pq->count; i++) {
-            if (pq->responses[i].hdr.cid < min_cid)
-                min_cid = pq->responses[i].hdr.cid;
-        }
-        purge_pending_cid_le(ctx, min_cid);
-    }
-
-    if (pq->count < GCQ_MAX_PENDING_RESPONSES) {
-        memcpy(&pq->responses[pq->count], resp, sizeof(*resp));
-        pq->count++;
-    } else {
-        fprintf(stderr, "[GCQ] WARNING: Pending queue full (%d), dropping response CID %u\n",
-                pq->count, resp->hdr.cid);
-    }
+    pthread_mutex_lock(&pq->lock);
+    (void)collect_replies(ctx, pq);
+    pthread_mutex_unlock(&pq->lock);
 }
 
 /**
  * Wait for GCQ response with specific CID
  *
- * CRITICAL FIX: This function now properly consumes ALL responses from the GCQ,
- * not just the expected one. Non-matching responses are stored in a pending queue
- * to prevent the firmware's completion queue from filling up.
+ * CRITICAL: every completion in the hardware CQ is consumed, not just the
+ * expected one; the others are parked for the command they belong to. Never
+ * sleep while the CQ still has data - that was wedging AMI Proxy
+ * (BIM ERROR 0x03030000) mid-transfer around packet 11+.
  */
 int ami_gcq_wait_response(gcq_metal_ctx *ctx, uint16_t expected_cid,
                           struct com_queue_entry *resp_out, uint32_t timeout_ms)
 {
+    struct gcq_pending_queue *pq = gcq_userspace_pending(ctx);
     struct timespec start, now;
-    uint32_t result;
-    struct com_queue_entry resp;
-    uint32_t resp_size;
     uint64_t elapsed_ms;
 
-    if (!ctx || !resp_out) {
+    if (!pq || !resp_out) {
         return -1;
-    }
-
-    /* First check if the response is already in the pending queue */
-    if (check_pending_queue(ctx, expected_cid, resp_out) == 0) {
-        purge_pending_cid_le(ctx, expected_cid);
-        return 0;
-    }
-
-    /* Pull in any completions already sitting in the hardware CQ */
-    drain_hardware_cq_to_pending(ctx);
-    if (check_pending_queue(ctx, expected_cid, resp_out) == 0) {
-        purge_pending_cid_le(ctx, expected_cid);
-        return 0;
     }
 
     clock_gettime(CLOCK_MONOTONIC, &start);
 
     while (1) {
-        /*
-         * Drain every completion currently in the hardware CQ (4 slots).
-         * Never sleep while CQ still has data — that was wedging AMI Proxy
-         * (BIM ERROR 0x03030000) mid-transfer around packet 11+.
-         */
-        for (;;) {
-            resp_size = sizeof(resp);
-            result = gcq_userspace_read(ctx, (uint8_t *)&resp, &resp_size, 0);
+        uint32_t result;
+        bool found;
 
-            if (result != GCQ_ERRORS_NONE)
-                break;
+        pthread_mutex_lock(&pq->lock);
+        result = collect_replies(ctx, pq);
+        found = take_reply(pq, expected_cid, resp_out);
+        pthread_mutex_unlock(&pq->lock);
 
-            if (resp.hdr.cid == expected_cid) {
-                memcpy(resp_out, &resp, sizeof(*resp_out));
-                purge_pending_cid_le(ctx, expected_cid);
-                return 0;
-            }
-
-            if (resp.hdr.cid == GCQ_HEARTBEAT_CID)
-                continue;
-
-            add_to_pending_queue(ctx, &resp);
-        }
-
-        if (check_pending_queue(ctx, expected_cid, resp_out) == 0) {
-            purge_pending_cid_le(ctx, expected_cid);
+        if (found)
             return 0;
-        }
 
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        elapsed_ms = (now.tv_sec - start.tv_sec) * 1000 +
-                     (now.tv_nsec - start.tv_nsec) / 1000000;
-
-        if (elapsed_ms >= timeout_ms) {
-            ami_gcq_drain_cq_hardware(ctx);
-            return -1;
-        }
-
-        usleep(100);  /* Poll every 100us instead of 1ms for faster response */
-    }
-
-    return -1;
-}
-
-/**
- * Wait for one PDI/GCQ response (strict sequential CIDs).
- *
- * Does not use the pending queue — a stale queued CID could make the host
- * think a chunk completed while completions still occupy the 4-slot CQ.
- */
-int ami_gcq_wait_response_pdi(gcq_metal_ctx *ctx, uint16_t expected_cid,
-                              struct com_queue_entry *resp_out, uint32_t timeout_ms)
-{
-    struct timespec start, now;
-    struct com_queue_entry resp;
-    uint32_t resp_size;
-    uint32_t result;
-    uint16_t last_stale_cid = 0;
-    uint64_t elapsed_ms;
-
-    if (!ctx || !resp_out)
-        return -1;
-
-    clock_gettime(CLOCK_MONOTONIC, &start);
-
-    while (1) {
-        resp_size = sizeof(resp);
-        result = gcq_userspace_read(ctx, (uint8_t *)&resp, &resp_size, 500);
-
-        if (result == GCQ_ERRORS_NONE) {
-            if (resp.hdr.cid == expected_cid) {
-                memcpy(resp_out, &resp, sizeof(*resp_out));
-                gcq_userspace_cq_drain(ctx, NULL);
-                return 0;
-            }
-
-            /*
-             * Consume stale completions (already advanced consumed on read).
-             * Never cq_purge() here — that can skip the matching CID still in
-             * the ring and wedge AMI proxy (BIM ERROR 0x03030000).
-             */
-            if (resp.hdr.cid != last_stale_cid) {
-                fprintf(stderr,
-                        "[GCQ] PDI: ignoring stale CID %u (waiting for %u)\n",
-                        resp.hdr.cid, expected_cid);
-                last_stale_cid = resp.hdr.cid;
-            }
-            continue;
-        }
-
-        if (result != GCQ_ERRORS_CONSUMER_NO_DATA_RECEIVED &&
-            result != GCQ_ERRORS_TIMEOUT) {
-            fprintf(stderr,
-                    "[GCQ] PDI: read error %u waiting for CID %u\n",
+        if (result != GCQ_ERRORS_CONSUMER_NO_DATA_RECEIVED) {
+            fprintf(stderr, "[GCQ] Read error %u waiting for CID %u\n",
                     result, expected_cid);
             return -1;
         }
@@ -310,81 +194,11 @@ int ami_gcq_wait_response_pdi(gcq_metal_ctx *ctx, uint16_t expected_cid,
         elapsed_ms = (now.tv_sec - start.tv_sec) * 1000 +
                      (now.tv_nsec - start.tv_nsec) / 1000000;
 
-        if (elapsed_ms >= timeout_ms) {
-            fprintf(stderr,
-                    "[GCQ] PDI timeout waiting for CID %u\n",
-                    expected_cid);
-            gcq_userspace_cq_drain(ctx, NULL);
+        if (elapsed_ms >= timeout_ms)
             return -1;
-        }
+
+        usleep(100);  /* Poll every 100us instead of 1ms for faster response */
     }
-}
-
-/**
- * Clear stale GCQ responses left in the pending queue after chunked transfers.
- */
-void ami_gcq_flush_pending_responses(gcq_metal_ctx *ctx)
-{
-    struct gcq_pending_queue *pq = gcq_userspace_pending(ctx);
-
-    if (pq && pq->count > 0) {
-        fprintf(stderr, "[GCQ] Flushing %d stale pending response(s)\n",
-                pq->count);
-        pq->count = 0;
-    }
-}
-
-void ami_gcq_reset_session(gcq_metal_ctx *ctx)
-{
-    uint16_t *counter = gcq_userspace_cid_counter(ctx);
-
-    if (counter)
-        *counter = 1;
-
-    ami_gcq_flush_pending_responses(ctx);
-}
-
-void ami_gcq_drain_after_chunk(gcq_metal_ctx *ctx)
-{
-    gcq_userspace_cq_drain(ctx, NULL);
-}
-
-/* Drain hardware CQ so a failed/aborted transfer cannot wedge the 4-slot ring. */
-static int ami_gcq_drain_cq_hardware(gcq_metal_ctx *ctx)
-{
-    struct com_queue_entry resp;
-    uint32_t resp_size;
-    uint32_t result;
-    int drained = 0;
-
-    if (!ctx)
-        return 0;
-
-    while (drained < 64) {
-        resp_size = sizeof(resp);
-        result = gcq_userspace_read(ctx, (uint8_t *)&resp, &resp_size, 0);
-        if (result != GCQ_ERRORS_NONE)
-            break;
-        drained++;
-    }
-
-    return drained;
-}
-
-void ami_gcq_purge_cq_completions(gcq_metal_ctx *ctx)
-{
-    int total = 0;
-    int round;
-
-    if (!ctx)
-        return;
-
-    ami_gcq_flush_pending_responses(ctx);
-    for (round = 0; round < 8; round++) {
-        total += ami_gcq_drain_cq_hardware(ctx);
-        gcq_userspace_cq_drain(ctx, NULL);
-    }
-    (void)total; /* Suppress unused warning */
 }
 
 /**
@@ -424,14 +238,14 @@ int ami_gcq_send_identify(gcq_metal_ctx *ctx,
     if (result != GCQ_ERRORS_NONE) {
         fprintf(stderr, "[GCQ] IDENTIFY write failed: %u\n", result);
         gcq_userspace_pause_heartbeat(ctx, false);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Wait for response */
     if (ami_gcq_wait_response(ctx, cid, &resp, 5000) != 0) {
         gcq_userspace_pause_heartbeat(ctx, false);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
@@ -441,7 +255,7 @@ int ami_gcq_send_identify(gcq_metal_ctx *ctx,
     /* Check result */
     if (resp.rcode != AMC_PROXY_RESULT_SUCCESS) {
         fprintf(stderr, "[GCQ] IDENTIFY failed with rcode %u\n", resp.rcode);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
@@ -453,7 +267,7 @@ int ami_gcq_send_identify(gcq_metal_ctx *ctx,
     if (amc_ver_patch)
         *amc_ver_patch = (uint8_t)((resp.payload[0] >> 16) & 0xFF);
 
-    ami_gcq_free_cid(cid);
+    ami_gcq_free_cid(ctx, cid);
     return 0;
 }
 
@@ -484,17 +298,17 @@ int ami_gcq_send_heartbeat(gcq_metal_ctx *ctx)
     /* Send request — full 512-byte SQ slot like legacy gcq_write() */
     result = gcq_userspace_write(ctx, (uint8_t *)&req, 512, 1000);
     if (result != GCQ_ERRORS_NONE) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Wait for response */
     if (ami_gcq_wait_response(ctx, cid, &resp, 1000) != 0) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
-    ami_gcq_free_cid(cid);
+    ami_gcq_free_cid(ctx, cid);
     return (resp.rcode == AMC_PROXY_RESULT_SUCCESS) ? 0 : -1;
 }
 
@@ -557,7 +371,7 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
     if (result != GCQ_ERRORS_NONE) {
         fprintf(stderr, "[GET_SDR] ERROR: gcq_userspace_write failed: %d\n", result);
         free(sdr_buffer);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
@@ -566,7 +380,7 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
     if (ami_gcq_wait_response(ctx, cid, &resp, sdr_timeout) != 0) {
         fprintf(stderr, "[GET_SDR] ERROR: No response from firmware\n");
         free(sdr_buffer);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
@@ -577,13 +391,13 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
         if (resp.rcode == AMC_PROXY_RESULT_INVALID_VALUE ||
             resp.rcode == AMC_PROXY_RESULT_GET_REQUEST_FAILED) {
             free(sdr_buffer);
-            ami_gcq_free_cid(cid);
+            ami_gcq_free_cid(ctx, cid);
             return 1;  /* Return 1 to indicate "not supported" (not an error) */
         }
         /* Genuine firmware error */
         fprintf(stderr, "[GET_SDR] ERROR: Firmware returned error code %d (repo_type=%d)\n", resp.rcode, repo_type);
         free(sdr_buffer);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
@@ -598,7 +412,7 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
     if (!bar0) {
         fprintf(stderr, "[GET_SDR] ERROR: Cannot get BAR0 pointer\n");
         free(sdr_buffer);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
@@ -622,7 +436,7 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
     if (completion_code != SDR_CODE_OP_SUCCESS) {  /* 1 = success */
         fprintf(stderr, "[GET_SDR] ERROR: SDR completion code %d (expected 1)\n", completion_code);
         free(sdr_buffer);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
@@ -633,7 +447,7 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
     ret = ami_parse_sdr(sdr_buffer + 1, SDR_RESP_LEN - 1, repo_out);  /* Skip only completion code */
 
     free(sdr_buffer);
-    ami_gcq_free_cid(cid);
+    ami_gcq_free_cid(ctx, cid);
     return ret;
 }
 
@@ -670,25 +484,25 @@ int ami_gcq_eeprom_read(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_t
     /* Send command */
     result = gcq_userspace_write(ctx, (uint8_t *)&req, 512, 5000);
     if (result != GCQ_ERRORS_NONE) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Wait for response */
     if (ami_gcq_wait_response(ctx, cid, &resp, 5000) != 0) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     if (resp.rcode != AMC_PROXY_RESULT_SUCCESS) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Read EEPROM data from shared memory */
     void *bar0 = gcq_userspace_get_bar0(ctx);
     if (!bar0) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
@@ -700,7 +514,7 @@ int ami_gcq_eeprom_read(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_t
     }
     __sync_synchronize();
 
-    ami_gcq_free_cid(cid);
+    ami_gcq_free_cid(ctx, cid);
     return 0;
 }
 
@@ -751,17 +565,17 @@ int ami_gcq_eeprom_write(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_
     /* Send command */
     result = gcq_userspace_write(ctx, (uint8_t *)&req, 512, 5000);
     if (result != GCQ_ERRORS_NONE) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Wait for response */
     if (ami_gcq_wait_response(ctx, cid, &resp, 5000) != 0) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
-    ami_gcq_free_cid(cid);
+    ami_gcq_free_cid(ctx, cid);
     return (resp.rcode == AMC_PROXY_RESULT_SUCCESS) ? 0 : -1;
 }
 
@@ -800,25 +614,25 @@ int ami_gcq_module_read(gcq_metal_ctx *ctx, uint8_t device_id, uint8_t page,
     /* Send command */
     result = gcq_userspace_write(ctx, (uint8_t *)&req, 512, 5000);
     if (result != GCQ_ERRORS_NONE) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Wait for response */
     if (ami_gcq_wait_response(ctx, cid, &resp, 5000) != 0) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     if (resp.rcode != AMC_PROXY_RESULT_SUCCESS) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Read module data from shared memory */
     void *bar0 = gcq_userspace_get_bar0(ctx);
     if (!bar0) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
@@ -830,7 +644,7 @@ int ami_gcq_module_read(gcq_metal_ctx *ctx, uint8_t device_id, uint8_t page,
     }
     __sync_synchronize();
 
-    ami_gcq_free_cid(cid);
+    ami_gcq_free_cid(ctx, cid);
     return 0;
 }
 
@@ -883,17 +697,17 @@ int ami_gcq_module_write(gcq_metal_ctx *ctx, uint8_t device_id, uint8_t page,
     /* Send command */
     result = gcq_userspace_write(ctx, (uint8_t *)&req, 512, 5000);
     if (result != GCQ_ERRORS_NONE) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Wait for response */
     if (ami_gcq_wait_response(ctx, cid, &resp, 5000) != 0) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
-    ami_gcq_free_cid(cid);
+    ami_gcq_free_cid(ctx, cid);
     return (resp.rcode == AMC_PROXY_RESULT_SUCCESS) ? 0 : -1;
 }
 
@@ -929,7 +743,7 @@ int ami_gcq_device_boot(gcq_metal_ctx *ctx, uint32_t partition)
     result = gcq_userspace_write(ctx, (uint8_t *)&req, 512, 5000);
     if (result != GCQ_ERRORS_NONE) {
         fprintf(stderr, "[DEVICE_BOOT] ERROR: gcq_write failed: %u\n", result);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
@@ -946,7 +760,7 @@ int ami_gcq_device_boot(gcq_metal_ctx *ctx, uint32_t partition)
      * after this returns to stop background threads before PCIe link drops.
      */
 
-    ami_gcq_free_cid(cid);
+    ami_gcq_free_cid(ctx, cid);
 
     return 0;
 }
@@ -1081,7 +895,7 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
      */
     if (chunk_size_kb == 0) {
         fprintf(stderr, "[%s] ERROR: invalid chunk_size_kb (0)\n", op_name);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
     req.pdi_payload.chunk_size = chunk_size_kb;
@@ -1099,31 +913,27 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
                 "[%s] ERROR: live-load requires GCQ opcode 0xA (got 0x%X); "
                 "rebuild and install libami.so\n",
                 op_name, (unsigned)opcode);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
-    /* Drain CQ periodically to prevent queue overflow - do this BEFORE write, no delays */
-    if (chunk_num % 4 == 0) {
-        gcq_userspace_cq_drain(ctx, NULL);
-    }
+    ami_gcq_collect_replies(ctx);
 
     /* Send command with extended timeout for programming operations */
     uint32_t write_timeout_ms = is_last_chunk ? 300000 : 60000;  /* 5 min for last chunk, 1 min otherwise */
     result = gcq_userspace_write(ctx, (uint8_t *)&req, 512, write_timeout_ms);
     if (result != GCQ_ERRORS_NONE) {
         fprintf(stderr, "[%s] ERROR: gcq_write failed for chunk %u: %u\n", op_name, chunk_num, result);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Wait for response with longer timeout for programming operations */
     struct com_queue_entry resp;
-    if (ami_gcq_wait_response_pdi(ctx, cid, &resp, 180000) != 0) {
+    if (ami_gcq_wait_response(ctx, cid, &resp, 180000) != 0) {
         fprintf(stderr, "[%s] ERROR: Timeout waiting for chunk %u (CID %u)\n",
                 op_name, chunk_num, cid);
-        gcq_userspace_cq_drain(ctx, NULL);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
@@ -1137,12 +947,9 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
         else
             fprintf(stderr, "[%s] ERROR: Chunk %u failed with rcode=%u\n",
                     op_name, chunk_num, resp.rcode);
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
-
-    /* Drain at most one lap of the 4-slot CQ; never snap producer index here */
-    gcq_userspace_cq_drain(ctx, NULL);
 
     /*
      * Pace APC work — legacy kernel driver blocked inside one ioctl per chunk.
@@ -1168,7 +975,7 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
 
     (void)gcq_userspace_wait_idle(ctx, 60000);
 
-    ami_gcq_free_cid(cid);
+    ami_gcq_free_cid(ctx, cid);
 
     /* Call progress callback if provided */
     if (progress_cb) {
@@ -1290,17 +1097,17 @@ int ami_gcq_partition_copy(gcq_metal_ctx *ctx, uint32_t src_device, uint32_t src
     /* Send command */
     result = gcq_userspace_write(ctx, (uint8_t *)&req, 512, 30000);  /* Long timeout for copy */
     if (result != GCQ_ERRORS_NONE) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Wait for response - partition copy can take several minutes */
     if (ami_gcq_wait_response(ctx, cid, &resp, 600000) != 0) {  /* 10 minute timeout */
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
-    ami_gcq_free_cid(cid);
+    ami_gcq_free_cid(ctx, cid);
     return (resp.rcode == AMC_PROXY_RESULT_SUCCESS) ? 0 : -1;
 }
 
@@ -1331,16 +1138,16 @@ int ami_gcq_fpt_partition(gcq_metal_ctx *ctx, uint32_t boot_device)
     /* Send command */
     result = gcq_userspace_write(ctx, (uint8_t *)&req, 512, 30000);
     if (result != GCQ_ERRORS_NONE) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Wait for response */
     if (ami_gcq_wait_response(ctx, cid, &resp, 60000) != 0) {
-        ami_gcq_free_cid(cid);
+        ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
-    ami_gcq_free_cid(cid);
+    ami_gcq_free_cid(ctx, cid);
     return (resp.rcode == AMC_PROXY_RESULT_SUCCESS) ? 0 : -1;
 }

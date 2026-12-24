@@ -213,9 +213,8 @@ struct gcq_metal_ctx_internal
     uint32_t        amc_wait_sec;    /* Max seconds to wait for AMC ready */
 
     /* Per-context GCQ session state (isolates devices for concurrent probing).
-     * next_cid: command-ID allocator for this device.
-     * pending:  out-of-order completions read from this device's CQ. */
-    uint16_t                 next_cid;
+     * pending: command IDs in use and out-of-order completions read from this
+     * device's CQ. */
     struct gcq_pending_queue pending;
 
     uint32_t        ulLowerFirewall;
@@ -226,11 +225,6 @@ struct gcq_metal_ctx_internal
 struct gcq_pending_queue *gcq_userspace_pending(gcq_metal_ctx *ctx)
 {
     return ctx ? &ctx->pending : NULL;
-}
-
-uint16_t *gcq_userspace_cid_counter(gcq_metal_ctx *ctx)
-{
-    return ctx ? &ctx->next_cid : NULL;
 }
 
 static bool gcq_amc_magic_valid(uint32_t magic)
@@ -826,7 +820,7 @@ static void *gcq_heartbeat_thread(void *arg)
                 if (wr != GCQ_ERRORS_NONE) {
                     syslog(LOG_ERR, "Failed to get the heartbeat msg!");
                     gcq_heartbeat_raise_event(GCQ_HEARTBEAT_EVENT_EXPIRED, ctx);
-                    ami_gcq_free_cid(cid);
+                    ami_gcq_free_cid(ctx, cid);
                     fail_count++;
                 } else {
                     wait_rc = ami_gcq_wait_response(ctx, cid, &resp,
@@ -835,7 +829,7 @@ static void *gcq_heartbeat_thread(void *arg)
                         syslog(LOG_ERR, "Failed to get the heartbeat msg!");
                         gcq_heartbeat_raise_event(GCQ_HEARTBEAT_EVENT_EXPIRED,
                                                   ctx);
-                        ami_gcq_free_cid(cid);
+                        ami_gcq_free_cid(ctx, cid);
                         fail_count++;
                     } else {
                         response_id = resp.payload[0];
@@ -848,7 +842,7 @@ static void *gcq_heartbeat_thread(void *arg)
                         } else {
                             fail_count = 0;
                         }
-                        ami_gcq_free_cid(cid);
+                        ami_gcq_free_cid(ctx, cid);
                     }
                 }
 
@@ -1001,7 +995,6 @@ uint32_t gcq_userspace_create_context(gcq_metal_ctx **ctx_out, int uio_num, bool
     ctx->log_running       = false;
     ctx->last_log_index    = 0;
     ctx->amc_wait_sec      = AMC_READY_MAX_WAIT_SEC;
-    ctx->next_cid          = 1;    /* pending.count is 0 via calloc */
 
     /* Initialize mutex */
     if (pthread_mutex_init(&ctx->lock, NULL) != 0) {
@@ -1009,6 +1002,13 @@ uint32_t gcq_userspace_create_context(gcq_metal_ctx **ctx_out, int uio_num, bool
         return GCQ_ERRORS_INVALID_INSTANCE;
     }
     if (pthread_mutex_init(&ctx->log_drain_lock, NULL) != 0) {
+        pthread_mutex_destroy(&ctx->lock);
+        free(ctx);
+        return GCQ_ERRORS_INVALID_INSTANCE;
+    }
+
+    if (pthread_mutex_init(&ctx->pending.lock, NULL) != 0) {
+        pthread_mutex_destroy(&ctx->log_drain_lock);
         pthread_mutex_destroy(&ctx->lock);
         free(ctx);
         return GCQ_ERRORS_INVALID_INSTANCE;
@@ -1656,6 +1656,7 @@ uint32_t gcq_userspace_destroy_context(gcq_metal_ctx *ctx)
     /* Destroy mutex */
     pthread_mutex_destroy(&ctx->lock);
     pthread_mutex_destroy(&ctx->log_drain_lock);
+    pthread_mutex_destroy(&ctx->pending.lock);
 
     /* Free context */
     free(ctx);
@@ -1855,84 +1856,6 @@ uint32_t gcq_userspace_pause_heartbeat(gcq_metal_ctx *ctx, bool pause)
         return GCQ_ERRORS_INVALID_ARG;
 
     ctx->hb_paused = pause;
-    return GCQ_ERRORS_NONE;
-}
-
-/**
- * Discard all completions currently in the hardware CQ (non-blocking).
- */
-/**
- * Read and discard completions visible in the CQ (non-blocking, no index snap).
- *
- * Unlike cq_purge(), this only consumes entries where produced != consumed.
- * Snapping consumed to the producer register can drop a valid completion
- * that was already in the ring (host then hangs; FW CQ fills -> proxy ERROR).
- */
-uint32_t gcq_userspace_cq_drain(gcq_metal_ctx *ctx, uint32_t *drained_count)
-{
-    GCQRing *ring;
-    uint32_t drained = 0;
-    uint8_t dummy[AMC_PROXY_RESPONSE_SIZE];
-
-    if (!ctx) {
-        return GCQ_ERRORS_INVALID_ARG;
-    }
-
-    if (!ctx->is_initialized || ctx->state != GCQ_STATE_ATTACHED) {
-        return GCQ_ERRORS_CONSUMER_NOT_ATTACHED;
-    }
-
-    pthread_mutex_lock(&ctx->lock);
-
-    ring = ctx->consumer;
-
-    while (drained < ring->ulRingNumSlots &&
-           gcq_cq_pending(ring) > 0) {
-        uint32_t slot_index = ring->ulRingConsumed & (ring->ulRingNumSlots - 1);
-        uint64_t slot_addr = ring->ullRingSlotAddr +
-                             (uint64_t)ring->ulRingSlotSize * slot_index;
-
-        memcpy(dummy, (void *)slot_addr, sizeof(dummy));
-        __sync_synchronize();
-        ring->ulRingConsumed++;
-        drained++;
-    }
-
-    if (drained > 0)
-        gcq_write32((void *)ring->ullRingConsumedAddr, ring->ulRingConsumed);
-
-    pthread_mutex_unlock(&ctx->lock);
-
-    if (drained_count)
-        *drained_count = drained;
-
-    return GCQ_ERRORS_NONE;
-}
-
-uint32_t gcq_userspace_cq_purge(gcq_metal_ctx *ctx, uint32_t *purged_count)
-{
-    GCQRing *ring;
-    uint32_t before;
-
-    if (!ctx) {
-        return GCQ_ERRORS_INVALID_ARG;
-    }
-
-    if (!ctx->is_initialized || ctx->state != GCQ_STATE_ATTACHED) {
-        return GCQ_ERRORS_CONSUMER_NOT_ATTACHED;
-    }
-
-    pthread_mutex_lock(&ctx->lock);
-
-    ring = ctx->consumer;
-    before = ring->ulRingConsumed;
-    gcq_cq_sync_consumer(ctx, ring);
-
-    pthread_mutex_unlock(&ctx->lock);
-
-    if (purged_count)
-        *purged_count = ring->ulRingConsumed - before;
-
     return GCQ_ERRORS_NONE;
 }
 

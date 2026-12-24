@@ -11,12 +11,16 @@
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* External includes */
 #include "cmocka.h"
 
 /* VFIO library includes */
+#include "gcq_userspace.h"
+#include "ami_amc_shared_mem.h"
+#include "ami_gcq_common.h"
 #include "ami_sdr.h"
 
 #define ARRAY_LEN(a)	(sizeof(a) / sizeof((a)[0]))
@@ -207,6 +211,224 @@ static void test_sdr_board_info(void **state)
 	ami_free_sdr_repo(&repo);
 }
 
+/*****************************************************************************/
+/* Commands and replies                                                      */
+/*****************************************************************************/
+
+#define CTX		((gcq_metal_ctx *)&pending)
+#define BAR0_SIZE	(AMC_SHARED_MEM_OFFSET + 0x4000)
+
+static struct gcq_pending_queue pending = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+/* The completion queue of the fake card */
+static struct com_queue_entry cq[8];
+static int cq_head, cq_tail;
+
+static uint8_t *bar0;
+static struct amc_proxy_cmd_request last_request;
+static bool auto_reply;
+static uint32_t auto_rcode;
+
+static void post_reply(uint16_t cid, uint32_t rcode)
+{
+	struct com_queue_entry *entry = &cq[cq_tail++ % ARRAY_LEN(cq)];
+
+	memset(entry, 0, sizeof(*entry));
+	entry->hdr.cid = cid;
+	entry->hdr.state = 1;
+	entry->rcode = rcode;
+}
+
+struct gcq_pending_queue *gcq_userspace_pending(gcq_metal_ctx *ctx)
+{
+	(void)ctx;
+	return &pending;
+}
+
+uint32_t gcq_userspace_read(gcq_metal_ctx *ctx, uint8_t *data, uint32_t *size, uint32_t timeout_ms)
+{
+	(void)ctx;
+	(void)timeout_ms;
+
+	if (cq_head == cq_tail)
+		return GCQ_ERRORS_CONSUMER_NO_DATA_RECEIVED;
+
+	memcpy(data, &cq[cq_head++ % ARRAY_LEN(cq)], sizeof(cq[0]));
+	*size = sizeof(cq[0]);
+	return GCQ_ERRORS_NONE;
+}
+
+uint32_t gcq_userspace_write(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t size, uint32_t timeout_ms)
+{
+	(void)ctx;
+	(void)timeout_ms;
+
+	assert_true(size >= sizeof(last_request));
+	memcpy(&last_request, data, sizeof(last_request));
+	if (auto_reply)
+		post_reply(last_request.hdr.cid, auto_rcode);
+	return GCQ_ERRORS_NONE;
+}
+
+void *gcq_userspace_get_bar0(gcq_metal_ctx *ctx)
+{
+	(void)ctx;
+	return bar0;
+}
+
+bool gcq_userspace_is_quick_open(gcq_metal_ctx *ctx)
+{
+	(void)ctx;
+	return false;
+}
+
+uint32_t gcq_userspace_pause_heartbeat(gcq_metal_ctx *ctx, bool pause)
+{
+	(void)ctx;
+	(void)pause;
+	return GCQ_ERRORS_NONE;
+}
+
+uint32_t gcq_userspace_wait_idle(gcq_metal_ctx *ctx, uint32_t timeout_ms)
+{
+	(void)ctx;
+	(void)timeout_ms;
+	return GCQ_ERRORS_NONE;
+}
+
+static int gcq_setup(void **state)
+{
+	struct amc_shared_mem *shm;
+
+	(void)state;
+
+	pending.count = 0;
+	pending.last_cid = 0;
+	memset(pending.cid_state, GCQ_CID_FREE, sizeof(pending.cid_state));
+	cq_head = cq_tail = 0;
+	auto_reply = false;
+	auto_rcode = AMC_PROXY_RESULT_SUCCESS;
+
+	bar0 = calloc(1, BAR0_SIZE);
+	if (!bar0)
+		return -1;
+
+	shm = (struct amc_shared_mem *)&bar0[AMC_SHARED_MEM_OFFSET];
+	shm->data.amc_data_start = 0x1000;
+	shm->data.amc_data_end = 0x3000;
+	return 0;
+}
+
+static int gcq_teardown(void **state)
+{
+	(void)state;
+	free(bar0);
+	return 0;
+}
+
+/* Two commands wait at once: each gets its own reply, whoever reads the queue. */
+static void test_reply_parked_for_owner(void **state)
+{
+	struct com_queue_entry resp;
+	uint16_t first = ami_gcq_allocate_cid(CTX);
+	uint16_t second = ami_gcq_allocate_cid(CTX);
+
+	(void)state;
+
+	post_reply(second, 22);
+	post_reply(first, 11);
+
+	assert_int_equal(ami_gcq_wait_response(CTX, first, &resp, 0), 0);
+	assert_int_equal(resp.hdr.cid, first);
+	assert_int_equal(resp.rcode, 11);
+	ami_gcq_free_cid(CTX, first);
+
+	/* Emptying the queue before a command must not lose it either. */
+	ami_gcq_collect_replies(CTX);
+
+	assert_int_equal(ami_gcq_wait_response(CTX, second, &resp, 0), 0);
+	assert_int_equal(resp.hdr.cid, second);
+	assert_int_equal(resp.rcode, 22);
+	ami_gcq_free_cid(CTX, second);
+
+	assert_int_equal(pending.count, 0);
+	assert_int_equal(pending.cid_state[first], GCQ_CID_FREE);
+	assert_int_equal(pending.cid_state[second], GCQ_CID_FREE);
+}
+
+/* The command ID uses all 16 bits, skips 0 and IDs that are still in use. */
+static void test_cid_wrap(void **state)
+{
+	struct com_queue_entry resp;
+	uint16_t cid;
+
+	(void)state;
+
+	pending.last_cid = 0x7FFF;
+	cid = ami_gcq_allocate_cid(CTX);
+	assert_int_equal(cid, 0x8000);
+	post_reply(cid, 5);
+	assert_int_equal(ami_gcq_wait_response(CTX, cid, &resp, 0), 0);
+	assert_int_equal(resp.hdr.cid, 0x8000);
+	ami_gcq_free_cid(CTX, cid);
+
+	pending.last_cid = 0xFFFE;
+	pending.cid_state[1] = GCQ_CID_WAITING;
+	assert_int_equal(ami_gcq_allocate_cid(CTX), 0xFFFF);
+	assert_int_equal(ami_gcq_allocate_cid(CTX), 2);
+}
+
+/* The late reply of a command that gave up reaches nobody. */
+static void test_late_reply(void **state)
+{
+	struct com_queue_entry resp;
+	uint16_t cid = ami_gcq_allocate_cid(CTX);
+
+	(void)state;
+
+	assert_int_equal(ami_gcq_wait_response(CTX, cid, &resp, 0), -1);
+	ami_gcq_free_cid(CTX, cid);
+
+	/* Not given out again while the reply may still come */
+	pending.last_cid = cid - 1;
+	assert_int_equal(ami_gcq_allocate_cid(CTX), cid + 1);
+
+	post_reply(cid, 1);
+	ami_gcq_collect_replies(CTX);
+	assert_int_equal(pending.count, 0);
+
+	pending.last_cid = cid - 1;
+	assert_int_equal(ami_gcq_allocate_cid(CTX), cid);
+	assert_int_equal(ami_gcq_wait_response(CTX, cid, &resp, 0), -1);
+}
+
+/* Only result code 0 is a flashed chunk. */
+static void test_chunk_result(void **state)
+{
+	const uint8_t md5[MD5_SIZE] = { 0 };
+	uint8_t chunk[256];
+	uint32_t rcode;
+
+	(void)state;
+
+	memset(chunk, 0xA5, sizeof(chunk));
+	auto_reply = true;
+
+	for (rcode = 0; rcode <= 6; rcode++) {
+		int ret;
+
+		auto_rcode = rcode;
+		ret = ami_gcq_pdi_download_chunk(CTX, chunk, sizeof(chunk), 0, 1, true, 0, 0,
+			md5, sizeof(chunk), NULL, NULL);
+		assert_int_equal(ret, rcode ? -1 : 0);
+	}
+
+	assert_int_equal(last_request.hdr.opcode, AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD);
+	assert_memory_equal(&bar0[AMC_SHARED_MEM_OFFSET + 0x1000], chunk, sizeof(chunk));
+}
+
+#define gcq_test(f)	cmocka_unit_test_setup_teardown(f, gcq_setup, gcq_teardown)
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -214,6 +436,10 @@ int main(void)
 		cmocka_unit_test(test_sdr_long_value),
 		cmocka_unit_test(test_sdr_truncated),
 		cmocka_unit_test(test_sdr_board_info),
+		gcq_test(test_reply_parked_for_owner),
+		gcq_test(test_cid_wrap),
+		gcq_test(test_late_reply),
+		gcq_test(test_chunk_result),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

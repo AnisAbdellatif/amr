@@ -100,8 +100,11 @@ add_test(NAME test_ami_reset
 
 add_executable(test_vfio_gcq
 	test_vfio_gcq.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_gcq_common.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_sdr.c
 )
+
+target_compile_definitions(test_vfio_gcq PRIVATE AMI_USERSPACE_DRIVER_ONLY)
 
 target_include_directories(test_vfio_gcq PRIVATE
 	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/include
@@ -113,6 +116,7 @@ target_include_directories(test_vfio_gcq PRIVATE
 
 target_link_libraries(test_vfio_gcq
 	cmocka
+	pthread
 )
 
 add_test(NAME test_vfio_gcq

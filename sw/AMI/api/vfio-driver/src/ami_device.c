@@ -648,8 +648,6 @@ int ami_open_cdev(ami_device *dev)
 					"GCQ open failed (code %u)", ret);
 			}
 
-			ami_gcq_reset_session(dev->gcq_ctx);
-
 			/*
 			 * Legacy setup_amc: heartbeat only after IDENTIFY + version
 			 * match (skipped in compat mode and quick_open enumeration).
@@ -769,7 +767,6 @@ int ami_close_cdev(ami_device *dev)
 	/* Handle VFIO userspace GCQ path even though cdev is unused. */
 	if (dev->use_userspace_gcq) {
 		if (dev->gcq_ctx) {
-			ami_gcq_reset_session(dev->gcq_ctx);
 			gcq_userspace_close(dev->gcq_ctx);
 			gcq_userspace_destroy_context(dev->gcq_ctx);
 			dev->gcq_ctx = NULL;
@@ -1381,17 +1378,17 @@ int ami_dev_set_amc_debug_level(ami_device *dev, enum ami_amc_debug_level level)
 	/* Send command */
 	result = gcq_userspace_write(dev->gcq_ctx, (const uint8_t *)&req, 512, 5000);
 	if (result != GCQ_ERRORS_NONE) {
-		ami_gcq_free_cid(cid);
+		ami_gcq_free_cid(dev->gcq_ctx, cid);
 		return AMI_API_ERROR(AMI_ERROR_EIO);
 	}
 
 	/* Wait for response */
 	if (ami_gcq_wait_response(dev->gcq_ctx, cid, &resp, 5000) != 0) {
-		ami_gcq_free_cid(cid);
+		ami_gcq_free_cid(dev->gcq_ctx, cid);
 		return AMI_API_ERROR(AMI_ERROR_EIO);
 	}
 
-	ami_gcq_free_cid(cid);
+	ami_gcq_free_cid(dev->gcq_ctx, cid);
 	return (resp.rcode == 0) ? AMI_STATUS_OK : AMI_API_ERROR(AMI_ERROR_EIO);
 }
 

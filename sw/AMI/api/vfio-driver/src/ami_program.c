@@ -168,8 +168,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 
 	/* Brief settle after GCQ open (IDENTIFY optional; rcode 3 is non-fatal on some builds) */
 	usleep(200000);
-	ami_gcq_reset_session(dev->gcq_ctx);
-	ami_gcq_purge_cq_completions(dev->gcq_ctx);
+	ami_gcq_collect_replies(dev->gcq_ctx);
 
 	/* Read entire file */
 	if (read_file(path, &img_data, &img_size) != AMI_STATUS_OK) {
@@ -334,18 +333,13 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 		ret = AMI_STATUS_OK;
 	}
 
-	if (ret == AMI_STATUS_OK)
-		ami_gcq_flush_pending_responses(dev->gcq_ctx);
-
 cleanup:
 	if (dev->gcq_ctx) {
 		gcq_userspace_pause_heartbeat(dev->gcq_ctx, false);
 
 		/* Aggressive cleanup after flash to ensure clean state for subsequent BOOT_SEL */
-		ami_gcq_flush_pending_responses(dev->gcq_ctx);
-		gcq_userspace_cq_drain(dev->gcq_ctx, NULL);
 		ami_msleep(100);  /* Let AMC finish flash write operations */
-		gcq_userspace_cq_drain(dev->gcq_ctx, NULL);  /* Drain again */
+		ami_gcq_collect_replies(dev->gcq_ctx);
 
 		fprintf(stderr, "[FLASH] Cleanup complete - GCQ state reset\n");
 	}
@@ -901,7 +895,7 @@ int ami_prog_prepare_device_boot(struct ami_device **dev, uint16_t bdf,
 
 		/* Validate GCQ is truly ready by draining any stale completions */
 		if (*dev && (*dev)->gcq_ctx) {
-			ami_gcq_purge_cq_completions((*dev)->gcq_ctx);
+			ami_gcq_collect_replies((*dev)->gcq_ctx);
 			ami_msleep(200);  /* Brief settle after purge */
 
 			/* Verify GCQ is responsive with a lightweight health check */
@@ -965,9 +959,8 @@ int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
 		sizeof(parent_rescan));
 
 	/* Drop any orphaned responses from the PDI download before BOOT_SEL */
-	ami_gcq_flush_pending_responses((*dev)->gcq_ctx);
-	gcq_userspace_cq_drain((*dev)->gcq_ctx, NULL);
 	ami_msleep(100);  /* Final settle before BOOT_SEL */
+	ami_gcq_collect_replies((*dev)->gcq_ctx);
 
 	ret = ami_gcq_device_boot((*dev)->gcq_ctx, partition);
 	if (ret != 0) {
@@ -979,7 +972,6 @@ int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
 	 * TODO: This causes "[AMC] Boot logs sent OK" spam - root cause still unknown.
 	 */
 	if ((*dev)->gcq_ctx) {
-		ami_gcq_reset_session((*dev)->gcq_ctx);
 		gcq_userspace_close((*dev)->gcq_ctx);
 		gcq_userspace_destroy_context((*dev)->gcq_ctx);
 		(*dev)->gcq_ctx = NULL;
@@ -1163,17 +1155,17 @@ int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 	/* Send command */
 	result = gcq_userspace_write(dev->gcq_ctx, (const uint8_t *)&req, 512, 5000);
 	if (result != GCQ_ERRORS_NONE) {
-		ami_gcq_free_cid(cid);
+		ami_gcq_free_cid(dev->gcq_ctx, cid);
 		return AMI_API_ERROR(AMI_ERROR_EIO);
 	}
 
 	/* Wait for response */
 	if (ami_gcq_wait_response(dev->gcq_ctx, cid, &resp, 10000) != 0) {
-		ami_gcq_free_cid(cid);
+		ami_gcq_free_cid(dev->gcq_ctx, cid);
 		return AMI_API_ERROR(AMI_ERROR_EIO);
 	}
 
-	ami_gcq_free_cid(cid);
+	ami_gcq_free_cid(dev->gcq_ctx, cid);
 
 	if (resp.rcode == AMC_PROXY_RESULT_SUCCESS) {
 		return AMI_STATUS_OK;
@@ -1224,17 +1216,17 @@ int ami_prog_set_fpt_flags(ami_device *dev, uint8_t boot_device,
 	/* Send command */
 	result = gcq_userspace_write(dev->gcq_ctx, (const uint8_t *)&req, 512, 5000);
 	if (result != GCQ_ERRORS_NONE) {
-		ami_gcq_free_cid(cid);
+		ami_gcq_free_cid(dev->gcq_ctx, cid);
 		return AMI_API_ERROR(AMI_ERROR_EIO);
 	}
 
 	/* Wait for response */
 	if (ami_gcq_wait_response(dev->gcq_ctx, cid, &resp, 10000) != 0) {
-		ami_gcq_free_cid(cid);
+		ami_gcq_free_cid(dev->gcq_ctx, cid);
 		return AMI_API_ERROR(AMI_ERROR_EIO);
 	}
 
-	ami_gcq_free_cid(cid);
+	ami_gcq_free_cid(dev->gcq_ctx, cid);
 
 	if (resp.rcode == AMC_PROXY_RESULT_SUCCESS) {
 		return AMI_STATUS_OK;

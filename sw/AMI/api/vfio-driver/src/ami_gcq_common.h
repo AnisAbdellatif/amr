@@ -14,6 +14,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <pthread.h>
 #include "../include/ami.h"  /* For ami_event_handler */
 
 #ifndef MD5_SIZE
@@ -231,14 +232,25 @@ typedef struct gcq_metal_ctx_internal gcq_metal_ctx;
  * via gcq_userspace_pending().
  */
 #define GCQ_MAX_PENDING_RESPONSES 256
+#define GCQ_NUM_CIDS              65536  /* the CID field has 16 bits */
+
+enum gcq_cid_state {
+    GCQ_CID_FREE = 0,
+    GCQ_CID_WAITING,    /* the reply has not come yet */
+    GCQ_CID_ANSWERED,   /* the reply is or was in the queue */
+    GCQ_CID_ABANDONED,  /* the command gave up, its reply may still come */
+};
+
 struct gcq_pending_queue {
+    pthread_mutex_t lock;                /* taken before the lock of the ctx */
     struct com_queue_entry responses[GCQ_MAX_PENDING_RESPONSES];
     int count;
+    uint16_t last_cid;
+    uint8_t cid_state[GCQ_NUM_CIDS];     /* enum gcq_cid_state */
 };
 
 /* Accessors into the opaque gcq_metal_ctx (implemented in gcq_userspace.c). */
 struct gcq_pending_queue *gcq_userspace_pending(gcq_metal_ctx *ctx);
-uint16_t *gcq_userspace_cid_counter(gcq_metal_ctx *ctx);
 bool gcq_userspace_is_quick_open(gcq_metal_ctx *ctx);
 
 /**
@@ -259,22 +271,17 @@ int ami_gcq_send_identify(gcq_metal_ctx *ctx,
 
 /* Helper functions */
 uint16_t ami_gcq_allocate_cid(gcq_metal_ctx *ctx);
-void ami_gcq_free_cid(uint16_t cid);
+void ami_gcq_free_cid(gcq_metal_ctx *ctx, uint16_t cid);
 int ami_gcq_wait_response(gcq_metal_ctx *ctx, uint16_t expected_cid,
                           struct com_queue_entry *resp_out, uint32_t timeout_ms);
-int ami_gcq_wait_response_pdi(gcq_metal_ctx *ctx, uint16_t expected_cid,
-                              struct com_queue_entry *resp_out, uint32_t timeout_ms);
-void ami_gcq_flush_pending_responses(gcq_metal_ctx *ctx);
-
-/** Reset host-side GCQ session state (CID counter, pending queue) for a ctx. */
-void ami_gcq_reset_session(gcq_metal_ctx *ctx);
 
 /**
- * ami_gcq_purge_cq_completions() - Drop stale GCQ CQ entries before a PDI transfer
+ * ami_gcq_collect_replies() - Empty the hardware CQ so its 4 slots cannot fill up
  * @ctx: GCQ context
+ *
+ * Replies another command waits for are kept for it, all others are dropped.
  */
-void ami_gcq_purge_cq_completions(gcq_metal_ctx *ctx);
-void ami_gcq_drain_after_chunk(gcq_metal_ctx *ctx);
+void ami_gcq_collect_replies(gcq_metal_ctx *ctx);
 
 /**
  * ami_gcq_eeprom_read() - Read from EEPROM via GCQ

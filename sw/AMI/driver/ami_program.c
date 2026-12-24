@@ -19,6 +19,9 @@
 
 /* For invalidating the first PDI chunk in case the download fails */
 #define INVALID_BOOT_TAG	(0xFFFFFFFF)
+#define BOOT_TAG_OFFSET		(0x14)  /* Same as HAL_APC_PDI_BIT_MASK in the AMC */
+/* An FPT image is the table (header + 3 entries, 128K each) followed by the PDI of partition 0 */
+#define FPT_BOOT_TAG_OFFSET	(0x80000 + BOOT_TAG_OFFSET)
 #define BOOT_TAG_CHUNK		(0)
 
 
@@ -51,7 +54,7 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 	uint16_t num_chunks = (size + ((PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER) - 1)) /
 		(PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER);
 
-	if (!size || !amc_ctrl_ctxt || !buf)
+	if (!size || !amc_ctrl_ctxt || !buf || (boot_device > MAX_DEVICE))
 		return -EINVAL;
 
 	if (partition == FPT_UPDATE_MAGIC) {
@@ -90,10 +93,10 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 			bytes_to_write = (PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER);
 
 		/*
-		 * Don't invalidate the boot tag if we're updating the FPT
+		 * Don't invalidate the boot tag if we're loading a live PDI
 		 * or if there is only a single chunk.
 		 */
-		if ((part == FPT_UPDATE_FLAG) || (num_chunks == 1) || (part == PDI_PROGRAM_FLAG) ||
+		if ((num_chunks == 1) || (part == PDI_PROGRAM_FLAG) ||
 			(part == PDI_APU_PROGRAM_FLAG) || (part == PDI_RPU_PROGRAM_FLAG) ||
 			((num_chunks > 1) && (chunk != BOOT_TAG_CHUNK))) {
 			/*
@@ -114,7 +117,10 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 					eventfd_signal(efd_ctx, bytes_to_write);
 				#endif
 		} else {
-			uint32_t boot_tag = INVALID_BOOT_TAG;
+			/* The first chunk is a full chunk, so the tag is within `buf` */
+			uint32_t *boot_tag = (uint32_t*)&buf[
+				(part == FPT_UPDATE_FLAG) ? FPT_BOOT_TAG_OFFSET : BOOT_TAG_OFFSET];
+			uint32_t valid_boot_tag = *boot_tag;
 
 			AMI_VDBG(
 				amc_ctrl_ctxt,
@@ -123,11 +129,15 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 
 			/*
 			 * If there's more than one chunk we must invalidate the boot
-			 * tag and write the first chunk last.
+			 * tag and write the first chunk last. Send the whole chunk:
+			 * the AMC programs full flash pages, so a shorter write would
+			 * also program stale data from the shared memory.
 			 */
+			*boot_tag = INVALID_BOOT_TAG;
 			ret = submit_gcq_command(amc_ctrl_ctxt, GCQ_SUBMIT_CMD_DOWNLOAD_PDI,
 				MK_PDI_FLAGS(boot_device, part, BOOT_TAG_CHUNK, false),
-				(uint8_t*)&boot_tag, sizeof(uint32_t));
+				buf, bytes_to_write);
+			*boot_tag = valid_boot_tag;
 
 			/*
 			 * Don't signal to the user here but we do increment
@@ -225,23 +235,29 @@ int update_fpt(struct pf_dev_struct *pf_dev, uint8_t *buf, uint32_t size,
 		efd_ctx
 	);
 
-	if (!ret) {
-		/* Must update FPT SDR */
-		ret = update_sdr(pf_dev, SDR_TYPE_FPT);
+	if (ret)
+		return ret;
 
-		if (ret)
-			AMI_ERR(
-				pf_dev->amc_ctrl_ctxt,
-				"Could not update FPT SDR"
-			);
-		else
-			AMI_WARN(
-				pf_dev->amc_ctrl_ctxt,
-				"Updated FPT SDR"
-			);
-	}
+	/* Sensor repos are not discovered in compatibility mode */
+	if (pf_dev->amc_ctrl_ctxt->compat_mode)
+		return 0;
 
-	return ret;
+	/*
+	 * Must update FPT SDR. The new FPT is already in flash,
+	 * so a failure here is not a programming failure.
+	 */
+	if (update_sdr(pf_dev, SDR_TYPE_FPT))
+		AMI_WARN(
+			pf_dev->amc_ctrl_ctxt,
+			"FPT was programmed but the FPT SDR could not be updated"
+		);
+	else
+		AMI_WARN(
+			pf_dev->amc_ctrl_ctxt,
+			"Updated FPT SDR"
+		);
+
+	return 0;
 }
 
 /*
@@ -256,6 +272,10 @@ int device_boot(struct pf_dev_struct *pf_dev, uint32_t partition)
 		"Attempting to select device boot partition (%d)",
 		partition
 	);
+
+	/* Basic sanity check */
+	if (partition > MAX_PARTITION)
+		return -EINVAL;
 
 	ret = submit_gcq_command(pf_dev->amc_ctrl_ctxt, GCQ_SUBMIT_CMD_DEVICE_BOOT,
 		partition, NULL, 0);

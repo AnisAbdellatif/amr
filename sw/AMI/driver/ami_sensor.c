@@ -646,6 +646,8 @@ static enum gcq_sdr_repo_type discovery_repos[NUM_SENSOR_REPOS] = {
 	SDR_TYPE_FPT,
 };
 
+static void delete_repo_records(struct pf_dev_struct *pf_dev, struct sdr_repo *repo);
+
 /**
  * discover_sensors() - Get the SDR for all repo types.
  * @pf_dev: Pointer to PCI device data.
@@ -681,6 +683,10 @@ int discover_sensors(struct pf_dev_struct *pf_dev, int *empty_sdr_count)
 		for (attempt = 0; attempt < SDR_FETCH_RETRY_COUNT; attempt++) {
 			ret = get_sdr(pf_dev->amc_ctrl_ctxt, discovery_repos[i],
 					&pf_dev->sensor_repos[i]);
+
+			/* Free what a failed parse allocated. */
+			if (ret && (ret != -ENODATA))
+				delete_repo_records(pf_dev, &pf_dev->sensor_repos[i]);
 
 			/* Success, legitimately empty, or OOM: no point retrying. */
 			if ((ret == SUCCESS) || (ret == -ENODATA) || (ret == -ENOMEM))
@@ -804,6 +810,8 @@ int update_sdr(struct pf_dev_struct *pf_dev, enum gcq_sdr_repo_type repo_type)
 		delete_repo_records(pf_dev, repo);
 		memcpy(repo, new_repo, sizeof(struct sdr_repo));
 		mutex_unlock(&pf_dev->sensor_lock);
+	} else {
+		delete_repo_records(pf_dev, new_repo);
 	}
 
 	kfree(new_repo);

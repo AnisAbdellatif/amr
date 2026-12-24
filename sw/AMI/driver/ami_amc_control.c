@@ -965,6 +965,7 @@ static int map_amc_endpoints(struct pci_dev		*dev,
 	}
 
 	pf_dev->pcie_config->header->bar[ep_gcq.bar_num].requested = true;
+	amc_ctrl_ctxt->bar_requested = true;
 
 	/* Map the sGCQ Region */
 	amc_ctrl_ctxt->gcq_base_virt_addr = pci_iomap_range(amc_ctrl_ctxt->pcie_dev,
@@ -2119,8 +2120,12 @@ int unset_amc(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_ctxt)
 		unmap_pci_io(dev, &amc_ctrl_ctxt->gcq_base_virt_addr);
 	}
 
-	pci_release_region(dev, PCIE_BAR0);
-	pf_dev->pcie_config->header->bar[PCIE_BAR0].requested = false;
+	/* Setup may have failed because somebody else owns the BAR */
+	if (amc_ctrl_ctxt->bar_requested) {
+		pci_release_region(dev, PCIE_BAR0);
+		pf_dev->pcie_config->header->bar[PCIE_BAR0].requested = false;
+		amc_ctrl_ctxt->bar_requested = false;
+	}
 
 	return ret;
 }

@@ -340,7 +340,7 @@ void print_pcie_cap_pm_data(struct pci_dev *dev, uint16_t pm_data)
 }
 
 void print_pcie_cap_msi( struct pci_dev *dev, uint16_t msi_config_status,
-	uint16_t msi_msg_addr, uint16_t msi_msg_data, uint32_t msi_msg_uppr_addr)
+	uint32_t msi_msg_addr, uint16_t msi_msg_data, uint32_t msi_msg_uppr_addr)
 {
 	if (!dev)
 		return;

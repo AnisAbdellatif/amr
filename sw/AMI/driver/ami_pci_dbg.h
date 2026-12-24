@@ -38,7 +38,7 @@ void print_pcie_cap_pm_cntrl_bridge_ext(struct pci_dev *dev, uint16_t pm_cntrl_b
 void print_pcie_cap_pm_data(struct pci_dev *dev, uint16_t pm_data);
 
 void print_pcie_cap_msi(struct pci_dev *dev, uint16_t msi_config_status,
-    uint16_t msi_msg_addr, uint16_t msi_msg_data, uint32_t msi_msg_uppr_addr);
+    uint32_t msi_msg_addr, uint16_t msi_msg_data, uint32_t msi_msg_uppr_addr);
 
 void print_pcie_cap_cap(struct pci_dev *dev, uint16_t cap);
 

@@ -574,7 +574,7 @@ static int get_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		AMI_ERR(amc_ctrl_ctxt,
 			"Sensor response ID %d does not match sensor request ID %d",
 			rid,
-			AMC_PROXY_CMD_SENSOR_REQUEST_GET_SIZE);
+			repo_type);
 		ret = -EINVAL;
 		goto done;
 	}

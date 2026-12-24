@@ -339,7 +339,7 @@ int ami_get_driver_version(struct ami_version *ami_version)
 {
 	int ret = AMI_STATUS_ERROR;
 	int fd = AMI_INVALID_FD;
-	char raw_buf[VERSION_ATTR_SIZE] = { 0 };
+	char raw_buf[VERSION_ATTR_SIZE + 1] = { 0 };  /* always NUL terminated */
 
 	if (!ami_version)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);

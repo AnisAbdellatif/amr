@@ -8,6 +8,7 @@
 #include <linux/kthread.h>
 #include <linux/delay.h>
 #include <linux/device.h>
+#include <linux/sched/signal.h>
 #include <linux/types.h>
 
 #include "ami_gcq.h"
@@ -44,6 +45,7 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 #define HEARTBEAT_REQUEST_INTERVAL      (500)
 #define LOGGING_SLEEP_INTERVAL          (500)
 #define SHARED_PAGE_TIMEOUT             (msecs_to_jiffies(5000))    /* 5 seconds */
+#define SHARED_PAGE_POLL                (msecs_to_jiffies(100))     /* 0.1 seconds */
 /*
  * The sGCQ version request is the very first real command sent to the AMC
  * after a (re)probe. Immediately after a PCIe hot-unplug/replug (e.g. as
@@ -519,10 +521,28 @@ static void release_gcq_cmd(struct amc_proxy_cmd_struct *amc_proxy_cmd)
 	if (amc_proxy_cmd->cmd_cid)
 		remove_gcq_cid(amc_proxy_cmd->cmd_arg, amc_proxy_cmd->cmd_cid);
 
-	if (amc_proxy_cmd->cmd_page_sema)
-		up(amc_proxy_cmd->cmd_page_sema);
+	if (amc_proxy_cmd->cmd_page) {
+		WRITE_ONCE(amc_proxy_cmd->cmd_page->orphaned, false);
+		up(&amc_proxy_cmd->cmd_page->sema);
+	}
 
 	kfree(amc_proxy_cmd);
+}
+
+/**
+ * abandon_gcq_cmd() - stop waiting for a command.
+ * @amc_proxy_cmd: the command.
+ *
+ * Return: true if the AMC may still work on the command, so it is an orphan now
+ *   and must not be touched any more.
+ */
+static bool abandon_gcq_cmd(struct amc_proxy_cmd_struct *amc_proxy_cmd)
+{
+	/* The page is still ours here; the release of the command clears this */
+	if (amc_proxy_cmd->cmd_page)
+		WRITE_ONCE(amc_proxy_cmd->cmd_page->orphaned, true);
+
+	return amc_proxy_request_abort(amc_proxy_cmd);
 }
 
 /**
@@ -591,6 +611,38 @@ static uint32_t get_gcq_log_page_addr(struct amc_control_ctxt *amc_ctrl_ctxt)
 }
 
 /**
+ * acquire_shared_page() - wait until a page of the shared memory is free.
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ * @page: the page.
+ *
+ * As long as somebody waits for the command which uses the page, it ends by
+ * itself, if only by its own timeout. An orphan may never end, so don't wait for
+ * long then.
+ *
+ * Return: 0 or negative error code.
+ */
+static int acquire_shared_page(struct amc_control_ctxt *amc_ctrl_ctxt, struct gcq_shared_page *page)
+{
+	unsigned long end = jiffies + SHARED_PAGE_TIMEOUT;
+
+	/* In steps, because down_timeout() can't be interrupted */
+	while (down_timeout(&page->sema, SHARED_PAGE_POLL)) {
+		if (signal_pending(current))
+			return -EINTR;
+
+		if (!READ_ONCE(page->orphaned)) {
+			end = jiffies + SHARED_PAGE_TIMEOUT;
+		} else if (time_after(jiffies, end)) {
+			AMI_ERR(amc_ctrl_ctxt,
+				"Shared memory is still used by an earlier command the AMC has not answered");
+			return -EBUSY;
+		}
+	}
+
+	return SUCCESS;
+}
+
+/**
  * acquire_gcq_log_page_sema() - acquire the log page semaphore.
  * @amc_ctrl_ctxt: AMC data struct instance.
  * @addr: the log page address.
@@ -600,13 +652,14 @@ static uint32_t get_gcq_log_page_addr(struct amc_control_ctxt *amc_ctrl_ctxt)
  */
 static int acquire_gcq_log_page_sema(struct amc_control_ctxt *amc_ctrl_ctxt, uint32_t *addr, uint32_t *len)
 {
+	int ret = SUCCESS;
+
 	if (!amc_ctrl_ctxt || !addr || !len)
 		return -EINVAL;
 
-	if (down_timeout(&(amc_ctrl_ctxt->gcq_log_page_sema), SHARED_PAGE_TIMEOUT)) {
-		AMI_ERR(amc_ctrl_ctxt, "Log page is still used by an earlier command the AMC has not answered");
-		return -EBUSY;
-	}
+	ret = acquire_shared_page(amc_ctrl_ctxt, &amc_ctrl_ctxt->gcq_log_page);
+	if (ret)
+		return ret;
 
 	*addr = get_gcq_log_page_addr(amc_ctrl_ctxt);
 	*len = AMC_LOG_PAGE_SIZE;
@@ -679,13 +732,14 @@ static inline u32 shm_addr_data(struct amc_control_ctxt *amc_ctrl_ctxt)
  */
 static int acquire_gcq_data(struct amc_control_ctxt *amc_ctrl_ctxt, u32 *addr, u32 *len)
 {
+	int ret = SUCCESS;
+
 	if (!amc_ctrl_ctxt || !addr || !len)
 		return -EINVAL;
 
-	if (down_timeout(&(amc_ctrl_ctxt->gcq_data_sema), SHARED_PAGE_TIMEOUT)) {
-		AMI_ERR(amc_ctrl_ctxt, "Data page is still used by an earlier command the AMC has not answered");
-		return -EBUSY;
-	}
+	ret = acquire_shared_page(amc_ctrl_ctxt, &amc_ctrl_ctxt->gcq_data_page);
+	if (ret)
+		return ret;
 
 	*addr = shm_addr_data(amc_ctrl_ctxt);
 	*len = shm_size_data(amc_ctrl_ctxt);
@@ -1493,7 +1547,7 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			if (ret)
 				goto done;
 
-			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_data_sema;
+			amc_proxy_cmd->cmd_page = &amc_ctrl_ctxt->gcq_data_page;
 			payload_size = AMC_PDI_BUFFER_SIZE - (uint32_t)payload_address;
 
 			AMI_VDBG(amc_ctrl_ctxt,
@@ -1509,7 +1563,7 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			if (ret)
 				goto done;
 
-			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_data_sema;
+			amc_proxy_cmd->cmd_page = &amc_ctrl_ctxt->gcq_data_page;
 			payload_size = data_size;
 
 			AMI_VDBG(amc_ctrl_ctxt,
@@ -1540,7 +1594,7 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 							&length);
 			if (ret)
 				goto done;
-			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_log_page_sema;
+			amc_proxy_cmd->cmd_page = &amc_ctrl_ctxt->gcq_log_page;
 
 			payload_size = data_size;
 			if (length < payload_size) {
@@ -1583,7 +1637,7 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			if (ret)
 				goto done;
 
-			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_data_sema;
+			amc_proxy_cmd->cmd_page = &amc_ctrl_ctxt->gcq_data_page;
 			payload_size = data_size;
 
 			AMI_VDBG(amc_ctrl_ctxt,
@@ -1613,7 +1667,7 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			if (ret)
 				goto done;
 
-			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_data_sema;
+			amc_proxy_cmd->cmd_page = &amc_ctrl_ctxt->gcq_data_page;
 			payload_size = data_size;
 
 			AMI_VDBG(amc_ctrl_ctxt,
@@ -1845,14 +1899,14 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	if (wait_for_completion_killable(req_complete)) {
 		ret = -ERESTARTSYS;
 		AMI_ERR(amc_ctrl_ctxt, "Submitted command killed, abort.");
-		orphaned = amc_proxy_request_abort(amc_proxy_cmd);
+		orphaned = abandon_gcq_cmd(amc_proxy_cmd);
 		goto done;
 	}
 
 	if (amc_proxy_cmd->timed_out) {
 		if (!amc_proxy_cmd->cmd_quiet)
 			AMI_ERR(amc_ctrl_ctxt, "Submitted command timed out");
-		orphaned = amc_proxy_request_abort(amc_proxy_cmd);
+		orphaned = abandon_gcq_cmd(amc_proxy_cmd);
 		ret = -ETIMEDOUT;
 		goto done;
 	}
@@ -2044,8 +2098,8 @@ int setup_amc(struct pci_dev		*dev,
 
 	mutex_init(&amc_ctxt->lock);
 	mutex_init(&amc_ctxt->gcq_cmd_lock);
-	sema_init(&amc_ctxt->gcq_log_page_sema, 1);
-	sema_init(&amc_ctxt->gcq_data_sema, 1);
+	sema_init(&amc_ctxt->gcq_log_page.sema, 1);
+	sema_init(&amc_ctxt->gcq_data_page.sema, 1);
 
 	/* Map Endpoints */
 	ret = map_amc_endpoints(dev, amc_ctxt, ep_gcq);

@@ -696,8 +696,8 @@ struct amc_version {
  * @gcq_cmd_lock: protect concurrent gcq commands
  * @gcq_halted: block/allow request messages
  * @halted_dev_state: device state (enum pf_dev_state) from before the fatal event
- * @gcq_log_page_sema: log page access semaphore
- * @gcq_data_sema: data access semaphore
+ * @gcq_log_page: access to the log page
+ * @gcq_data_page: access to the data page
  * @version: AMC version
  * @heartbeat_thread: thread that generates heartbest requests
  * @heartbeat_thread_created: flag used to determine if thread has been created
@@ -723,8 +723,8 @@ struct amc_control_ctxt {
 	struct mutex		gcq_cmd_lock;
 	bool			gcq_halted;
 	int			halted_dev_state;
-	struct semaphore	gcq_log_page_sema;
-	struct semaphore	gcq_data_sema;
+	struct gcq_shared_page	gcq_log_page;
+	struct gcq_shared_page	gcq_data_page;
 	struct amc_version	version;
 	struct task_struct	*heartbeat_thread;
 	bool			heartbeat_thread_created;

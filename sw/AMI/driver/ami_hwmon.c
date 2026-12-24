@@ -463,6 +463,54 @@ static umode_t amc_is_visible(const void *data, enum hwmon_sensor_types type,
 }
 
 /**
+ * has_amc() - Check that there is an AMC behind the cached sensor data.
+ * @pf_dev: The PCI device data.
+ *
+ * Return: True unless the AMC is gone, in which case the cache is stale.
+ */
+static bool has_amc(struct pf_dev_struct *pf_dev)
+{
+	return (pf_dev->state != PF_DEV_STATE_NO_AMC) &&
+		(pf_dev->state != PF_DEV_STATE_SHUTDOWN);
+}
+
+/**
+ * get_sensor_pf_dev() - `get_pf_dev_entry` for the non-standard attributes.
+ * @dev: The hwmon device.
+ *
+ * Return: Referenced device data, or NULL if unavailable or without an AMC.
+ */
+static struct pf_dev_struct *get_sensor_pf_dev(struct device *dev)
+{
+	struct pf_dev_struct *pf_dev = get_pf_dev_entry(dev, PF_DEV_CACHE_DEV);
+
+	if (pf_dev && !has_amc(pf_dev)) {
+		put_pf_dev_entry(pf_dev);
+		pf_dev = NULL;
+	}
+
+	return pf_dev;
+}
+
+/**
+ * refresh_sensors() - Update the cached readings of one sensor type.
+ * @pf_dev: The PCI device data; the caller must hold `sensor_lock`.
+ * @type: The sensor type.
+ *
+ * Return: 0 on success or negative error code.
+ */
+static int refresh_sensors(struct pf_dev_struct *pf_dev, enum ami_sensor_type type)
+{
+	switch (type) {
+		case SENSOR_TYPE_TEMP:    return read_thermal_sensors(pf_dev, NULL);
+		case SENSOR_TYPE_CURRENT: return read_current_sensors(pf_dev, NULL);
+		case SENSOR_TYPE_VOLTAGE: return read_voltage_sensors(pf_dev, NULL);
+		case SENSOR_TYPE_POWER:   return read_power_sensors(pf_dev, NULL);
+		default:                  return -EINVAL;
+	}
+}
+
+/**
  * get_sensor_value() - Get the value of a sensor attribute.
  * @pf_dev: The PCI device data.
  * @type: The requested sensor type.
@@ -480,7 +528,8 @@ static umode_t amc_is_visible(const void *data, enum hwmon_sensor_types type,
  * an unsigned long which will be filled with the address of the respective
  * value buffer. This can then be used like any other C string.
  *
- * Return: 0 on success or negative error code.
+ * Return: 0 on success, -ENODEV if the sensor does not exist or another
+ *         negative error code.
  */
 static int get_sensor_value(struct pf_dev_struct *pf_dev, enum ami_sensor_type type,
 	enum ami_sensor_attribute attr, int sid, void *value)
@@ -574,6 +623,8 @@ static int get_sensor_value(struct pf_dev_struct *pf_dev, enum ami_sensor_type t
 			ret = -EINVAL;
 			break;
 		}
+	} else {
+		ret = -ENODEV;
 	}
 
 	return ret;
@@ -598,6 +649,8 @@ static int amc_write(struct device *dev, enum hwmon_sensor_types type,
 		case hwmon_chip_update_interval:
 			if (val < 0)
 				pf_dev->sensor_refresh = 0;
+			else if (val > U16_MAX)
+				ret = -EINVAL;
 			else
 				pf_dev->sensor_refresh = (uint16_t)val;
 
@@ -781,27 +834,35 @@ static ssize_t temp_average_show(struct device *dev, struct device_attribute *da
 	struct sensor_device_attribute_2 *sensor_da = NULL;
 	long value = 0;
 	long mapped_value = 0;
-	enum ami_sensor_unit_mod unit_mod = SENSOR_UNIT_MOD_NONE;
+	long unit_mod = SENSOR_UNIT_MOD_NONE;
 
 	if (!dev || !da || !buf)
 		return 0;
 
-	pf_dev = dev_get_drvdata(dev);
 	sensor_da = to_sensor_dev_attr_2(da);
+	pf_dev = get_sensor_pf_dev(dev);
+	if (!pf_dev)
+		return -ENODEV;
 
-	ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
+	mutex_lock(&pf_dev->sensor_lock);
+	ret = refresh_sensors(pf_dev, (enum ami_sensor_type)sensor_da->nr);
+	if (!ret)
+		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
 			SENSOR_ATTR_UNIT_MOD, sensor_da->index, &unit_mod);
-
-	if (!ret) {
+	if (!ret)
 		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
 			SENSOR_ATTR_AVERAGE, sensor_da->index, &value);
+	mutex_unlock(&pf_dev->sensor_lock);
+	put_pf_dev_entry(pf_dev);
+	if (ret)
+		return ret;
 
-		/* hwmon expects temp in millidegree Celsius (see `read_sensor_val` function) */
-		if (!ret && !convert_milli_units(unit_mod, value, &mapped_value))
-			return sprintf(buf, "%ld\n", mapped_value);
-	}
+	/* hwmon expects temp in millidegree Celsius (see `read_sensor_val` function) */
+	ret = convert_milli_units(unit_mod, value, &mapped_value);
+	if (ret)
+		return ret;
 
-	return 0;
+	return sprintf(buf, "%ld\n", mapped_value);
 }
 static SENSOR_DEVICE_ATTR_2(temp1_average,  0, temp_average_show, NULL, SENSOR_TYPE_TEMP,  0);
 static SENSOR_DEVICE_ATTR_2(temp2_average,  0, temp_average_show, NULL, SENSOR_TYPE_TEMP,  1);
@@ -862,15 +923,25 @@ static ssize_t sensor_status_show(struct device *dev, struct device_attribute *d
 	struct pf_dev_struct *pf_dev = NULL;
 	struct sensor_device_attribute_2 *sensor_da = NULL;
 	long status = 0;
+	int ret = 0;
 
 	if (!dev || !da || !buf)
 		return 0;
 
-	pf_dev = dev_get_drvdata(dev);
 	sensor_da = to_sensor_dev_attr_2(da);
+	pf_dev = get_sensor_pf_dev(dev);
+	if (!pf_dev)
+		return -ENODEV;
 
-	get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
-		SENSOR_ATTR_STATUS, sensor_da->index, &status);
+	mutex_lock(&pf_dev->sensor_lock);
+	ret = refresh_sensors(pf_dev, (enum ami_sensor_type)sensor_da->nr);
+	if (!ret)
+		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
+			SENSOR_ATTR_STATUS, sensor_da->index, &status);
+	mutex_unlock(&pf_dev->sensor_lock);
+	put_pf_dev_entry(pf_dev);
+	if (ret)
+		return ret;
 
 	return sprintf(buf, "%s\n", convert_sensor_status_name_map(status));
 }
@@ -999,7 +1070,6 @@ static struct attribute *status_attributes[] = {
 	&sensor_dev_attr_curr10_status.dev_attr.attr,
 	&sensor_dev_attr_curr11_status.dev_attr.attr,
 	/* Extra attributes */
-	&sensor_dev_attr_curr11_status.dev_attr.attr,
 	&sensor_dev_attr_curr12_status.dev_attr.attr,
 	&sensor_dev_attr_curr13_status.dev_attr.attr,
 	&sensor_dev_attr_curr14_status.dev_attr.attr,
@@ -1031,20 +1101,26 @@ static ssize_t sensor_label_show(struct device *dev, struct device_attribute *da
 	struct pf_dev_struct *pf_dev = NULL;
 	struct sensor_device_attribute_2 *sensor_da = NULL;
 	unsigned long label_addr = 0;
+	int ret = 0;
 
 	if (!dev || !da || !buf)
 		return 0;
 
-	pf_dev = dev_get_drvdata(dev);
 	sensor_da = to_sensor_dev_attr_2(da);
+	pf_dev = get_sensor_pf_dev(dev);
+	if (!pf_dev)
+		return -ENODEV;
 
-	get_sensor_value(pf_dev,(enum ami_sensor_type)sensor_da->nr,
+	/* The label points into the cache, so print it under the lock. */
+	mutex_lock(&pf_dev->sensor_lock);
+	ret = get_sensor_value(pf_dev,(enum ami_sensor_type)sensor_da->nr,
 		SENSOR_ATTR_LABEL, sensor_da->index, &label_addr);
+	if (!ret)
+		ret = snprintf(buf, PAGE_SIZE, "%s\n", (char *)label_addr);
+	mutex_unlock(&pf_dev->sensor_lock);
+	put_pf_dev_entry(pf_dev);
 
-	if (label_addr)
-		return snprintf(buf, PAGE_SIZE, "%s\n", (char *)label_addr);
-
-	return 0;
+	return ret;
 }
 static SENSOR_DEVICE_ATTR_2(temp1_label,  0, sensor_label_show, NULL, SENSOR_TYPE_TEMP,     0);
 static SENSOR_DEVICE_ATTR_2(temp2_label,  0, sensor_label_show, NULL, SENSOR_TYPE_TEMP,     1);
@@ -1203,19 +1279,18 @@ static const struct attribute_group *extra_groups[] = {
 };
 
 /*
- * Read a sensor value.
+ * Refresh and read a sensor value. The caller must hold `sensor_lock`.
+ * `over_limit` is set if the applications using the device must be signalled.
  */
-int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
-	u32 attr, int channel, long *val, char *status, bool *fresh)
+static int read_sensor_val_locked(struct pf_dev_struct *pf_dev,
+	enum hwmon_sensor_types type, u32 attr, int channel, long *val,
+	char *status, bool *fresh, bool *over_limit)
 {
 	int ret = 0;
 	long value = 0;
 	long mapped_value = 0;
 	enum ami_sensor_attribute ami_attr = SENSOR_ATTR_INVALID;
-	enum ami_sensor_unit_mod unit_mod  = SENSOR_UNIT_MOD_NONE;
-
-	if (!pf_dev || !val)
-		return -EINVAL;
+	long unit_mod = SENSOR_UNIT_MOD_NONE;
 
 	/* Handle chip config */
 	if (type == hwmon_chip) {
@@ -1228,6 +1303,10 @@ int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
 				return -EINVAL;
 		}
 	}
+
+	/* Don't serve cached values once the AMC is gone. */
+	if (!has_amc(pf_dev))
+		return -ENODEV;
 
 	/*
 	 * Update sensor readings.
@@ -1303,16 +1382,25 @@ int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
 		 * TODO: We probably want to move this code somewhere else.
 		 */
 		if (ami_attr == SENSOR_ATTR_INSTANT) {
-			long limit = 0;
-			int limit_err = get_sensor_value(pf_dev, to_ami_sensor_type(type),
-				SENSOR_ATTR_CRIT, channel, &limit);
+			long crit = 0, fatal = 0, sensor_status = 0;
+			int crit_err = get_sensor_value(pf_dev, to_ami_sensor_type(type),
+				SENSOR_ATTR_CRIT, channel, &crit);
+			int fatal_err = get_sensor_value(pf_dev, to_ami_sensor_type(type),
+				SENSOR_ATTR_FATAL, channel, &fatal);
 
-			if (!limit_err && (value >= limit)) {
-				DEV_CRIT_WARN(pf_dev->pci,
-					"Sensor reading over critical threshold - killing all applications"
-				);
-				kill_pf_dev_apps(pf_dev, SIGBUS);
-			}
+			get_sensor_value(pf_dev, to_ami_sensor_type(type),
+				SENSOR_ATTR_STATUS, channel, &sensor_status);
+
+			/*
+			 * A zero limit means no limit was provided. The critical
+			 * limit only counts for a valid reading. The fatal limit
+			 * counts whatever the status says, so that a sensor which
+			 * stops answering while too hot is still acted on.
+			 */
+			if ((!crit_err && crit && (value >= crit) &&
+			     (sensor_status == SENSOR_PRESENT_AND_VALID)) ||
+			    (!fatal_err && fatal && (value >= fatal)))
+				*over_limit = true;
 		}
 
 		/*
@@ -1357,6 +1445,34 @@ int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
 }
 
 /*
+ * Read a sensor value.
+ */
+int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
+	u32 attr, int channel, long *val, char *status, bool *fresh)
+{
+	int ret = 0;
+	bool over_limit = false;
+
+	if (!pf_dev || !val)
+		return -EINVAL;
+
+	mutex_lock(&pf_dev->sensor_lock);
+	ret = read_sensor_val_locked(pf_dev, type, attr, channel, val, status,
+		fresh, &over_limit);
+	mutex_unlock(&pf_dev->sensor_lock);
+
+	/* Signalling takes `app_lock`, so do it without `sensor_lock`. */
+	if (over_limit) {
+		DEV_CRIT_WARN(pf_dev->pci,
+			"Sensor reading over critical threshold - killing all applications"
+		);
+		kill_pf_dev_apps(pf_dev, SIGBUS);
+	}
+
+	return ret;
+}
+
+/*
  * Initialize hwmon.
  */
 int register_hwmon(struct device *dev, struct pf_dev_struct *pf_dev)
@@ -1385,7 +1501,7 @@ int register_hwmon(struct device *dev, struct pf_dev_struct *pf_dev)
 			max_sensors = ALVEO_NUM_CURRENT_SENSORS;
 			break;
 
-		case SDR_TYPE_POWER:
+		case SDR_POWER_TYPE:
 			max_sensors = ALVEO_NUM_POWER_SENSORS;
 			break;
 

@@ -367,6 +367,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	pf_dev->pcie_function_num = PCI_FUNC(dev->devfn);
 	sema_init(&pf_dev->ioctl_sema, 1);
 	mutex_init(&pf_dev->app_lock);
+	mutex_init(&pf_dev->sensor_lock);
 	INIT_LIST_HEAD(&pf_dev->apps);
 
 	/* The BDF is only unique within a PCI domain, but most systems have just domain 0. */

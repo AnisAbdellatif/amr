@@ -311,9 +311,11 @@ static ssize_t dev_name_show(struct device		*dev,
 	ret = read_board_info(pf_dev, bd_info_record);
 
 	if (!ret) {
-		ret = sprintf(
+		ret = scnprintf(
 			buf,
-			"%s",
+			PAGE_SIZE,
+			"%.*s\n",
+			(int)bd_info_record->product_name.len,
 			bd_info_record->product_name.bytes
 		);
 	} else {
@@ -356,7 +358,7 @@ static ssize_t amc_version_show(struct device		*dev,
 			/* Format is MAJOR.MINOR.PATCH +COMMITS *CHANGES */
 			ret = sprintf(
 				buf,
-				"%hhd.%hhd.%hhd +%hd *%hhd\n",
+				"%hhu.%hhu.%hhu +%hu *%hhu\n",
 				pf_dev->amc_ctrl_ctxt->version.ver_major,
 				pf_dev->amc_ctrl_ctxt->version.ver_minor,
 				pf_dev->amc_ctrl_ctxt->version.ver_patch,
@@ -458,6 +460,8 @@ static ssize_t read_mfg_field(struct device		*dev,
 	if (!pf_dev)
 		return -ENODEV;
 
+	mutex_lock(&pf_dev->sensor_lock);
+
 	repo = find_sdr_repo(
 		pf_dev->sensor_repos,
 		pf_dev->num_sensor_repos,
@@ -465,6 +469,7 @@ static ssize_t read_mfg_field(struct device		*dev,
 	);
 
 	if (!repo || !(repo->num_records)) {
+		mutex_unlock(&pf_dev->sensor_lock);
 		put_pf_dev_entry(pf_dev);
 		return -EINVAL;
 	}
@@ -473,47 +478,52 @@ static ssize_t read_mfg_field(struct device		*dev,
 
 	switch (attr->var) {
 	case SYSFS_MFG_EEPROM_VERSION:
-		ret = snprintf(
+		ret = scnprintf(
 			buf,
-			repo->bd_info->eeprom_version.len + 1,
-			"%s\n",
+			PAGE_SIZE,
+			"%.*s\n",
+			(int)repo->bd_info->eeprom_version.len,
 			repo->bd_info->eeprom_version.bytes
 		);
 		break;
 
 	case SYSFS_MFG_PRODUCT_NAME:
-		ret = snprintf(
+		ret = scnprintf(
 			buf,
-			repo->bd_info->product_name.len + 1,
-			"%s\n",
+			PAGE_SIZE,
+			"%.*s\n",
+			(int)repo->bd_info->product_name.len,
 			repo->bd_info->product_name.bytes
 		);
 		break;
 
 	case SYSFS_MFG_BOARD_REV:
-		ret = snprintf(
+		ret = scnprintf(
 			buf,
-			repo->bd_info->board_rev.len + 1,
-			"%s\n",
+			PAGE_SIZE,
+			"%.*s\n",
+			(int)repo->bd_info->board_rev.len,
 			repo->bd_info->board_rev.bytes
 		);
 		break;
 
 	case SYSFS_MFG_BOARD_SERIAL:
-		ret = snprintf(
+		ret = scnprintf(
 			buf,
-			repo->bd_info->board_serial.len + 1,
-			"%s\n",
+			PAGE_SIZE,
+			"%.*s\n",
+			(int)repo->bd_info->board_serial.len,
 			repo->bd_info->board_serial.bytes
 		);
 		break;
 
 	case SYSFS_MFG_MEMORY_SIZE:
 		if (repo->bd_info->memory_size.len) {
-			ret = snprintf(
+			ret = scnprintf(
 				buf,
-				repo->bd_info->memory_size.len + 1,
-				"%s\n",
+				PAGE_SIZE,
+				"%.*s\n",
+				(int)repo->bd_info->memory_size.len,
 				repo->bd_info->memory_size.bytes
 			);
 		} else {
@@ -522,20 +532,22 @@ static ssize_t read_mfg_field(struct device		*dev,
 		break;
 
 	case SYSFS_MFG_PART_NUM:
-		ret = snprintf(
+		ret = scnprintf(
 			buf,
-			repo->bd_info->part_number.len + 1,
-			"%s\n",
+			PAGE_SIZE,
+			"%.*s\n",
+			(int)repo->bd_info->part_number.len,
 			repo->bd_info->part_number.bytes
 		);
 		break;
 
 	case SYSFS_MFG_M_PART_NUM:
 		if (repo->bd_info->mfg_part_number.len) {
-			ret = snprintf(
+			ret = scnprintf(
 				buf,
-				repo->bd_info->mfg_part_number.len + 1,
-				"%s\n",
+				PAGE_SIZE,
+				"%.*s\n",
+				(int)repo->bd_info->mfg_part_number.len,
 				repo->bd_info->mfg_part_number.bytes
 			);
 		} else {
@@ -736,6 +748,7 @@ static ssize_t read_mfg_field(struct device		*dev,
 		break;
 	}
 
+	mutex_unlock(&pf_dev->sensor_lock);
 	put_pf_dev_entry(pf_dev);
 	return ret;
 }

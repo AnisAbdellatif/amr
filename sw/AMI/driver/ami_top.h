@@ -100,6 +100,9 @@ enum pf_dev_cache_type {
  * @sensor_refresh: Sensor update interval in milliseconds.
  * @num_sensor_repos: Number of discovered sensor repos.
  * @sensor_repos: Discovered sensor repos.
+ * @sensor_lock: Mutex protecting the data cached in @sensor_repos. It is held
+ *   while a sGCQ command refreshes that data; nothing else may be locked and
+ *   no signals may be sent while holding it.
  * @cdev: Character device data. The device in it is what counts the references to
  *   this struct: anybody who wishes to hold a pointer to it must call
  *   `get_pf_dev_entry` and `put_pf_dev_entry`.
@@ -132,6 +135,7 @@ struct pf_dev_struct {
 	uint16_t                    sensor_refresh;
 	uint8_t                     num_sensor_repos;
 	struct sdr_repo            *sensor_repos;
+	struct mutex                sensor_lock;
 	struct drv_cdev_struct      cdev;  /* Not a pointer so we can use `container_of` */
 	int                         hwmon_id;
 	uint8_t                     pcie_bus_num;

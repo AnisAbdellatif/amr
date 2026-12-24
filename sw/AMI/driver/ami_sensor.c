@@ -8,6 +8,12 @@
 #include <linux/kthread.h>
 #include <linux/delay.h>
 #include <linux/jiffies.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+#include <linux/unaligned.h>
+#else
+#include <asm/unaligned.h>
+#endif
 
 #include "ami_top.h"
 #include "ami_sensor.h"
@@ -132,8 +138,8 @@ static enum gcq_submit_cmd_flags get_flags_for_repo(enum gcq_sdr_repo_type repo_
  * @sdr_buf: Raw SDR buffer.
  * @buf_index: Parse index; advanced by the firmware-reported length.
  *
- * Cap field->len at SDR_VALUE_MAX_LEN so a large firmware length cannot
- * overflow field->bytes. Advance the index by the original length so later
+ * Cap field->len at SDR_VALUE_MAX_LEN - 1 so a large firmware length cannot
+ * overflow field->bytes, and a zeroed field stays NUL terminated. Advance the index by the original length so later
  * fields stay aligned.
  */
 static void copy_bdinfo_field(struct field_info *field, const uint8_t *sdr_buf,
@@ -144,8 +150,8 @@ static void copy_bdinfo_field(struct field_info *field, const uint8_t *sdr_buf,
 	field->type = sdr_buf[(*buf_index)++];
 	field->len = sdr_buf[(*buf_index)++];
 	wire_len = field->len;
-	if (field->len > SDR_VALUE_MAX_LEN)
-		field->len = SDR_VALUE_MAX_LEN;
+	if (field->len >= SDR_VALUE_MAX_LEN)
+		field->len = SDR_VALUE_MAX_LEN - 1;
 	memcpy(field->bytes, &sdr_buf[*buf_index], field->len);
 	*buf_index += wire_len;
 }
@@ -154,12 +160,14 @@ static void copy_bdinfo_field(struct field_info *field, const uint8_t *sdr_buf,
  * parse_sdr() - Parse an SDR from the raw byte buffer.
  * @amc_ctrl_ctxt: Pointer to top level AMC struct.
  * @sdr_buf: Raw data buffer, including header.
+ * @len: Length of the reply in @sdr_buf; SDR_PARSE_SLACK bytes must follow it.
  * @repo: Pointer to sdr_repo struct to be populated.
  *
  * Return: 0 or negative error code.
  */
 static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	      uint8_t			*sdr_buf,
+	      int			len,
 	      struct sdr_repo	*repo) /* TODO: Test with board info SDR */
 {
 	int i = 0;
@@ -201,6 +209,9 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 					return -ENOMEM;
 
 				for (i = 0; i < repo->fpt.hdr_primary.num_entries; i++) {
+					if (buf_index > len)
+						return -EILSEQ;
+
 					/* type */
 					memcpy(&repo->fpt.partition_primary[i].type,
 						&sdr_buf[buf_index],
@@ -250,6 +261,9 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 					return -ENOMEM;
 
 				for (i = 0; i < repo->fpt.hdr_secondary.num_entries; i++) {
+					if (buf_index > len)
+						return -EILSEQ;
+
 					/* type */
 					memcpy(&repo->fpt.partition_secondary[i].type,
 						&sdr_buf[buf_index],
@@ -371,6 +385,9 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			for (i = 0; i < repo->num_records; i++) {
 				uint8_t value_wire_len = 0;
 
+				if (buf_index > len)
+					return -EILSEQ;
+
 				rec = repo->records + i;
 
 				rec->id = sdr_buf[buf_index++];
@@ -482,8 +499,9 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	}
 
 	/* Verify End of Repo (EoR) */
-	if (((sdr_buf[buf_index] << 16) | (sdr_buf[buf_index + 1] << 8) |
-	     (sdr_buf[buf_index + 2])) != SDR_EOR)
+	if ((buf_index + 3 > len) ||
+	    (((sdr_buf[buf_index] << 16) | (sdr_buf[buf_index + 1] << 8) |
+	     (sdr_buf[buf_index + 2])) != SDR_EOR))
 		return -EILSEQ;  /* Illegal byte sequence */
 
 	return ret;
@@ -494,6 +512,12 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
  * checks the size against a hardcoded value (512).
  */
 #define SDR_RESP_LEN 4096
+/*
+ * Lengths inside the reply come from the card. parse_sdr() checks its position
+ * once per record, so leave more room than one record (or all board info
+ * fields past the checks) can take.
+ */
+#define SDR_PARSE_SLACK 1024
 /**
  * get_sdr() - Perform the GET_SDR API call.
  * @amc_ctrl_ctxt: The top level AMC struct instance.
@@ -518,7 +542,7 @@ static int get_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 	/* TODO: Get the SDR size. */
 
-	sdr_raw_buf = kvzalloc(SDR_RESP_LEN, GFP_KERNEL);
+	sdr_raw_buf = kvzalloc(SDR_RESP_LEN + SDR_PARSE_SLACK, GFP_KERNEL);
 	if (!sdr_raw_buf) {
 		AMI_ERR(amc_ctrl_ctxt, "Failed to allocate memory buffer for sdr_raw_buf");
 		ret = -ENOMEM;
@@ -550,13 +574,14 @@ static int get_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		AMI_ERR(amc_ctrl_ctxt,
 			"Sensor response ID %d does not match sensor request ID %d",
 			rid,
-			AMC_PROXY_CMD_SENSOR_REQUEST_GET_SIZE);
+			repo_type);
 		ret = -EINVAL;
 		goto done;
 	}
 
 	/* Parse records */
-	ret = parse_sdr(amc_ctrl_ctxt, sdr_raw_buf + 1, repo);  /* +1 to omit completion code */
+	/* +1 to omit completion code */
+	ret = parse_sdr(amc_ctrl_ctxt, sdr_raw_buf + 1, SDR_RESP_LEN - 1, repo);
 
 done:
 	if (sdr_raw_buf)
@@ -592,10 +617,10 @@ long make_val(enum sdr_value_type type, uint8_t size, uint8_t *data)
 			return (long)(*(uint8_t *)data);
 
 		case SDR_VALUE_SIZE_WORD:
-			return (long)(*(uint16_t *)data);
+			return (long)get_unaligned_le16(data);
 
 		case SDR_VALUE_SIZE_DWORD:
-			return (long)(*(uint32_t *)data);
+			return (long)get_unaligned_le32(data);
 
 		default:
 			break;
@@ -626,6 +651,8 @@ static enum gcq_sdr_repo_type discovery_repos[NUM_SENSOR_REPOS] = {
 	SDR_TYPE_BDINFO,
 	SDR_TYPE_FPT,
 };
+
+static void delete_repo_records(struct pf_dev_struct *pf_dev, struct sdr_repo *repo);
 
 /**
  * discover_sensors() - Get the SDR for all repo types.
@@ -662,6 +689,10 @@ int discover_sensors(struct pf_dev_struct *pf_dev, int *empty_sdr_count)
 		for (attempt = 0; attempt < SDR_FETCH_RETRY_COUNT; attempt++) {
 			ret = get_sdr(pf_dev->amc_ctrl_ctxt, discovery_repos[i],
 					&pf_dev->sensor_repos[i]);
+
+			/* Free what a failed parse allocated. */
+			if (ret && (ret != -ENODATA))
+				delete_repo_records(pf_dev, &pf_dev->sensor_repos[i]);
 
 			/* Success, legitimately empty, or OOM: no point retrying. */
 			if ((ret == SUCCESS) || (ret == -ENODATA) || (ret == -ENOMEM))
@@ -781,8 +812,12 @@ int update_sdr(struct pf_dev_struct *pf_dev, enum gcq_sdr_repo_type repo_type)
 	ret = get_sdr(pf_dev->amc_ctrl_ctxt, repo_type, new_repo);
 
 	if (!ret) {
+		mutex_lock(&pf_dev->sensor_lock);
 		delete_repo_records(pf_dev, repo);
 		memcpy(repo, new_repo, sizeof(struct sdr_repo));
+		mutex_unlock(&pf_dev->sensor_lock);
+	} else {
+		delete_repo_records(pf_dev, new_repo);
 	}
 
 	kfree(new_repo);
@@ -943,11 +978,31 @@ static int get_all_sensors(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 	size = sdr_raw_buf[buf_index++];
 
-	/* Parse sensor values */
-	num_sensor = 0;
+	/*
+	 * Before touching the cache, check that every record found at discovery
+	 * is completely inside the reply. The size is only 8 bits wide, so a
+	 * long reply wraps around and looks short.
+	 */
 	rec_start_buf_index = buf_index;
 
-	while (buf_index < rec_start_buf_index + size) {
+	for (i = 0; (i < sensor_repo->num_records) &&
+	     (buf_index < rec_start_buf_index + size); i++) {
+		/* len (1), value, max and average (len each), status (1) */
+		buf_index += (SDR_PARSE_BUF_STATUS_INDEX *
+			      (uint8_t)sdr_raw_buf[buf_index]) + 2;
+	}
+
+	if ((i < sensor_repo->num_records) ||
+	    (buf_index > rec_start_buf_index + size)) {
+		AMI_ERR(amc_ctrl_ctxt, "Sensor response is too short (%d bytes)", size);
+		ret = -EILSEQ;
+		goto done;
+	}
+
+	/* Parse sensor values */
+	buf_index = rec_start_buf_index;
+
+	for (num_sensor = 0; num_sensor < sensor_repo->num_records;) {
 		val_len = sdr_raw_buf[buf_index++];
 		val_wire_len = val_len;
 		if (val_len > SDR_THRESHOLD_MAX_LEN)
@@ -1008,14 +1063,15 @@ done:
 	return ret;
 }
 
-/* CG TODO: Add mutex */
-
 /**
  * read_sensors() - Wrapper function around `get_all_sensors` which has the
  *                   added option of not reading sensors unless they are "stale".
  * @pf_dev: Pointer to top level PCI data struct.
  * @gcq_cmd: The CMD code to submit; used to populate payload fields.
  * @fresh: boolean indicating if the value came from the cache or over sGCQ
+ *
+ * The caller must hold `sensor_lock`; this also applies to the
+ * `read_*_sensors` functions below.
  *
  * Return: 0 or negative error code.
  */
@@ -1064,7 +1120,7 @@ static int read_sensors(struct pf_dev_struct	*pf_dev,
 	);
 
 	if (!repo)
-		return -EINVAL;
+		return -ENODEV;
 
 	stamp = jiffies;
 	delta = (long)stamp - (long)repo->last_update;
@@ -1174,6 +1230,7 @@ int read_power_sensors(struct pf_dev_struct *pf_dev, bool *fresh)
  */
 int read_fpt_hdr(struct pf_dev_struct *pf_dev, uint8_t boot_device, struct fpt_header *hdr)
 {
+	int ret = 0;
 	struct sdr_repo *repo = NULL;
 
 	if (!pf_dev || !hdr || boot_device >= AMI_AMC_BOOT_DEVICE_MAX)
@@ -1187,8 +1244,12 @@ int read_fpt_hdr(struct pf_dev_struct *pf_dev, uint8_t boot_device, struct fpt_h
 	if (!repo)
 		return -EINVAL;
 
-	if (!(repo->num_records))
-		return -ENODATA;
+	mutex_lock(&pf_dev->sensor_lock);
+
+	if (!(repo->num_records)) {
+		ret = -ENODATA;
+		goto unlock;
+	}
 
 	switch (boot_device) {
 		case AMI_AMC_BOOT_DEVICE_PRIMARY:
@@ -1200,11 +1261,13 @@ int read_fpt_hdr(struct pf_dev_struct *pf_dev, uint8_t boot_device, struct fpt_h
 			break;
 
 		default:
-			return -EINVAL;
+			ret = -EINVAL;
 			break;
 	}
 
-	return 0;
+unlock:
+	mutex_unlock(&pf_dev->sensor_lock);
+	return ret;
 }
 
 /*
@@ -1219,10 +1282,11 @@ int read_fpt_hdr(struct pf_dev_struct *pf_dev, uint8_t boot_device, struct fpt_h
  * Return: 0 on success or negative error code.
  */
 int read_fpt_partition(struct pf_dev_struct	*pf_dev,
-			uint8_t			boot_device,
+			uint32_t		boot_device,
 			uint32_t		partition_id,
 			struct fpt_partition	*partition)
 {
+	int ret = 0;
 	struct sdr_repo *repo = NULL;
 
 	if (!pf_dev || !partition || (boot_device >= AMI_AMC_BOOT_DEVICE_MAX))
@@ -1234,36 +1298,40 @@ int read_fpt_partition(struct pf_dev_struct	*pf_dev,
 	if (!repo)
 		return -EINVAL;
 
-	if (!repo->num_records)
-		return -ENODATA;
+	mutex_lock(&pf_dev->sensor_lock);
+
+	if (!repo->num_records) {
+		ret = -ENODATA;
+		goto unlock;
+	}
 
 	switch (boot_device) {
 		case AMI_AMC_BOOT_DEVICE_PRIMARY:
 			if (partition_id > (repo->fpt.hdr_primary.num_entries - 1))
-				return -EINVAL;
-
-			if (repo->fpt.partition_primary == NULL)
-				return -ENODATA;
-
-			*partition = repo->fpt.partition_primary[partition_id];
+				ret = -EINVAL;
+			else if (repo->fpt.partition_primary == NULL)
+				ret = -ENODATA;
+			else
+				*partition = repo->fpt.partition_primary[partition_id];
 			break;
 
 		case AMI_AMC_BOOT_DEVICE_SECONDARY:
 			if (partition_id > (repo->fpt.hdr_secondary.num_entries - 1))
-				return -EINVAL;
-
-			if (repo->fpt.partition_secondary == NULL)
-				return -ENODATA;
-
-			*partition = repo->fpt.partition_secondary[partition_id];
+				ret = -EINVAL;
+			else if (repo->fpt.partition_secondary == NULL)
+				ret = -ENODATA;
+			else
+				*partition = repo->fpt.partition_secondary[partition_id];
 			break;
 
 		default:
-			return -EINVAL;
+			ret = -EINVAL;
 			break;
 	}
 
-	return 0;
+unlock:
+	mutex_unlock(&pf_dev->sensor_lock);
+	return ret;
 }
 
 /*
@@ -1277,6 +1345,7 @@ int read_fpt_partition(struct pf_dev_struct	*pf_dev,
  */
 int read_board_info(struct pf_dev_struct *pf_dev, struct bd_info_record *bd_info)
 {
+	int ret = 0;
 	struct sdr_repo *repo = NULL;
 
 	if (!pf_dev || !bd_info)
@@ -1289,9 +1358,13 @@ int read_board_info(struct pf_dev_struct *pf_dev, struct bd_info_record *bd_info
 	if (!repo)
 		return -EINVAL;
 
-	if (!(repo->num_records))
-		return -ENODATA;
+	mutex_lock(&pf_dev->sensor_lock);
 
-	*bd_info = *repo->bd_info;
-	return 0;
+	if (!(repo->num_records))
+		ret = -ENODATA;
+	else
+		*bd_info = *repo->bd_info;
+
+	mutex_unlock(&pf_dev->sensor_lock);
+	return ret;
 }

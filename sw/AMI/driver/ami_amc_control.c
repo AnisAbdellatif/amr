@@ -91,7 +91,7 @@ void dump_amc_log(struct amc_control_ctxt *amc_ctrl_ctxt)
 	 * a HW manager flash while AMI is loaded), the data read back is 0xFF,
 	 * which causes the logging thread to loop forever.
 	 */
-	if (AMC_LOG_MAX_RECS < current_log_idx) {
+	if (current_log_idx >= AMC_LOG_MAX_RECS) {
 		AMI_ERR_ONCE(
 			amc_ctrl_ctxt,
 			"Logging thread error - invalid PCI data read!"

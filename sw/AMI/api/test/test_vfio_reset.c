@@ -901,6 +901,33 @@ static void test_device_boot_fails(void **state)
 	assert_null(dev);
 }
 
+/* A sysfs file does not end in a NUL and may be longer than the result */
+static void test_strings(void **state)
+{
+	struct ami_device dev = { .bdf = AMI_MK_BDF(0xc1, 0, 0), .cdev = AMI_INVALID_FD };
+	char path[PATH_MAX] = { 0 };
+	char text[300] = { 0 };
+	char buf[AMI_DEV_NAME_SIZE] = { 0 };
+	FILE *f = NULL;
+
+	memset(text, 'x', sizeof(text));
+	make_path(path, "/sys/devices/" PORT "/" AMI_PF "/dev_name");
+	f = fopen(path, "w");
+	assert_int_equal(fwrite(text, 1, sizeof(text), f), sizeof(text));
+	fclose(f);
+
+	memset(buf, '?', sizeof(buf));
+	assert_int_equal(ami_dev_get_name(&dev, buf), AMI_STATUS_OK);
+	assert_int_equal(strlen(buf), AMI_DEV_NAME_SIZE - 1);
+
+	dev.use_userspace_gcq = true;
+	dev.info_cached = true;
+	strcpy(dev.cached_name, "ALVEO V80");
+	memset(buf, '?', sizeof(buf));
+	assert_int_equal(ami_dev_get_name(&dev, buf), AMI_STATUS_OK);
+	assert_string_equal(buf, "ALVEO V80");
+}
+
 /*****************************************************************************/
 
 int main(void)
@@ -917,6 +944,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_device_boot, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_device_boot_late, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_device_boot_fails, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_strings, setup, teardown),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

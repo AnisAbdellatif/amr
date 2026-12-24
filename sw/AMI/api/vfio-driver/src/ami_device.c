@@ -48,7 +48,6 @@
 
 #define AMC_VERSION_ATTR_FMT	"%hhd.%hhd.%hhd +%hd *%hhd"
 #define AMC_VERSION_ATTR_FIELDS	(5)
-#define AMC_VERSION_ATTR_SIZE	(16)
 
 /*
  * The AMI driver creates link speed/width attributes because
@@ -889,10 +888,14 @@ int ami_read_sysfs(ami_device *dev, const char *attr, char *buf)
 	file = open_sysfs(dev, attr, O_RDONLY);
 
 	if (file != AMI_INVALID_FD) {
-		if (read(file, buf, AMI_SYSFS_STR_MAX) != AMI_LINUX_STATUS_ERROR)
+		ssize_t bytes = read(file, buf, AMI_SYSFS_STR_MAX - 1);
+
+		if (bytes != AMI_LINUX_STATUS_ERROR) {
+			buf[bytes] = '\0';
 			ret = AMI_STATUS_OK;
-		else
+		} else {
 			ret = AMI_API_ERROR(AMI_ERROR_EIO);
+		}
 
 		close(file);
 	} else {
@@ -1305,12 +1308,15 @@ int ami_dev_read_uuid(ami_device *dev, char buf[AMI_LOGIC_UUID_SIZE])
 
 	/* Legacy sysfs path */
 	if (ami_read_sysfs(dev, SYSFS_LOGIC_UUID, raw_buf) == AMI_STATUS_OK) {
-		/*
-		 * This will also strip the new line because we're specifying
-		 * the maximum size of the logic UUID.
-		 */
+		/* Strip newline */
+		raw_buf[strcspn(raw_buf, "\r\n")] = 0;
+
+		/* The driver has no UUID to show if the AMC is not running */
+		if (!raw_buf[0])
+			return AMI_API_ERROR_M(AMI_ERROR_ERET, "no logic uuid");
+
+		memset(buf, 0x00, AMI_LOGIC_UUID_SIZE);
 		strncpy(buf, raw_buf, AMI_LOGIC_UUID_SIZE - 1);
-		buf[AMI_LOGIC_UUID_SIZE - 1] = '\0';
 		ret = AMI_STATUS_OK;
 	}
 
@@ -1716,7 +1722,7 @@ bool ami_dev_is_amc_responsive(ami_device *dev)
 int ami_dev_get_state(ami_device *dev, char buf[AMI_DEV_STATE_SIZE])
 {
 	int ret = AMI_STATUS_ERROR;
-	char raw_buf[AMI_DEV_STATE_SIZE] = { 0 };
+	char raw_buf[AMI_SYSFS_STR_MAX] = { 0 };
 
 	if (!dev || !buf)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
@@ -1805,7 +1811,7 @@ int ami_dev_get_state(ami_device *dev, char buf[AMI_DEV_STATE_SIZE])
 int ami_dev_get_name(ami_device *dev, char buf[AMI_DEV_NAME_SIZE])
 {
 	int ret = AMI_STATUS_ERROR;
-	char raw_buf[AMI_DEV_NAME_SIZE] = { 0 };
+	char raw_buf[AMI_SYSFS_STR_MAX] = { 0 };
 
 	if (!dev || !buf)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
@@ -1813,7 +1819,7 @@ int ami_dev_get_name(ami_device *dev, char buf[AMI_DEV_NAME_SIZE])
 	/* If using VFIO, return cached name (read at device open time) */
 	if (dev->use_userspace_gcq) {
 		if (dev->info_cached) {
-			strncpy(buf, dev->cached_name, AMI_DEV_NAME_SIZE - 1);
+			snprintf(buf, AMI_DEV_NAME_SIZE, "%s", dev->cached_name);
 			return AMI_STATUS_OK;
 		}
 		return AMI_STATUS_ERROR;
@@ -1837,7 +1843,7 @@ int ami_dev_get_name(ami_device *dev, char buf[AMI_DEV_NAME_SIZE])
 int ami_dev_get_amc_version(ami_device *dev, struct amc_version *amc_version)
 {
 	int ret = AMI_STATUS_ERROR;
-	char raw_buf[AMC_VERSION_ATTR_SIZE] = { 0 };
+	char raw_buf[AMI_SYSFS_STR_MAX] = { 0 };
 
 	if (!dev || !amc_version)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);

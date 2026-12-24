@@ -781,7 +781,7 @@ static ssize_t temp_average_show(struct device *dev, struct device_attribute *da
 	struct sensor_device_attribute_2 *sensor_da = NULL;
 	long value = 0;
 	long mapped_value = 0;
-	enum ami_sensor_unit_mod unit_mod = SENSOR_UNIT_MOD_NONE;
+	long unit_mod = SENSOR_UNIT_MOD_NONE;
 
 	if (!dev || !da || !buf)
 		return 0;
@@ -1212,7 +1212,7 @@ int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
 	long value = 0;
 	long mapped_value = 0;
 	enum ami_sensor_attribute ami_attr = SENSOR_ATTR_INVALID;
-	enum ami_sensor_unit_mod unit_mod  = SENSOR_UNIT_MOD_NONE;
+	long unit_mod = SENSOR_UNIT_MOD_NONE;
 
 	if (!pf_dev || !val)
 		return -EINVAL;

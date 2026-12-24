@@ -568,14 +568,7 @@ enum {
 	NUM_PCIE_BAR,
 };
 
-static const char PCIE_BAR_NAME[NUM_PCIE_BAR][13] = {
-	"bar region 0",
-	"bar region 1",
-	"bar region 2",
-	"bar region 3",
-	"bar region 4",
-	"bar region 5"
-};
+extern const char PCIE_BAR_NAME[NUM_PCIE_BAR][13];
 
 /* header struct */
 

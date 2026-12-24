@@ -22,6 +22,15 @@ static enum AMI_PCIE_DEVICE_ID SUPPORTED_PCIE_DEVICE_ID[] = {
 	AMI_PCIE_DEVICE_ID_RAVE,
 };
 
+const char PCIE_BAR_NAME[NUM_PCIE_BAR][13] = {
+	"bar region 0",
+	"bar region 1",
+	"bar region 2",
+	"bar region 3",
+	"bar region 4",
+	"bar region 5"
+};
+
 
 void get_pcie_bar_info(struct pci_dev *dev, int bar_idx, struct bar_header_struct *bar)
 {

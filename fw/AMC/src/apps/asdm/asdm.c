@@ -2301,9 +2301,9 @@ static int iPopulateAsdmGetAllSensorDataResponse(ASDM_REPOSITORY_TYPE xRepo,
 		if (OK == iStatus) {
 			if (OSAL_ERRORS_NONE ==
 				iOSAL_Mutex_Take(pxThis->pvOsalMutexHdl, OSAL_TIMEOUT_WAIT_FOREVER)) {
-				uint16_t usByteCount  = 0;
-				uint8_t ucPayloadSize = 0;
-				int i                 = 0;
+				uint16_t usByteCount   = 0;
+				uint16_t usPayloadSize = 0;
+				int i                  = 0;
 
 				INC_STAT_COUNTER(ASDM_STATS_TAKE_MUTEX)
 
@@ -2333,8 +2333,16 @@ static int iPopulateAsdmGetAllSensorDataResponse(ASDM_REPOSITORY_TYPE xRepo,
 
 					/* Size of sensor Value + ( Snsr Val + Max Snsr Val + Snsr Avg) + sensor status
 					 */
-					ucPayloadSize += sizeof(ucSensorValueLen) +
+					usPayloadSize += sizeof(ucSensorValueLen) +
 						(SENSOR_RESPONSE_VALUES * ucSensorValueLen) + ucSensorStatusLen;
+
+					/* The payload size in the response has only 8 bits */
+					if (UTIL_MAX_UINT8 < usPayloadSize) {
+						PLL_ERR(ASDM_NAME, "Error: too many sensors for one response\r\n");
+						INC_ERROR_COUNTER(ASDM_ERRORS_AMI_SENSOR_REQUEST_FAILED)
+						iStatus = ERROR;
+						break;
+					}
 
 					/* Sensor Value Length */
 					pucRespBuff[usByteCount++] = ucSensorValueLen;
@@ -2364,7 +2372,7 @@ static int iPopulateAsdmGetAllSensorDataResponse(ASDM_REPOSITORY_TYPE xRepo,
 				}
 
 				/* Payload size */
-				pucRespBuff[ASDM_SDR_RESP_BYTE_SIZE] = ucPayloadSize;
+				pucRespBuff[ASDM_SDR_RESP_BYTE_SIZE] = (uint8_t)usPayloadSize;
 
 				/* Return the number bytes used in the response */
 				*pusRespSizeBytes = usByteCount;
@@ -3032,9 +3040,9 @@ static int iPopulateAsdmGetAllSensorDataResponseV2(ASDM_REPOSITORY_TYPE xRepo,
 		if (OK == iStatus) {
 			if (OSAL_ERRORS_NONE ==
 				iOSAL_Mutex_Take(pxThis->pvOsalMutexHdl, OSAL_TIMEOUT_WAIT_FOREVER)) {
-				uint16_t usByteCount  = 0;
-				uint8_t ucPayloadSize = 0;
-				uint8_t i             = 0;
+				uint16_t usByteCount   = 0;
+				uint16_t usPayloadSize = 0;
+				uint8_t i              = 0;
 
 				INC_STAT_COUNTER(ASDM_STATS_TAKE_MUTEX)
 
@@ -3063,10 +3071,6 @@ static int iPopulateAsdmGetAllSensorDataResponseV2(ASDM_REPOSITORY_TYPE xRepo,
 						pxThis->pxAsdmSdsInfo[xAsdmRepo].pxSensorRecord[i].xSensorValue.ucLength &
 						ASDM_RECORD_FIELD_LENGTH_MASK;
 
-					/* Size of sensor Value + Snsr Val + sensor status */
-					ucPayloadSize +=
-						sizeof(ucSensorValueLen) + ucSensorValueLen + ucSensorStatusLen;
-
 					/* Sensor Value Length */
 					pucRespBuff[usByteCount++] = ucSensorValueLen;
 
@@ -3089,10 +3093,24 @@ static int iPopulateAsdmGetAllSensorDataResponseV2(ASDM_REPOSITORY_TYPE xRepo,
 					ucSensorTagLen =
 						sizeof(pxThis->pxAsdmSdsInfo[xAsdmRepo].pxSensorRecord[i].ucSensorTag);
 					usByteCount += ucSensorTagLen;
+
+					/* Id + size of sensor Value + Snsr Val + sensor status + sensor tag */
+					usPayloadSize +=
+						sizeof(pxThis->pxAsdmSdsInfo[xAsdmRepo].pxSensorRecord[i].ucId) +
+						sizeof(ucSensorValueLen) + ucSensorValueLen + ucSensorStatusLen +
+						ucSensorTagLen;
+
+					/* The payload size in the response has only 8 bits */
+					if (UTIL_MAX_UINT8 < usPayloadSize) {
+						PLL_ERR(ASDM_NAME, "Error: too many sensors for one response\r\n");
+						INC_ERROR_COUNTER(ASDM_ERRORS_AMI_SENSOR_REQUEST_FAILED)
+						iStatus = ERROR;
+						break;
+					}
 				}
 
 				/* Payload size */
-				pucRespBuff[ASDM_SDR_RESP_BYTE_SIZE] = ucPayloadSize;
+				pucRespBuff[ASDM_SDR_RESP_BYTE_SIZE] = (uint8_t)usPayloadSize;
 
 				/* Return the number bytes used in the response */
 				*pusRespSizeBytes = usByteCount;

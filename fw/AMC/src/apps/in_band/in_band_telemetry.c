@@ -603,7 +603,7 @@ static int iAmiCallback(EVLSignal* pxSignal)
 						(int)xCopyRequest.ulSrcPartition,
 						xCopyRequest.ulDestDevice,
 						(int)xCopyRequest.ulDestPartition,
-						(uint32_t)xCopyRequest.ullAddress + (uint32_t)HAL_RPU_MEMORY_BUFFER_BASE,
+						(uint32_t)HAL_RPU_MEMORY_BUFFER_BASE, /* not in shared memory */
 						xCopyRequest.ulMaxLength)) {
 					iStatus = OK;
 				} else {
@@ -740,6 +740,7 @@ static int iAmiCallback(EVLSignal* pxSignal)
 			if (OK == iAMI_GetFptFlagsRequest(pxSignal, &xFptFlagsRequest)) {
 				AMI_PROXY_RESULT xResult = AMI_PROXY_RESULT_SUCCESS;
 				uint32_t ulFlagsValue    = 0;
+				int iRespond             = TRUE;
 
 				if (AMI_PROXY_CMD_RW_REQUEST_READ == xFptFlagsRequest.xRequest) {
 					/* Read FPT partition flags */
@@ -771,12 +772,13 @@ static int iAmiCallback(EVLSignal* pxSignal)
 							xFptFlagsRequest.pdi_md5,
 							xFptFlagsRequest.ulPdiSize,
 							xFptFlagsRequest.ulFlags)) {
-						ulFlagsValue = xFptFlagsRequest.ulFlags;
+						/* The response is sent when the APC proxy has written the flash */
+						iRespond = FALSE;
 						PLL_DBG(IN_BAND_NAME,
-							"FPT Partition %d updated: PdiSize=0x%08X, Flags=0x%08X\r\n",
+							"FPT Partition %d update started: PdiSize=0x%08X, Flags=0x%08X\r\n",
 							xFptFlagsRequest.ulPartitionId,
 							xFptFlagsRequest.ulPdiSize,
-							ulFlagsValue);
+							xFptFlagsRequest.ulFlags);
 					} else {
 						xResult = AMI_PROXY_RESULT_PROCESS_REQUEST_FAILED;
 						PLL_ERR(IN_BAND_NAME,
@@ -785,7 +787,11 @@ static int iAmiCallback(EVLSignal* pxSignal)
 					}
 				}
 
-				iStatus = iAMI_SetFptFlagsResponse(pxSignal, xResult, ulFlagsValue);
+				if (TRUE == iRespond) {
+					iStatus = iAMI_SetFptFlagsResponse(pxSignal, xResult, ulFlagsValue);
+				} else {
+					iStatus = OK;
+				}
 			} else {
 				iStatus =
 					iAMI_SetFptFlagsResponse(pxSignal, AMI_PROXY_RESULT_GET_REQUEST_FAILED, 0);

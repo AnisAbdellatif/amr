@@ -538,6 +538,25 @@ static int iApcCallback(EVLSignal* pxSignal)
 				iAMI_SetPdiProgramCompleteResponse(pxSignal, AMI_PROXY_RESULT_ALREADY_IN_PROGRESS);
 			break;
 
+		case APC_PROXY_DRIVER_E_FPT_FLAGS_UPDATED: {
+			AMIProxyFptFlagsRequest xFptFlagsRequest = { 0 };
+
+			/* The response returns the flags that were set */
+			if (OK == iAMI_GetFptFlagsRequest(pxSignal, &xFptFlagsRequest)) {
+				iStatus = iAMI_SetFptFlagsResponse(pxSignal,
+					AMI_PROXY_RESULT_SUCCESS,
+					xFptFlagsRequest.ulFlags);
+			} else {
+				iStatus =
+					iAMI_SetFptFlagsResponse(pxSignal, AMI_PROXY_RESULT_GET_REQUEST_FAILED, 0);
+			}
+			break;
+		}
+
+		case APC_PROXY_DRIVER_E_FPT_FLAGS_UPDATE_FAILED:
+			iStatus = iAMI_SetFptFlagsResponse(pxSignal, AMI_PROXY_RESULT_FAILURE, 0);
+			break;
+
 		default:
 			break;
 		}
@@ -1122,7 +1141,8 @@ static void vConfigureSharedMemTable(void)
 	uint8_t* pucDestAdd   = NULL;
 	uint32_t uuid         = 0;
 
-	xShmTable.ulMagicNum               = HAL_SHARED_MEM_TABLE_MAGIC_NO;
+	/* The magic number tells AMI that the table is complete, so it is written last */
+	xShmTable.ulMagicNum               = 0;
 	xShmTable.xRingBuf.ulRingBufOffset = HAL_SHARED_MEM_TABLE_SIZE;
 	xShmTable.xRingBuf.ulRingBufLen    = HAL_RPU_RING_BUFFER_LEN;
 	xShmTable.xStatus.ulStatusOff      = HAL_SHARED_MEM_TABLE_SIZE + HAL_RPU_RING_BUFFER_LEN;
@@ -1170,6 +1190,10 @@ static void vConfigureSharedMemTable(void)
 	pvOSAL_MemCpy(pucDestAdd, &uuid, sizeof(uuid));
 	HAL_FLUSH_CACHE_DATA((HAL_RPU_SHARED_MEMORY_BASEADDR + xShmTable.xUuid.ulUuidOff),
 		xShmTable.xUuid.ulUuidLen);
+
+	/* Everything above has been flushed - publish the table */
+	HAL_IO_WRITE32(HAL_SHARED_MEM_TABLE_MAGIC_NO,
+		HAL_RPU_SHARED_MEMORY_BASEADDR + offsetof(HALShmTable, ulMagicNum));
 }
 
 /**

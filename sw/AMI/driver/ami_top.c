@@ -404,11 +404,6 @@ static int create_pf_dev_data(struct pci_dev *dev)
 		ret = -ENODEV;
 		goto delete_data;
 	}
-	if (pf_dev->base->has_vsec) {
-		DEV_ERR(dev, "The %s base design is not supported yet", pf_dev->base->name);
-		ret = -ENODEV;
-		goto delete_data;
-	}
 	DEV_INFO(dev, "Base design: %s", pf_dev->base->name);
 
 	/* Setting PCIE Config */
@@ -420,6 +415,22 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	ret = read_vsec(dev, pf_dev->base, &pf_dev->endpoints);
 	if (ret)
 		goto delete_data;
+
+	/*
+	 * The identify command in setup_amc() enables the hot reload, so a GPIO
+	 * which is still set would reboot the card. This must come after
+	 * read_vsec(), because other cards don't have this register.
+	 */
+	if (pf_dev->base->has_gpio_reset && (pf_dev->pcie_function_num == 0)) {
+		uint32_t gpio_reset = 0;
+
+		ret = write_pcie_bar(dev, PCI_GPIO_RESET_BAR, PCI_GPIO_RESET_OFFSET,
+				     1, &gpio_reset);
+		if (ret) {
+			DEV_ERR(dev, "Failed to clear the reset GPIO: %d", ret);
+			goto delete_data;
+		}
+	}
 
 	/* AMC Setup */
 	/*
@@ -441,7 +452,8 @@ static int create_pf_dev_data(struct pci_dev *dev)
 			pf_dev->state = PF_DEV_STATE_COMPAT;
 
 		/* The AMC has announced itself, the UUID is in place */
-		read_logic_uuid(dev, pf_dev->endpoints, pf_dev->amc_ctrl_ctxt);
+		if (!pf_dev->endpoints->uuid_rom.found)
+			read_logic_uuid(dev, pf_dev->endpoints, pf_dev->amc_ctrl_ctxt);
 	}
 
 	/*

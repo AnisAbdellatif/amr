@@ -67,6 +67,10 @@ enum AMI_PCIE_DEVICE_ID {
 
 #define CAP_NOT_FOUND           0
 
+/* Only on AVED cards: a hot reset reboots the card while this is set */
+#define PCI_GPIO_RESET_BAR		0
+#define PCI_GPIO_RESET_OFFSET		0x1040000
+
 /* Command Register Offsets */
 #define  PCI_COMMAND_IO_OFFSET              0x0
 #define  PCI_COMMAND_MEMORY_OFFSET          0x1

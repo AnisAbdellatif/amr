@@ -138,6 +138,8 @@ int read_pcie_config_header(struct pci_dev *dev, pcie_header_struct **header)
 	return SUCCESS;
 
 fail:
+	/* Config reads return PCIBIOS_* codes, which are positive */
+	ret = pcibios_err_to_errno(ret);
 	release_pcie_config_header(header);
 	DEV_ERR(dev, "Failed to read configuration header");
 	return ret;
@@ -512,6 +514,8 @@ static int read_pcie_capabilities(struct pci_dev	*dev,
 	return SUCCESS;
 
 fail:
+	/* Config reads return PCIBIOS_* codes, which are positive */
+	ret = pcibios_err_to_errno(ret);
 	release_pcie_cap_pwr_mgt(&cap->pwr_mgt);
 	release_pcie_cap_msi(&cap->msi);
 	release_pcie_cap_exp(&cap->exp);

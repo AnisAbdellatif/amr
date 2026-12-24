@@ -27,12 +27,13 @@ fi
 if [ "${MOD_NAME}" = "amitool" ] && [ "${DRIVER_PROFILE}" = "userspace" ]; then
     echo "Preparing for VFIO userspace driver installation..."
 
-    # Stop any running ami_tool processes
+    # Interrupting an active flash can leave the card unusable.
     if pgrep -x ami_tool >/dev/null 2>&1; then
-        echo "Stopping running ami_tool processes"
-        pkill -TERM -x ami_tool 2>/dev/null || true
-        sleep 1
-        pkill -KILL -x ami_tool 2>/dev/null || true
+        echo "ERROR: ami_tool is running. Wait for it to finish before installing." >&2
+        exit 1
+    elif [ "$?" -ne 1 ]; then
+        echo "ERROR: Could not check for running ami_tool processes." >&2
+        exit 1
     fi
 
     # Unbind Alveo devices (Xilinx vendor 0x10ee, processing-accelerator class

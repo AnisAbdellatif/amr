@@ -282,8 +282,9 @@ def main(args):
             for name in files:
                 ami_tool_srcs.append(join(path, name).split(PROJECT_DIR)[-1].split('/', 1)[-1])
 
-        # For VFIO driver, also include vfio-driver sources
+        # Include the recovery helper and VFIO driver sources for userspace installs.
         if opt.driver == 'vfio':
+            ami_tool_srcs.append('scripts/recover_vfio_device.sh')
             vfio_driver_dir = join(PROJECT_DIR, 'api', 'vfio-driver')
             if os.path.exists(vfio_driver_dir):
                 for path, _, files in walk(vfio_driver_dir):
@@ -404,6 +405,9 @@ def main(args):
             SPEC_FILE += ['Summary: '              + config['pkg']['summary']]
             SPEC_FILE += ['BuildArchitectures: '   + config['system']['arch']]
             SPEC_FILE += ['Buildroot: %{_topdir}' ]
+            if opt.driver == 'vfio':
+                SPEC_FILE += ['Requires(pre): /usr/bin/pgrep']
+                SPEC_FILE += ['Requires(post): /usr/sbin/groupadd']
             for dep in config['pkg']['deps']['rpm']:
                 SPEC_FILE += ['Requires: ' + dep]
             SPEC_FILE += ['']
@@ -478,6 +482,9 @@ def main(args):
             CONTROL += ['Description: '    + config['pkg']['descr']]
             CONTROL += ['Maintainer: '     + config['vendor']['full']]
             CONTROL += ['Section: devel']
+            if opt.driver == 'vfio':
+                CONTROL += ['Pre-Depends: procps']
+                config['pkg']['deps']['deb'].append('passwd')
             if len(config['pkg']['deps']['deb']) > 0:
                 CONTROL += ['Depends: ' + ', '.join(config['pkg']['deps']['deb'])]
             if len(config['pkg']['conflicts']['deb']) > 0:

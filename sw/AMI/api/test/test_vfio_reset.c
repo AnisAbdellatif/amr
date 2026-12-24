@@ -35,6 +35,7 @@
 #include "ami_device.h"
 #include "ami_program.h"
 #include "ami_device_internal.h"
+#include "ami_eeprom_access.h"
 #include "ami_sensor_internal.h"
 #include "ami_gcq_common.h"
 #include "ami_mfg_info.h"
@@ -88,6 +89,7 @@ static bool dies;              /* the AMC does not survive a reset */
 static int late;               /* so many times, opening the device times out */
 static bool fail_boot;
 static bool fail_sensors;
+static int n_commands;         /* sent to the AMC, without IDENTIFY */
 static long slept;
 
 static void event(const char *what, const char *name)
@@ -205,6 +207,7 @@ static int setup(void **state)
 	late = 0;
 	fail_boot = false;
 	fail_sensors = false;
+	n_commands = 0;
 	slept = 0;
 
 	make_dir("/run");
@@ -478,14 +481,23 @@ uint32_t gcq_userspace_close(gcq_metal_ctx *ctx)
 	return GCQ_ERRORS_NONE;
 }
 
+/* Something is written to the flash */
+static int flash(const char *what)
+{
+	/* no removal of any card now, but other cards may be written */
+	event(what, (is_locked(LOCK_EX) && !is_locked(LOCK_SH)) ? "" : "-unlocked");
+	return 0;
+}
+
 uint32_t gcq_userspace_write(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t len, uint32_t timeout)
 {
 	(void)ctx;
 	(void)data;
 	(void)len;
 	(void)timeout;
-	/* no removal of any card now, but other cards may be written */
-	event("flash", (is_locked(LOCK_EX) && !is_locked(LOCK_SH)) ? "" : "-unlocked");
+	n_commands++;
+	if (((const struct amc_proxy_cmd_request *)data)->hdr.opcode == AMC_PROXY_CMD_OPCODE_FPT_FLAGS)
+		flash("fpt");
 	return GCQ_ERRORS_NONE;
 }
 
@@ -589,21 +601,34 @@ int ami_gcq_partition_copy(gcq_metal_ctx *ctx, uint32_t src_device, uint32_t src
 	(void)dest_device;
 	(void)dest_part;
 	(void)size;
-	return gcq_userspace_write(ctx, NULL, 0, 0);
+	return flash("copy");
 }
 
 int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t len,
 	uint32_t num, uint32_t size_kb, bool last, uint32_t boot_device, uint32_t partition,
 	const uint8_t *md5, uint32_t total, ami_event_handler progress, void *cb_data)
 {
-	return gcq_userspace_write(ctx, data, len, 0);
+	return flash("chunk");
 }
 
 int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t len,
 	uint32_t num, uint32_t size_kb, bool last, uint32_t boot_device, uint32_t partition,
 	const uint8_t *md5, uint32_t total, ami_event_handler progress, void *cb_data)
 {
-	return gcq_userspace_write(ctx, data, len, 0);
+	return flash("live");
+}
+
+int ami_gcq_eeprom_read(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_t *data)
+{
+	memset(data, 0, len);
+	n_commands++;
+	return 0;
+}
+
+int ami_gcq_eeprom_write(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_t *data)
+{
+	n_commands++;
+	return 0;
 }
 
 int ami_mfg_get_info(ami_device *dev, enum ami_mfg_field field, char buf[AMI_MFG_INFO_MAX_STR])
@@ -963,7 +988,25 @@ static void test_out_of_range(void **state)
 	assert_int_equal(ami_prog_set_fpt_flags(dev, 1, 15, 0), AMI_STATUS_OK);
 	assert_int_equal(ami_prog_set_fpt_partition(dev, 1, 15, &part), AMI_STATUS_OK);
 	/* with the lock against resets held */
-	assert_string_equal(events, "flash flash");
+	assert_string_equal(events, "fpt fpt");
+	ami_dev_delete(&dev);
+}
+
+static void test_eeprom_range(void **state)
+{
+	uint8_t buf[256] = { 0 };
+	ami_device *dev = find();
+
+	assert_int_equal(ami_eeprom_read(dev, 0xf8, 16, buf), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	assert_int_equal(ami_eeprom_write(dev, 0xff, 2, buf), AMI_STATUS_ERROR);
+	assert_int_equal(ami_eeprom_write(dev, 0, 0, buf), AMI_STATUS_ERROR);
+	assert_int_equal(n_commands, 0);
+
+	assert_int_equal(ami_eeprom_read(dev, 0xf0, 16, buf), AMI_STATUS_OK);
+	assert_int_equal(ami_eeprom_write(dev, 0xff, 1, buf), AMI_STATUS_OK);
+	assert_int_equal(ami_eeprom_write(dev, 0, 255, buf), AMI_STATUS_OK);
+	assert_int_equal(n_commands, 3);
 	ami_dev_delete(&dev);
 }
 
@@ -985,6 +1028,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_device_boot_fails, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_strings, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_out_of_range, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_eeprom_range, setup, teardown),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

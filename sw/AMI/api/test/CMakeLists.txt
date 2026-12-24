@@ -133,6 +133,7 @@ add_executable(test_vfio_reset
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_pci.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/md5.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_device.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_eeprom_access.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_program.c
 )
 

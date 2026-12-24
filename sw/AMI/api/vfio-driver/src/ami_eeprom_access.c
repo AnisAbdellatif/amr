@@ -17,6 +17,13 @@
 #include "ami_gcq_common.h"
 
 /*****************************************************************************/
+/* Defines                                                                   */
+/*****************************************************************************/
+
+/* The AMC takes an 8-bit offset and would go on at 0 behind the end */
+#define EEPROM_SIZE	(256)
+
+/*****************************************************************************/
 /* Public API function definitions                                           */
 /*****************************************************************************/
 
@@ -27,7 +34,7 @@ int ami_eeprom_read(ami_device *dev, uint8_t offset, uint8_t num, uint8_t *val)
 {
 	int ret;
 
-	if (!dev || !val)
+	if (!dev || !val || (num == 0) || (offset + num > EEPROM_SIZE))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
@@ -44,7 +51,7 @@ int ami_eeprom_write(ami_device *dev, uint8_t offset, uint8_t num, uint8_t *val)
 {
 	int ret;
 
-	if (!dev || !val)
+	if (!dev || !val || (num == 0) || (offset + num > EEPROM_SIZE))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)

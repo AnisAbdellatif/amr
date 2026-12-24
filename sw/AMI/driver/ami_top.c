@@ -626,8 +626,14 @@ struct pf_dev_struct *get_pf_dev_entry(void *cache, enum pf_dev_cache_type cache
 	switch (cache_type) {
 	case PF_DEV_CACHE_PCI_DEV:
 	{
-		struct pci_dev *pci_dev = (struct pci_dev*)cache;
-		entry = pci_get_drvdata(pci_dev);
+		/*
+		 * The private data can't be used here because the PCI device
+		 * may be bound to another driver.
+		 */
+		int minor = 0;
+		idr_for_each_entry(&pf_dev_idr, entry, minor)
+			if (entry->pci == (struct pci_dev*)cache)
+				break;
 		break;
 	}
 
@@ -829,23 +835,28 @@ static int create_map_str(char **map_str, int *map_str_sz)
 	}
 
 	while ((pci = pci_get_device(PCIE_VENDOR_ID, PCIE_DEVICE_ID, pci)) != NULL) {
-		if ((pci->driver) && (strcmp(pci->driver->name, DEFAULT_DEVICE_NAME) == 0)) {
-			pf_dev = pci_get_drvdata(pci);
-			snprintf(temp,
-				sizeof(temp),
-				"%02x:%02x.%1x %d %d\n",
-				pci->bus->number,
-				PCI_SLOT(pci->devfn),
-				PCI_FUNC(pci->devfn),
-				MINOR(pf_dev->cdev.cdev_num),
-				pf_dev->hwmon_id);
+		pf_dev = get_pf_dev_entry(pci, PF_DEV_CACHE_PCI_DEV);
 
-			if (strconcat(&map, temp, &map_sz)) {
-				ret = -ENOMEM;
-				goto fail;
-			}
-			num_entries++;
+		/* Not our device, or it is being probed or removed. */
+		if (!pf_dev)
+			continue;
+
+		snprintf(temp,
+			sizeof(temp),
+			"%02x:%02x.%1x %d %d\n",
+			pci->bus->number,
+			PCI_SLOT(pci->devfn),
+			PCI_FUNC(pci->devfn),
+			MINOR(pf_dev->cdev.cdev_num),
+			pf_dev->hwmon_id);
+		put_pf_dev_entry(pf_dev);
+
+		if (strconcat(&map, temp, &map_sz)) {
+			pci_dev_put(pci);
+			ret = -ENOMEM;
+			goto fail;
 		}
+		num_entries++;
 	}
 
 	/* Add number of entries to top of map. */

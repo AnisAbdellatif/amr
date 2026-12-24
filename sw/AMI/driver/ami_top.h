@@ -67,7 +67,8 @@ struct pf_dev_application {
 
 /**
  * enum pf_dev_cache_type() - List of possible pf_dev_struct cache locations
- * @PF_DEV_CACHE_PCI_DEV: pf_dev is stored inside struct pci_dev private data
+ * @PF_DEV_CACHE_PCI_DEV: pf_dev is looked up by its struct pci_dev, which may be
+ *   any PCI device
  * @PF_DEV_CACHE_FILP: pf_dev is stored in the pf_dev_application struct which is
  *   the private data of struct file
  * @PF_DEV_CACHE_INODE: pf_dev is stored inside cdev struct which is inside an inode

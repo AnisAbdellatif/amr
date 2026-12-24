@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * test_ami_reset.c - Unit test file for device lookup, reload and reset
+ * test_ami_reset.c - Unit test file for device lookup, reload, reset and boot
  *
  * The library runs unchanged against a fake PCI tree in a temporary directory:
  * the wrappers below redirect its paths there and act as the kernel, i.e. a
@@ -37,6 +37,7 @@
 #include "ami_internal.h"
 #include "ami_device.h"
 #include "ami_device_internal.h"
+#include "ami_program.h"
 #include "ami_pci.h"
 #include "ami_sensor_internal.h"
 #include "ami_ioctl.h"
@@ -65,10 +66,11 @@ struct fake_func {
 static struct fake_func funcs[6];
 static int              n_funcs;
 static char             root[PATH_MAX];      /* the fake tree is below this */
-static char             events[1024];        /* what the "kernel" was told to do */
+static char             events[2048];        /* what the "kernel" was told to do */
 static char             cdev_path[PATH_MAX]; /* last device file opened */
 static const char      *fail_write;          /* writes to paths containing this fail */
 static int              fail_readdir;        /* directory reads until one fails, -1: none */
+static int              fail_probes;         /* bound functions coming back without AMC */
 static bool             fail_sensors;
 static unsigned long    fail_ioctl;          /* this request fails */
 static int              n_cdev;              /* device files open */
@@ -198,6 +200,7 @@ static int setup(void **state)
 	cdev_path[0] = '\0';
 	fail_write = NULL;
 	fail_readdir = -1;
+	fail_probes = 0;
 	fail_sensors = false;
 	fail_ioctl = 0;
 	n_cdev = 0;
@@ -337,8 +340,13 @@ ssize_t __wrap_write(int fd, const void *buf, size_t size)
 		f->present = false;
 	} else if (!strcmp(file, "rescan")) {
 		event("rescan", "");
-		for (int i = 0; i < n_funcs; i++)
-			funcs[i].present |= !funcs[i].lost;
+		for (int i = 0; i < n_funcs; i++) {
+			if (funcs[i].present || funcs[i].lost)
+				continue;
+			funcs[i].present = true;
+			if (funcs[i].state)
+				funcs[i].state = (fail_probes > 0 && fail_probes--) ? "NO_AMC\n" : "READY\n";
+		}
 	} else if (!strcmp(file, "config")) {
 		event((*(const uint16_t*)buf & 0x40) ? "reset" : "release", "");
 		return __real_write(fd, buf, size);
@@ -368,6 +376,9 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 		errno = EPERM;
 		return -1;
 	}
+
+	if (request == AMI_IOC_DEVICE_BOOT)
+		event("boot", "");
 
 	return 0;
 }
@@ -791,6 +802,93 @@ void test_hot_reset_errors(void **state)
 	ami_dev_delete(&dev);
 }
 
+/* Check `events`, with the functions of the default card removed in any order. */
+static void assert_events(const char *expected)
+{
+	static const char other[] = "-0000:c1:00.0 -0000:c1:00.1";
+	char *p = events;
+
+	while ((p = strstr(p, other)))
+		memcpy(p, REMOVED, strlen(REMOVED));
+
+	assert_string_equal(events, expected);
+}
+
+void test_boot(void **state)
+{
+	ami_device *dev = find("c1:00.0");
+
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
+	assert_events("boot " REMOVED " rescan");
+	assert_non_null(dev);
+
+	/* back without AMC twice: removed again each time, or nothing would change */
+	events[0] = '\0';
+	fail_probes = 2;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
+	assert_events("boot " REMOVED " rescan " REMOVED " rescan " REMOVED " rescan");
+	assert_non_null(dev);
+	ami_dev_delete(&dev);
+}
+
+void test_boot_errors(void **state)
+{
+	ami_device *dev = find("c1:00.0");
+
+	/* nothing is touched if the card's functions are not known */
+	fail_readdir = 0;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "");
+	assert_non_null(dev);
+
+	fail_ioctl = AMI_IOC_DEVICE_BOOT;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "");
+	assert_non_null(dev);
+	fail_ioctl = 0;
+
+	/* never ready */
+	fail_probes = 100;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ERET);
+	assert_non_null(strstr(ami_get_last_error(), "NO_AMC"));
+	assert_null(dev);
+	assert_int_equal(n_cdev, 0);
+
+	/* a rescan that fails is not tried again */
+	fail_probes = 0;
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+	dev = find("c1:00.0");
+	events[0] = '\0';
+	fail_write = "/rescan";
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_events("boot " REMOVED);
+	assert_null(dev);
+
+	/* a function that cannot be removed: not a success, and the first error */
+	fail_write = NULL;
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+	dev = find("c1:00.0");
+	fail_write = "c1:00.1/remove";
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_non_null(strstr(ami_get_last_error(), "ami_pci_remove"));
+	assert_null(dev);
+
+	/* a function that does not come back */
+	fail_write = NULL;
+	dev = find("c1:00.0");
+	get_func("0000:c1:00.1")->lost = true;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ENODEV);
+	assert_non_null(strstr(ami_get_last_error(), "0000:c1:00.1"));
+	assert_null(dev);
+	assert_int_equal(n_cdev, 0);
+}
+
 /*****************************************************************************/
 
 #define RESET_TEST(f)	cmocka_unit_test_setup_teardown(f, setup, teardown)
@@ -812,6 +910,8 @@ int main(void)
 		RESET_TEST(test_scan_error),
 		RESET_TEST(test_hot_reset),
 		RESET_TEST(test_hot_reset_errors),
+		RESET_TEST(test_boot),
+		RESET_TEST(test_boot_errors),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

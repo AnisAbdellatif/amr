@@ -63,6 +63,8 @@ add_executable(test_ami_reset
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_device.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_pci.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_program.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../src/md5.c
 )
 
 target_include_directories(test_ami_reset PRIVATE

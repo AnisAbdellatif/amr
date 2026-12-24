@@ -133,6 +133,20 @@ void ami_pci_name(const struct ami_pci_addr *addr, char name[AMI_PCI_NAME_MAX])
 }
 
 /*
+ * Check if a device is in the PCI tree.
+ */
+bool ami_pci_present(const struct ami_pci_addr *addr)
+{
+	char name[AMI_PCI_NAME_MAX] = { 0 };
+	char path[PCI_PATH_MAX] = { 0 };
+
+	ami_pci_name(addr, name);
+	snprintf(path, PCI_PATH_MAX, SYSFS_PCI_DEVICES "/%s", name);
+
+	return access(path, F_OK) == 0;
+}
+
+/*
  * Check if a device is bound to a driver.
  */
 bool ami_pci_bound(const struct ami_pci_addr *addr, const char *driver)
@@ -315,14 +329,8 @@ int ami_pci_rescan_wait(const struct ami_pci_addr *funcs, int n)
 	while (ret == AMI_STATUS_OK) {
 		bool all = true;
 
-		for (int i = 0; i < n && all; i++) {
-			char name[AMI_PCI_NAME_MAX] = { 0 };
-			char path[PCI_PATH_MAX] = { 0 };
-
-			ami_pci_name(&funcs[i], name);
-			snprintf(path, sizeof(path), SYSFS_PCI_DEVICES "/%s", name);
-			all = (access(path, F_OK) == 0);
-		}
+		for (int i = 0; i < n && all; i++)
+			all = ami_pci_present(&funcs[i]);
 
 		if (all)
 			return ret;

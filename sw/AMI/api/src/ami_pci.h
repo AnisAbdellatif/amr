@@ -66,6 +66,14 @@ bool ami_pci_parse(const char *str, struct ami_pci_addr *addr);
 void ami_pci_name(const struct ami_pci_addr *addr, char name[AMI_PCI_NAME_MAX]);
 
 /**
+ * ami_pci_present() - Check if a device is in the PCI tree.
+ * @addr: Full address of the device.
+ *
+ * Return: true if it is.
+ */
+bool ami_pci_present(const struct ami_pci_addr *addr);
+
+/**
  * ami_pci_bound() - Check if a device is bound to a driver.
  * @addr: Full address of the device.
  * @driver: Name of the driver.

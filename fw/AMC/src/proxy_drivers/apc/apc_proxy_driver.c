@@ -273,6 +273,10 @@ typedef struct {
 	APC_BOOT_DEVICES xBootDevice;
 	int iPartition;
 	uint32_t ulFlags;
+	int iUpdatePdiMd5;  /* TRUE if pucPdiMd5 is to be updated */
+	int iUpdatePdiSize; /* TRUE if ulPdiSize is to be updated */
+	uint8_t pucPdiMd5[MD5_SIZE];
+	uint32_t ulPdiSize;
 
 } APCMboxUpdateFptFlags;
 
@@ -373,15 +377,14 @@ static int iCopyImage(APCMboxCopyImage* pxCopyData);
 static int iSelectPartition(int iPartition);
 
 /**
- * @brief   Set FPT flags in cache and flash
+ * @brief   Set FPT flags (and the MD5 and size of the PDI, if given) in cache and flash
  *
- * @param   xBootDevice Target boot device
- * @param   iPartition FPT partition to set flags for
- * @param   ulFlags Flags to set
+ * @param   pxFlagsData Pointer to data regarding the FPT partition to update
  *
- * @return  OK if the FPT flags were successfully set
+ * @return  OK if the FPT partition was successfully updated, or nothing has changed
+ *          ERROR if the FPT partition was not updated
  */
-static int iSetFptFlags(APC_BOOT_DEVICES xBootDevice, int iPartition, uint32_t ulFlags);
+static int iSetFptFlags(APCMboxUpdateFptFlags* pxFlagsData);
 
 /**
  * @brief   Write FPT partition entry to flash
@@ -1031,25 +1034,23 @@ int iAPC_SetFptPartition(EVLSignal* pxSignal,
 		(LOWER_FIREWALL == pxThis->ulLowerFirewall) && (TRUE == pxThis->iInitialised) &&
 		(MAX_APC_BOOT_DEVICES > xBootDevice) && (NULL != pxSignal)) {
 		if (iPartition < pxThis->pxFptHeader[xBootDevice].ucNumEntries) {
-			/* Update cached partition data (pdi_md5 and pdi_size only)
-			 * Note: ulPartitionFlags is NOT updated here; it will be updated by
-			 * iSetFptFlags() which also handles the flash write. This ensures
-			 * the write-to-flash logic in iSetFptFlags() is triggered.
+			/* Post message to update flash. The cached partition is NOT updated here:
+			 * iSetFptFlags() compares it with the new data to see if a flash write is needed.
 			 */
+			APCMboxMsg xMsg                         = { 0 };
+			xMsg.eMsgType                           = APC_MSG_TYPE_UPDATE_FPT_FLAGS;
+			xMsg.ucRequestId                        = pxSignal->ucInstance;
+			xMsg.xUpdateFptFlagsData.xBootDevice    = xBootDevice;
+			xMsg.xUpdateFptFlagsData.iPartition     = iPartition;
+			xMsg.xUpdateFptFlagsData.ulFlags        = ulFlags;
+			xMsg.xUpdateFptFlagsData.iUpdatePdiSize = TRUE;
+			xMsg.xUpdateFptFlagsData.ulPdiSize      = ulPdiSize;
 			if (NULL != pucPdiMd5) {
-				pvOSAL_MemCpy(pxThis->ppxFptPartitions[xBootDevice][iPartition].pdi_md5,
+				xMsg.xUpdateFptFlagsData.iUpdatePdiMd5 = TRUE;
+				pvOSAL_MemCpy(xMsg.xUpdateFptFlagsData.pucPdiMd5,
 					pucPdiMd5,
-					sizeof(pxThis->ppxFptPartitions[xBootDevice][iPartition].pdi_md5));
+					sizeof(xMsg.xUpdateFptFlagsData.pucPdiMd5));
 			}
-			pxThis->ppxFptPartitions[xBootDevice][iPartition].ulPdiSize = ulPdiSize;
-
-			/* Post message to update flash */
-			APCMboxMsg xMsg                      = { 0 };
-			xMsg.eMsgType                        = APC_MSG_TYPE_UPDATE_FPT_FLAGS;
-			xMsg.ucRequestId                     = pxSignal->ucInstance;
-			xMsg.xUpdateFptFlagsData.xBootDevice = xBootDevice;
-			xMsg.xUpdateFptFlagsData.iPartition  = iPartition;
-			xMsg.xUpdateFptFlagsData.ulFlags     = ulFlags;
 
 			if (OSAL_ERRORS_NONE ==
 				iOSAL_MBox_Post(pxThis->pvOsalMBoxHdl, (void*)&xMsg, OSAL_TIMEOUT_NO_WAIT)) {
@@ -1420,10 +1421,7 @@ static void vProxyDriverTask(void* pArg)
 			case APC_MSG_TYPE_UPDATE_FPT_FLAGS:
 				INC_STAT_COUNTER(APC_PROXY_STATS_MBOX_UPDATE_FPT_FLAGS_PEND)
 
-				if ((OK ==
-						iSetFptFlags(xMBoxData.xUpdateFptFlagsData.xBootDevice,
-							xMBoxData.xUpdateFptFlagsData.iPartition,
-							xMBoxData.xUpdateFptFlagsData.ulFlags)) &&
+				if ((OK == iSetFptFlags(&xMBoxData.xUpdateFptFlagsData)) &&
 					(OK == iRefreshFptData(0))) {
 					xSignal.ucEventType = APC_PROXY_DRIVER_E_FPT_FLAGS_UPDATED;
 
@@ -2059,26 +2057,36 @@ static int iSelectPartition(int iPartition)
 }
 
 /**
- * @brief   Set FPT flags in flash
+ * @brief   Set FPT flags, MD5 and size of the PDI in flash
  */
-static int iSetFptFlags(APC_BOOT_DEVICES xBootDevice, int iPartition, uint32_t ulFlags)
+static int iSetFptFlags(APCMboxUpdateFptFlags* pxFlagsData)
 {
 	int iStatus = ERROR;
 
-	if ((MAX_APC_BOOT_DEVICES > xBootDevice) &&
-		(iPartition < pxThis->pxFptHeader[xBootDevice].ucNumEntries)) {
-		if (pxThis->ppxFptPartitions[xBootDevice][iPartition].ulPartitionFlags != ulFlags) {
-			pxThis->ppxFptPartitions[xBootDevice][iPartition].ulPartitionFlags = ulFlags;
-			if (FW_IF_ERRORS_NONE ==
-				pxThis->ppxFwIf[xBootDevice]->write(pxThis->ppxFwIf[xBootDevice],
-					(uint64_t)APC_FPT_PTN_OFFSET + (iPartition * APC_FPT_PTN_OFFSET),
-					(uint8_t*)&pxThis->ppxFptPartitions[xBootDevice][iPartition],
-					sizeof(pxThis->ppxFptPartitions[xBootDevice][iPartition]),
-					0)) {
-				iStatus = OK;
-			}
-		} else {
+	if ((NULL != pxFlagsData) && (MAX_APC_BOOT_DEVICES > pxFlagsData->xBootDevice) &&
+		(pxFlagsData->iPartition < pxThis->pxFptHeader[pxFlagsData->xBootDevice].ucNumEntries)) {
+		APCProxyDriverFptPartition* pxPartition =
+			&pxThis->ppxFptPartitions[pxFlagsData->xBootDevice][pxFlagsData->iPartition];
+		APCProxyDriverFptPartition xOldPartition = *pxPartition;
+
+		pxPartition->ulPartitionFlags = pxFlagsData->ulFlags;
+		if (TRUE == pxFlagsData->iUpdatePdiMd5) {
+			pvOSAL_MemCpy(pxPartition->pdi_md5,
+				pxFlagsData->pucPdiMd5,
+				sizeof(pxPartition->pdi_md5));
+		}
+		if (TRUE == pxFlagsData->iUpdatePdiSize) {
+			pxPartition->ulPdiSize = pxFlagsData->ulPdiSize;
+		}
+
+		if (0 == iOSAL_MemCmp(&xOldPartition, pxPartition, sizeof(xOldPartition))) {
 			iStatus = OK;
+		} else {
+			iStatus = iWriteFptPartitionToFlash(pxFlagsData->xBootDevice, pxFlagsData->iPartition);
+			if (OK != iStatus) {
+				/* Restore the cache, so that the same request is written again on a retry */
+				*pxPartition = xOldPartition;
+			}
 		}
 	} else {
 		PLL_ERR(APC_NAME, "Invalid FPT partition requested for setting flags\r\n");

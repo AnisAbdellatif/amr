@@ -198,8 +198,15 @@ target_include_directories(test_aved PRIVATE
 	${CMAKE_CURRENT_SOURCE_DIR}/../../ext/CMocka/include
 )
 
+# The test uses a small part of meta.c; drop the rest, which needs libami.
+target_compile_options(test_aved PRIVATE
+	-ffunction-sections
+	-fdata-sections
+)
+
 target_link_libraries(test_aved
 	cmocka
+	-Wl,--gc-sections
 	-Wl,--wrap=confirm_action
 )
 

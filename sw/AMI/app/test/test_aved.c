@@ -14,11 +14,10 @@
 #include <cmocka.h>
 
 /* App includes */
-#include "apputils.h"
+#include "meta.c"  /* Including .c file to test static functions. */
 #include "commands.h"
 
-/* API includes */
-#include "ami_program.h"
+#define MD5	"000102030405060708090a0b0c0d0e0f"
 
 static const char *card_base = "amr";
 static int n_open = 0;
@@ -89,7 +88,19 @@ int ami_dev_read_uuid(ami_device *dev, char buf[AMI_LOGIC_UUID_SIZE])
 int ami_prog_get_fpt_partition(ami_device *dev, uint8_t boot_device,
 	uint32_t num, struct ami_fpt_partition *partition)
 {
+	int i = 0;
+
 	n_prog++;
+	memset(partition, 0, sizeof(*partition));
+	partition->type = (num == 0) ? AMI_FPT_TYPE_PDI_BOOT : AMI_FPT_TYPE_PDI_USER;
+	partition->base_addr = 0x1000;
+	partition->size = 0x2000;
+	partition->pdi_size = 0x300;
+	partition->flags = 1;
+
+	for (i = 0; i < 16; i++)
+		partition->pdi_md5[i] = i;
+
 	return AMI_STATUS_OK;
 }
 
@@ -154,10 +165,77 @@ static void test_unsupported_commands(void **state)
 	}
 }
 
+static void check_row(char **row, const char *size, const char *md5,
+	const char *load, const char *status)
+{
+	assert_string_equal(row[PARTITION_COL_ADDR], "0x00001000");
+	assert_string_equal(row[PARTITION_COL_SIZE], "0x00002000");
+	assert_string_equal(row[PARTITION_COL_PDI_SIZE], size);
+	assert_string_equal(row[PARTITION_COL_PDI_MD5], md5);
+	assert_string_equal(row[PARTITION_COL_LOAD], load);
+	assert_string_equal(row[PARTITION_COL_STATUS], status);
+}
+
+static void test_partition_table(void **state)
+{
+	char cells[2][NUM_PARTITION_COLS][64] = { 0 };
+	char *cols[2][NUM_PARTITION_COLS] = { 0 };
+	char **rows[2] = { cols[0], cols[1] };
+	int n_rows = 2;
+	int n_fields = NUM_PARTITION_COLS;
+	uint8_t boot_device = 0;
+	int i = 0;
+
+	for (i = 0; i < 2 * NUM_PARTITION_COLS; i++)
+		cols[i / NUM_PARTITION_COLS][i % NUM_PARTITION_COLS] =
+			cells[i / NUM_PARTITION_COLS][i % NUM_PARTITION_COLS];
+
+	card_base = "amr";
+	assert_int_equal(populate_partition_values((ami_device*)&n_open, rows, &n_rows,
+		&n_fields, APP_OUT_FORMAT_TABLE, &boot_device), EXIT_SUCCESS);
+	check_row(rows[0], "0x00000300", MD5, "N/A", "In-Active");
+	check_row(rows[1], "0x00000300", MD5, "On", "Not Loaded");
+
+	card_base = "aved";
+	assert_int_equal(populate_partition_values((ami_device*)&n_open, rows, &n_rows,
+		&n_fields, APP_OUT_FORMAT_TABLE, &boot_device), EXIT_SUCCESS);
+	check_row(rows[0], "N/A", "N/A", "N/A", "N/A");
+	check_row(rows[1], "N/A", "N/A", "N/A", "N/A");
+}
+
+static void check_json(const char *base, const char *expected)
+{
+	JsonNode *parent = json_mkobject();
+	int n_rows = 1;
+	int n_fields = NUM_PARTITION_COLS;
+	uint8_t boot_device = 0;
+	char *text = NULL;
+
+	card_base = base;
+	assert_int_equal(populate_partition_values((ami_device*)&n_open, parent, &n_rows,
+		&n_fields, APP_OUT_FORMAT_JSON, &boot_device), EXIT_SUCCESS);
+	text = json_encode(parent);
+	assert_string_equal(text, expected);
+	free(text);
+	json_delete(parent);
+}
+
+static void test_partition_json(void **state)
+{
+	check_json("amr", "{\"0\":{\"type\":\"PDI_BOOT\",\"address\":4096,\"size\":8192,"
+		"\"pdi_size\":768,\"pdi_md5\":\"" MD5 "\",\"Power-up Load\":\"N/A\","
+		"\"status\":\"In-Active\"}}");
+	check_json("aved", "{\"0\":{\"type\":\"PDI_BOOT\",\"address\":4096,\"size\":8192,"
+		"\"pdi_size\":null,\"pdi_md5\":null,\"Power-up Load\":null,"
+		"\"status\":null}}");
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_unsupported_commands),
+		cmocka_unit_test(test_partition_table),
+		cmocka_unit_test(test_partition_json),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

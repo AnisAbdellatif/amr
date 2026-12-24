@@ -295,6 +295,16 @@ struct amc_proxy_heartbeat_response {
  * @cmd_suppress_dbg: flag to indicate debug suppressed for command
  * @cmd_opcode: opcode associated with the command
  * @timed_out: boolean indicating if this command timed out
+ * @cmd_page_sema: semaphore of the shared memory page used by the command or NULL
+ * @orphaned: nobody waits for this command any more
+ * @cmd_quiet: don't log errors - the AMC is already known not to answer
+ *
+ * The caller that created a command owns it and releases it with its id and
+ * page. If the caller stops waiting while the command is still in the list of
+ * submitted commands, the AMC may still use the id and the page. The command
+ * is then an orphan: it stays in the list, and the event callback releases it
+ * when the reply arrives or the proxy is closed. Whether a command is in the
+ * list, and the orphaned flag, only change under the lock of the instance.
  */
 struct amc_proxy_cmd_struct {
 	struct list_head	cmd_list;
@@ -310,6 +320,9 @@ struct amc_proxy_cmd_struct {
 	bool			cmd_suppress_dbg;
 	uint32_t		cmd_opcode;
 	bool			timed_out;
+	struct semaphore	*cmd_page_sema;
+	bool			orphaned;
+	bool			cmd_quiet;
 };
 
 
@@ -342,18 +355,33 @@ int amc_proxy_bind_callback(GCQCfg *gcq_handle, amc_proxy_event_callback *event_
  *
  * @gcq_handle: handle to the fw interface
  *
+ * All requests in progress are completed with -ENODEV.
+ *
  * Return: The errno return code
  */
 int amc_proxy_close(const GCQCfg *gcq_handle);
 
 /**
- * amc_proxy_request_abort() - Abort a request already in progress
+ * amc_proxy_abort_all() - Complete all requests in progress with -ENODEV
+ *
+ * @gcq_handle: handle to the fw interface
+ *
+ * New requests are refused afterwards. The proxy still has to be closed.
+ */
+void amc_proxy_abort_all(const GCQCfg *gcq_handle);
+
+/**
+ * amc_proxy_request_abort() - Give up waiting for a request
  *
  * @cmd: the proxy command structure
  *
- * Return: The errno return code
+ * If the AMC has not answered yet, the command stays in the list as an orphan
+ * and belongs to the proxy layer from now on. See struct amc_proxy_cmd_struct.
+ *
+ * Return: true if the command is an orphan now and must not be touched any
+ * more, false if the caller still owns it
  */
-int amc_proxy_request_abort(struct amc_proxy_cmd_struct *cmd);
+bool amc_proxy_request_abort(struct amc_proxy_cmd_struct *cmd);
 
 /**
  * amc_proxy_request_identity() - Request the identify

@@ -26,8 +26,6 @@
 
 #define AMC_PROXY_REQUEST_CMD_NEW	(1)
 
-#define AMC_PROXY_MSLEEP_1S		(1000)
-
 
 /*****************************************************************************/
 /* Enums                                                                     */
@@ -627,7 +625,7 @@ static void cmd_complete(struct amc_proxy_instance *inst, struct com_queue_entry
 					);
 			}
 
-			list_del(pos);
+			list_del_init(pos);
 
 			if (inst->event_cb) {
 				inst->event_cb(inst->proxy_id,
@@ -643,91 +641,58 @@ static void cmd_complete(struct amc_proxy_instance *inst, struct com_queue_entry
 }
 
 /**
- * submitted_cmds_empty() - check if the submitted queue is empty
- *
+ * submit_cmd() - send a request to the AMC and add it to the submitted list
  * @inst: the proxy instance
+ * @cmd: the proxy command
+ * @request: the request to send
  *
- * Return: boolean true if empty else false
+ * The lock is held for both steps. Otherwise the response thread could read
+ * the reply before the command is in the list and would drop it.
+ *
+ * Return: 0 or negative error code. On error the command is not in the list.
  */
-static bool submitted_cmds_empty(struct amc_proxy_instance *inst)
+static int submit_cmd(struct amc_proxy_instance *inst,
+			struct amc_proxy_cmd_struct *cmd,
+			struct amc_proxy_cmd_request *request)
 {
-	if (!inst) {
-		/* returning true to not block */
-		return true;
-	}
+	int ret = 0;
 
 	mutex_lock(&inst->lock);
-	if (list_empty(&inst->submitted_cmds)) {
-		mutex_unlock(&inst->lock);
-		return true;
+	ret = gcq_write(inst->gcq_handle, (uint8_t*)request, sizeof(*request), 0);
+	if (ret == GCQ_ERRORS_NONE) {
+		list_add_tail(&cmd->cmd_list, &inst->submitted_cmds);
+		ret = 0;
+	} else {
+		if (!cmd->cmd_quiet)
+			PR_ERR("write request failed: %d", ret);
+		ret = -EIO;
 	}
 	mutex_unlock(&inst->lock);
-	return false;
+
+	return ret;
 }
 
 /**
- * submitted_cmds_drain() - drain the submitted queue list checking for timeouts
+ * submitted_cmds_abort() - complete all submitted commands with an error
  *
  * @inst: the proxy instance
+ *
+ * The caller must hold amc_proxy_list_lock and must have cleared the
+ * initialised flag, so that no new command can be added.
  */
-static void submitted_cmds_drain(struct amc_proxy_instance *inst)
+static void submitted_cmds_abort(struct amc_proxy_instance *inst)
 {
-	struct amc_proxy_cmd_struct *cmd = NULL;
-	struct list_head *pos = NULL, *next = NULL;
-
-	if (!inst) {
-		return;
-	}
+	struct amc_proxy_cmd_struct *cmd = NULL, *next = NULL;
 
 	mutex_lock(&inst->lock);
-	list_for_each_safe(pos, next, &inst->submitted_cmds) {
+	list_for_each_entry_safe(cmd, next, &inst->submitted_cmds, cmd_list) {
+		list_del_init(&cmd->cmd_list);
+		cmd->cmd_rcode = -ENODEV;
 
-		cmd = list_entry(pos, struct amc_proxy_cmd_struct, cmd_list);
-
-		/* Find any timed out commands */
-		if (time_before(cmd->cmd_timeout_jiffies, jiffies)) {
-
-			/* Remove from list and invoke callback */
-			list_del(pos);
-			cmd->cmd_rcode = -ETIME;
-			PR_CRIT_WARN("cmd id: %d timed out(drain), hot reset is required", cmd->cmd_cid);
-
-			if (inst->event_cb) {
-				inst->event_cb(inst->proxy_id,
-				AMC_PROXY_EVENT_RESPONSE_TIMEOUT,
+		if (inst->event_cb) {
+			inst->event_cb(inst->proxy_id,
+				AMC_PROXY_EVENT_RESPONSE_COMPLETE,
 				cmd);
-			}
-		}
-	}
-	mutex_unlock(&inst->lock);
-}
-
-/**
- * remove_submitted_cmd() - remove an already submitted command
- *
- * @inst: the proxy instance
- * @ccmd: the completion command
- */
-static void remove_submitted_cmd(struct amc_proxy_instance *inst,
-				struct amc_proxy_cmd_struct *ccmd)
-{
-	struct amc_proxy_cmd_struct *cmd = NULL;
-	struct list_head *pos = NULL, *next = NULL;
-
-	if (!inst || !ccmd) {
-		return;
-	}
-
-	mutex_lock(&inst->lock);
-	list_for_each_safe(pos, next, &inst->submitted_cmds) {
-
-		cmd = list_entry(pos, struct amc_proxy_cmd_struct, cmd_list);
-
-		/* Finding the matching command and remove from list, don't invoke callback */
-		if (cmd == ccmd) {
-			list_del(pos);
-			cmd->cmd_rcode = -EIO;
-			PR_DBG("cmd id: %d removed", cmd->cmd_cid);
 		}
 	}
 	mutex_unlock(&inst->lock);
@@ -751,10 +716,15 @@ static void submitted_cmd_check_timeout(struct amc_proxy_instance *inst)
 	list_for_each_safe(pos, next, &inst->submitted_cmds) {
 		cmd = list_entry(pos, struct amc_proxy_cmd_struct, cmd_list);
 
-		/* Finding timed out cmds */
-		if (time_before(cmd->cmd_timeout_jiffies, jiffies)) {
+		/* Nobody waits for an orphan */
+		if (cmd->orphaned)
+			continue;
 
-			PR_CRIT_WARN("cmd id: %d timed out(timeout), hot reset is required", cmd->cmd_cid);
+		/* Finding timed out cmds, the callback marks them so that each is reported once */
+		if (!cmd->timed_out && time_before(cmd->cmd_timeout_jiffies, jiffies)) {
+
+			if (!cmd->cmd_quiet)
+				PR_CRIT_WARN("cmd id: %d timed out(timeout), hot reset is required", cmd->cmd_cid);
 			cmd->cmd_rcode = -ETIME;
 			if (inst->event_cb) {
 				inst->event_cb(inst->proxy_id,
@@ -963,68 +933,44 @@ int amc_proxy_close(const GCQCfg *gcq_handle)
 {
 	int ret = -EPERM;
 	struct amc_proxy_list_entry *amc_ctxt = NULL;
-	struct list_head *pos = NULL, *next = NULL;
-	bool found = false;
 
 	/*
-	 * Only the lookup + unlink need to happen under the lock. Once an
-	 * entry is unlinked from amc_proxy_list_head, no subsequent
-	 * find_matching_gcq_proxy_instance() call (from any other card) can
-	 * find it, and every other caller's lookup+use of an entry happens
-	 * entirely while holding this same lock - so once we've unlinked
-	 * amc_ctxt and released the lock, no one else can be holding a
-	 * reference to it. That makes it safe to do the drain/kthread_stop/
-	 * gcq_close/kfree sequence below without the lock held.
+	 * Only the lookup, the abort of the submitted commands and the unlink
+	 * need to happen under the lock. Once an entry is unlinked from
+	 * amc_proxy_list_head, no subsequent find_matching_gcq_proxy_instance()
+	 * call (from any other card) can find it, and every other caller's
+	 * lookup+use of an entry happens entirely while holding this same lock -
+	 * so once we've unlinked amc_ctxt and released the lock, no one else can
+	 * be holding a reference to it. That makes it safe to do the
+	 * kthread_stop/gcq_close/kfree sequence below without the lock held.
 	 *
-	 * This matters because the drain loop can run for as long as the
-	 * longest command timeout still in flight on this card (up to
-	 * REQUEST_COPY_TIMEOUT = 60 minutes for a partition copy). Holding
-	 * the global lock across that whole wait would otherwise stall every
-	 * other card's command traffic for the same duration.
+	 * Nobody waits for the AMC here: its answers are of no use any more, and
+	 * a partition copy alone may run for up to REQUEST_COPY_TIMEOUT.
 	 */
 	mutex_lock(&amc_proxy_list_lock);
-	list_for_each_safe(pos, next, &amc_proxy_list_head) {
-
-		amc_ctxt = list_entry(pos, struct amc_proxy_list_entry, list);
-
-		/* Find the matching gcq handle */
-		if (amc_ctxt && amc_ctxt->inst.initialised) {
-
-			if (amc_ctxt->inst.gcq_handle == gcq_handle) {
-				amc_ctxt->inst.initialised = false;
-				list_del(&amc_ctxt->list);
-				found = true;
-				break;
-			}
-		}
+	amc_ctxt = find_matching_gcq_proxy_instance(gcq_handle);
+	if (amc_ctxt) {
+		amc_ctxt->inst.initialised = false;
+		submitted_cmds_abort(&amc_ctxt->inst);
+		list_del(&amc_ctxt->list);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 
-	if (!found)
+	if (!amc_ctxt)
 		return ret;
-
-	/*
-	 * Drain the submitted command queue before killing the worker
-	 * thread. amc_ctxt is already unlinked above, so no other card's
-	 * lookup can reach it from this point on.
-	 */
-	while (submitted_cmds_empty(&amc_ctxt->inst) != true) {
-		msleep(AMC_PROXY_MSLEEP_1S);
-		submitted_cmds_drain(&amc_ctxt->inst);
-	}
 
 	if (amc_ctxt->inst.response_thread_created == true)
 	{
 		ret = kthread_stop(amc_ctxt->inst.response_thread);
-		if (!ret) {
-			ret = gcq_close(amc_ctxt->inst.gcq_handle);
-			if (ret) {
-				PR_ERR("close request failed: %d", ret);
-				ret = -EIO;
-			}
-		} else {
+		if (ret)
 			PR_ERR("kthread_stop() failed for thread: %d", ret);
-		}
+	}
+
+	/* The thread is gone in any case, so nobody uses the handle any more */
+	ret = gcq_close(amc_ctxt->inst.gcq_handle);
+	if (ret) {
+		PR_ERR("close request failed: %d", ret);
+		ret = -EIO;
 	}
 
 	kfree(amc_ctxt);
@@ -1032,25 +978,48 @@ int amc_proxy_close(const GCQCfg *gcq_handle)
 }
 
 /*
- * Abort an in progress request
+ * Abort all requests in progress and refuse new ones
  */
-int amc_proxy_request_abort(struct amc_proxy_cmd_struct *cmd)
+void amc_proxy_abort_all(const GCQCfg *gcq_handle)
 {
 	struct amc_proxy_list_entry *amc_ctxt = NULL;
-	int ret = 0;
 
-	if (!cmd) {
-		return -EINVAL;
+	mutex_lock(&amc_proxy_list_lock);
+	amc_ctxt = find_matching_gcq_proxy_instance(gcq_handle);
+	if (amc_ctxt) {
+		/*
+		 * Every request function checks this flag under the same lock. A
+		 * new command is either in the list by now or gets refused.
+		 */
+		amc_ctxt->inst.initialised = false;
+		submitted_cmds_abort(&amc_ctxt->inst);
 	}
+	mutex_unlock(&amc_proxy_list_lock);
+}
+
+/*
+ * Give up waiting for a request
+ */
+bool amc_proxy_request_abort(struct amc_proxy_cmd_struct *cmd)
+{
+	struct amc_proxy_list_entry *amc_ctxt = NULL;
+	bool orphaned = false;
+
+	if (!cmd)
+		return false;
 
 	mutex_lock(&amc_proxy_list_lock);
 	amc_ctxt = find_matching_gcq_proxy_instance(cmd->cmd_gcq_cfg);
-	if (amc_ctxt && amc_ctxt->inst.initialised) {
-		/* Remove the command from the submitted queue */
-		remove_submitted_cmd(&amc_ctxt->inst, cmd);
+	if (amc_ctxt) {
+		/* A completed command is no longer in the list */
+		mutex_lock(&amc_ctxt->inst.lock);
+		orphaned = !list_empty(&cmd->cmd_list);
+		cmd->orphaned = orphaned;
+		mutex_unlock(&amc_ctxt->inst.lock);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
-	return ret;
+
+	return orphaned;
 }
 
 /*
@@ -1076,18 +1045,7 @@ int amc_proxy_request_identity(struct amc_proxy_cmd_struct *cmd)
 		request_hdr->opcode = AMC_PROXY_CMD_OPCODE_IDENTIFY;
 		request_hdr->count = 0; /* No payload for identity request */
 		request_hdr->cid = cmd->cmd_cid;
-		ret = gcq_write(amc_ctxt->inst.gcq_handle,
-				(uint8_t*)&request_cmd_entry,
-				sizeof(request_cmd_entry), 0);
-		if (ret == GCQ_ERRORS_NONE) {
-			mutex_lock(&amc_ctxt->inst.lock);
-			list_add_tail(&cmd->cmd_list, &amc_ctxt->inst.submitted_cmds);
-			mutex_unlock(&amc_ctxt->inst.lock);
-			ret = 0;
-		} else {
-			PR_ERR("write request failed: %d", ret);
-			ret = -EIO;
-		}
+		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;
@@ -1126,17 +1084,7 @@ int amc_proxy_request_sensor(struct amc_proxy_cmd_struct *cmd,
 		request_cmd_entry.sensor_payload.addr_type = 0;
 		request_cmd_entry.sensor_payload.sensor_id = sensor_req->sensor_id;
 
-		ret = gcq_write(amc_ctxt->inst.gcq_handle,
-				(uint8_t*)&request_cmd_entry,
-				sizeof(request_cmd_entry), 0);
-		if (ret == GCQ_ERRORS_NONE) {
-			mutex_lock(&amc_ctxt->inst.lock);
-			list_add_tail(&cmd->cmd_list, &amc_ctxt->inst.submitted_cmds);
-			mutex_unlock(&amc_ctxt->inst.lock);
-		} else {
-			PR_ERR("write request failed; %d", ret);
-			ret = -EIO;
-		}
+		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;
@@ -1190,17 +1138,7 @@ int amc_proxy_request_pdi_download(struct amc_proxy_cmd_struct *cmd,
 			request_cmd_entry.pdi_payload.partition_sel = pdi_download->partition;
 		}
 
-		ret = gcq_write(amc_ctxt->inst.gcq_handle,
-				(uint8_t*)&request_cmd_entry,
-				sizeof(request_cmd_entry), 0);
-		if (ret == GCQ_ERRORS_NONE) {
-			mutex_lock(&amc_ctxt->inst.lock);
-			list_add_tail(&cmd->cmd_list, &amc_ctxt->inst.submitted_cmds);
-			mutex_unlock(&amc_ctxt->inst.lock);
-		} else {
-			PR_ERR("write request failed; %d", ret);
-			ret = -EIO;
-		}
+		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;
@@ -1234,17 +1172,7 @@ int amc_proxy_request_device_boot(struct amc_proxy_cmd_struct *cmd,
 		/* Only set the partition */
 		request_cmd_entry.pdi_payload.partition_sel = device_boot->partition;
 
-		ret = gcq_write(amc_ctxt->inst.gcq_handle,
-				(uint8_t*)&request_cmd_entry,
-				sizeof(request_cmd_entry), 0);
-		if (ret == GCQ_ERRORS_NONE) {
-			mutex_lock(&amc_ctxt->inst.lock);
-			list_add_tail(&cmd->cmd_list, &amc_ctxt->inst.submitted_cmds);
-			mutex_unlock(&amc_ctxt->inst.lock);
-		} else {
-			PR_ERR("write request failed; %d", ret);
-			ret = -EIO;
-		}
+		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;
@@ -1282,17 +1210,7 @@ int amc_proxy_request_partition_copy(struct amc_proxy_cmd_struct *cmd,
 		request_cmd_entry.pdi_payload.address = partition_copy->address;
 		request_cmd_entry.pdi_payload.size = partition_copy->length;
 
-		ret = gcq_write(amc_ctxt->inst.gcq_handle,
-				(uint8_t*)&request_cmd_entry,
-				sizeof(request_cmd_entry), 0);
-		if (ret == GCQ_ERRORS_NONE) {
-			mutex_lock(&amc_ctxt->inst.lock);
-			list_add_tail(&cmd->cmd_list, &amc_ctxt->inst.submitted_cmds);
-			mutex_unlock(&amc_ctxt->inst.lock);
-		} else {
-			PR_ERR("write request failed; %d", ret);
-			ret = -EIO;
-		}
+		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;
@@ -1325,17 +1243,7 @@ int amc_proxy_request_heartbeat(struct amc_proxy_cmd_struct *cmd,
 		/* Only set the count used to identify the heartbeat message id */
 		request_cmd_entry.heartbeat_payload.request_id = heartbeat->request_id;
 
-		ret = gcq_write(amc_ctxt->inst.gcq_handle,
-				(uint8_t*)&request_cmd_entry,
-				sizeof(request_cmd_entry), 0);
-		if (ret == GCQ_ERRORS_NONE) {
-			mutex_lock(&amc_ctxt->inst.lock);
-			list_add_tail(&cmd->cmd_list, &amc_ctxt->inst.submitted_cmds);
-			mutex_unlock(&amc_ctxt->inst.lock);
-		} else {
-			PR_ERR("write request failed; %d", ret);
-			ret = -EIO;
-		}
+		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;
@@ -1369,17 +1277,7 @@ int amc_proxy_request_eeprom_read_write(struct amc_proxy_cmd_struct *cmd,
 		request_cmd_entry.eeprom_payload.address = eeprom_rw->address;
 		request_cmd_entry.eeprom_payload.len= eeprom_rw->length;
 		request_cmd_entry.eeprom_payload.offset = eeprom_rw->offset;
-		ret = gcq_write(amc_ctxt->inst.gcq_handle,
-				(uint8_t*)&request_cmd_entry,
-				sizeof(request_cmd_entry), 0);
-		if (ret == GCQ_ERRORS_NONE) {
-			mutex_lock(&amc_ctxt->inst.lock);
-			list_add_tail(&cmd->cmd_list, &amc_ctxt->inst.submitted_cmds);
-			mutex_unlock(&amc_ctxt->inst.lock);
-		} else {
-			PR_ERR("write request failed; %d", ret);
-			ret = -EIO;
-		}
+		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;
@@ -1415,17 +1313,7 @@ int amc_proxy_request_module_read_write(struct amc_proxy_cmd_struct *cmd,
 		request_cmd_entry.module_payload.offset = module_rw->offset;
 		request_cmd_entry.module_payload.len = module_rw->length;
 		request_cmd_entry.module_payload.req_type = module_rw->type;
-		ret = gcq_write(amc_ctxt->inst.gcq_handle,
-				(uint8_t*)&request_cmd_entry,
-				sizeof(request_cmd_entry), 0);
-		if (ret == GCQ_ERRORS_NONE) {
-			mutex_lock(&amc_ctxt->inst.lock);
-			list_add_tail(&cmd->cmd_list, &amc_ctxt->inst.submitted_cmds);
-			mutex_unlock(&amc_ctxt->inst.lock);
-		} else {
-			PR_ERR("write request failed; %d", ret);
-			ret = -EIO;
-		}
+		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
 	}
 
 	mutex_unlock(&amc_proxy_list_lock);
@@ -1459,17 +1347,7 @@ int amc_proxy_request_debug_verbosity(struct amc_proxy_cmd_struct *cmd, uint8_t 
 		/* Only set the verbosity level as part of the request */
 		request_cmd_entry.debug_verbosity_payload = verbosity;
 
-		ret = gcq_write(amc_ctxt->inst.gcq_handle,
-				(uint8_t*)&request_cmd_entry,
-				sizeof(request_cmd_entry), 0);
-		if (ret == GCQ_ERRORS_NONE) {
-			mutex_lock(&amc_ctxt->inst.lock);
-			list_add_tail(&cmd->cmd_list, &amc_ctxt->inst.submitted_cmds);
-			mutex_unlock(&amc_ctxt->inst.lock);
-		} else {
-			PR_ERR("write request failed; %d", ret);
-			ret = -EIO;
-		}
+		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
 	}
 
 	mutex_unlock(&amc_proxy_list_lock);
@@ -1510,17 +1388,7 @@ int amc_proxy_request_set_fpt_partition(struct amc_proxy_cmd_struct *cmd,
 			&fpt_partition->pdi_md5, sizeof(fpt_partition->pdi_md5));
 		request_cmd_entry.fpt_partition_payload.pdi_size = fpt_partition->pdi_size;
 		request_cmd_entry.fpt_partition_payload.flags = fpt_partition->flags;
-		ret = gcq_write(amc_ctxt->inst.gcq_handle,
-				(uint8_t*)&request_cmd_entry,
-				sizeof(request_cmd_entry), 0);
-		if (ret == GCQ_ERRORS_NONE) {
-			mutex_lock(&amc_ctxt->inst.lock);
-			list_add_tail(&cmd->cmd_list, &amc_ctxt->inst.submitted_cmds);
-			mutex_unlock(&amc_ctxt->inst.lock);
-		} else {
-			PR_ERR("write request failed; %d", ret);
-			ret = -EIO;
-		}
+		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
 	}
 
 	mutex_unlock(&amc_proxy_list_lock);
@@ -1558,7 +1426,7 @@ int amc_proxy_get_response_identity(struct amc_proxy_cmd_struct *cmd,
 		identity->link_ver_major = identity_payload->link_ver_major;
 		identity->link_ver_minor = identity_payload->link_ver_minor;
 
-		ret = 0;
+		ret = amc_result_to_linux_errno(cmd->cmd_response_code);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;
@@ -1600,10 +1468,8 @@ int amc_proxy_get_response_sensor(struct amc_proxy_cmd_struct *cmd)
 	mutex_lock(&amc_proxy_list_lock);
 	amc_ctxt = find_matching_gcq_proxy_instance(cmd->cmd_gcq_cfg);
 	if (amc_ctxt && amc_ctxt->inst.initialised) {
-
-		struct amc_proxy_cmd_resp_sensor_payload *sensor_payload =
-			(struct amc_proxy_cmd_resp_sensor_payload *)&cmd->cmd_response;
-		ret = sensor_payload->result;
+		/* The AMC reports the result in the return code, not in the payload */
+		ret = amc_result_to_linux_errno(cmd->cmd_response_code);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;

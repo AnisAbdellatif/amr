@@ -146,13 +146,18 @@ static void amc_event_cb(enum amc_event_id id, void *data)
 		PR_ERR("AMC Heartbeat validation event received");
 		break;
 
-	/* This event will only be raised once */
+	/* These events are raised once each time the AMC is lost or answers again */
 	case AMC_EVENT_ID_HEARTBEAT_FATAL:
+	case AMC_EVENT_ID_HEARTBEAT_RECOVERED:
 	{
 		struct pci_dev *dev = NULL;
 		struct pf_dev_struct *pf_dev = NULL;
 
-		PR_ERR("AMC Heartbeat fatal event received, stopping sGCQ...");
+		if (id == AMC_EVENT_ID_HEARTBEAT_FATAL)
+			PR_ERR("AMC Heartbeat fatal event received, stopping sGCQ until the AMC answers again. "
+				"If the AMC was reset, the driver has to be reloaded.");
+		else
+			PR_INFO("AMC answers heartbeats again, restarting sGCQ");
 
 		if (!data) {
 			PR_ERR("AMC Heartbeat callback received invalid data!");
@@ -160,12 +165,18 @@ static void amc_event_cb(enum amc_event_id id, void *data)
 			dev = (struct pci_dev*)data;
 			pf_dev = pci_get_drvdata(dev);
 
-			if (!pf_dev) {
+			if (!pf_dev || !pf_dev->amc_ctrl_ctxt) {
 				PR_ERR("AMC Heartbeat callback cannot recover!");
-			} else {
+			} else if (pf_dev->state == PF_DEV_STATE_SHUTDOWN) {
+				break;
+			} else if (id == AMC_EVENT_ID_HEARTBEAT_FATAL) {
 				stop_gcq_services(pf_dev->amc_ctrl_ctxt);
 				/* Overwrite the device state */
+				pf_dev->amc_ctrl_ctxt->halted_dev_state = pf_dev->state;
 				pf_dev->state = PF_DEV_STATE_NO_AMC;
+			} else {
+				resume_gcq_services(pf_dev->amc_ctrl_ctxt);
+				pf_dev->state = pf_dev->amc_ctrl_ctxt->halted_dev_state;
 			}
 		}
 	}
@@ -450,6 +461,15 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	}
 
 	/*
+	 * If the heartbeat can't be started, the AMC is not monitored, so don't
+	 * use it. The context stays: the hwmon device may already be in use.
+	 */
+	if (pf_dev->amc_ctrl_ctxt && start_amc_heartbeat(dev, pf_dev->amc_ctrl_ctxt)) {
+		stop_gcq_services(pf_dev->amc_ctrl_ctxt);
+		pf_dev->state = PF_DEV_STATE_NO_AMC;
+	}
+
+	/*
 	 * Create extra sysfs attributes.
 	 * COMPAT MODE: sysfs allowed.
 	 */
@@ -598,6 +618,7 @@ void pcie_device_remove(struct pci_dev *dev)
 		mutex_unlock(&pf_dev_lock);
 
 		kill_pf_dev_apps(pf_dev, SIGBUS);               /* Kill any applications that may still be running */
+		abort_gcq_commands(pf_dev->amc_ctrl_ctxt);      /* Don't wait for the AMC, it is going away */
 		delete_pf_dev_data(pf_dev);
 	}
 

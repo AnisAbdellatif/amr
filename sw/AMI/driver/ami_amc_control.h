@@ -33,6 +33,12 @@
 #define AMC_LOG_ADDR_OFF	(0)
 #define AMC_DATA_ADDR_OFF	(AMC_LOG_PAGE_SIZE * AMC_LOG_PAGE_NUM)
 
+/*
+ * RAM of the AMC for PDIs (HAL_RPU_MEMORY_BUFFER_BASE, 32 MiB to 128 MiB). It is
+ * not part of the shared memory.
+ */
+#define AMC_PDI_BUFFER_SIZE	(96 * 1024 * 1024)
+
 #define SENSOR_RSP_LEN		(4096)
 
 #define AMC_LOG_ENTRY_SIZE	(96)
@@ -380,11 +386,13 @@ enum amc_cmd_id {
  * @AMC_EVENT_ID_HEARTBEAT_EXPIRED: heartbeat expired
  * @AMC_EVENT_ID_HEARTBEAT_VALIDATION: heartbeat validated
  * @AMC_EVENT_ID_HEARTBEAT_FATAL: heartbeat failure count has reached threshold
+ * @AMC_EVENT_ID_HEARTBEAT_RECOVERED: heartbeat was answered again after the fatal event
  */
 enum amc_event_id {
 	AMC_EVENT_ID_HEARTBEAT_EXPIRED = 0,
 	AMC_EVENT_ID_HEARTBEAT_VALIDATION,
 	AMC_EVENT_ID_HEARTBEAT_FATAL,
+	AMC_EVENT_ID_HEARTBEAT_RECOVERED,
 	AMC_EVENT_ID_MAX,
 };
 
@@ -680,11 +688,14 @@ struct amc_version {
  * @gcq_base_virt_addr: the virtual sq base address
  * @gcq_payload_base_virt_addr: payload virtual base address
  * @gcq_ring_buf_base_virt_addr: the ring buffer virtual address
+ * @bar_requested: the BAR of the sGCQ was requested by this context
+ * @gcq_payload_len: number of bytes mapped at the payload base address
  * @amc_shared_mem: the shared memory base address
  * @gcq_consumer: handle to the sGCQ consumer
  * @lock: lock to protect cid creation
  * @gcq_cmd_lock: protect concurrent gcq commands
  * @gcq_halted: block/allow request messages
+ * @halted_dev_state: device state (enum pf_dev_state) from before the fatal event
  * @gcq_log_page_sema: log page access semaphore
  * @gcq_data_sema: data access semaphore
  * @version: AMC version
@@ -704,11 +715,14 @@ struct amc_control_ctxt {
 	void __iomem		*gcq_base_virt_addr;
 	void __iomem		*gcq_payload_base_virt_addr;
 	void __iomem		*gcq_ring_buf_base_virt_addr;
+	bool			bar_requested;
+	uint64_t		gcq_payload_len;
 	struct amc_shared_mem	amc_shared_mem;
 	GCQCfg			gcq_consumer;
 	struct mutex		lock;
 	struct mutex		gcq_cmd_lock;
 	bool			gcq_halted;
+	int			halted_dev_state;
 	struct semaphore	gcq_log_page_sema;
 	struct semaphore	gcq_data_sema;
 	struct amc_version	version;
@@ -772,6 +786,27 @@ int submit_gcq_command(struct amc_control_ctxt *amc_ctrl_ctxt,
 void stop_gcq_services(struct amc_control_ctxt *amc_ctrl_ctxt);
 
 /**
+ * resume_gcq_services() - accept commands again after stop_gcq_services().
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ *
+ * This doesn't set up the ring buffer again.
+ *
+ * Return: None.
+ */
+void resume_gcq_services(struct amc_control_ctxt *amc_ctrl_ctxt);
+
+/**
+ * abort_gcq_commands() - stop the service and abort all commands.
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ *
+ * Called when the device goes away. Commands in progress return -ENODEV and
+ * no new command is accepted.
+ *
+ * Return: None.
+ */
+void abort_gcq_commands(struct amc_control_ctxt *amc_ctrl_ctxt);
+
+/**
  * setup_amc() - Init setup & configuration for the AMC.
  * @dev: the pci device.
  * @amc_ctrl_ctxt: Pointer to top level AMC data struct.
@@ -784,6 +819,19 @@ void stop_gcq_services(struct amc_control_ctxt *amc_ctrl_ctxt);
 int setup_amc(struct pci_dev *dev, struct amc_control_ctxt **amc_ctrl_ctxt,
 	endpoint_info_struct ep_gcq,
 	amc_event_callback event_cb, void *event_cb_data);
+
+/**
+ * start_amc_heartbeat() - Start the heartbeat thread.
+ * @dev: the pci device.
+ * @amc_ctrl_ctxt: Pointer to top level AMC data struct.
+ *
+ * Call this when the slow part of the device setup is done. While the AMC
+ * is busy with other requests, heartbeats may time out. Does nothing in
+ * compatibility mode.
+ *
+ * Return: 0 or negative error code.
+ */
+int start_amc_heartbeat(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_ctxt);
 
 /**
  * unset_amc() - Stop the service, close proxy and tidy up PCI

@@ -28,7 +28,7 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 /* Defines                                                                   */
 /*****************************************************************************/
 
-#define MAX_COMMAND_IDS                 (255)
+#define MAX_COMMAND_IDS                 (0xFFFF)
 
 #define DEVICE_READY_SLEEP_INTERVAL     (100)
 #define DEVICE_READY_RETRY_COUNT        (5)
@@ -40,8 +40,10 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 #define REQUEST_DOWNLOAD_TIMEOUT        (msecs_to_jiffies(150000))  /* 150 seconds */
 #define REQUEST_COPY_TIMEOUT            (msecs_to_jiffies(3600000)) /* 60 minutes - based on example max parition size of 64MB */
 #define REQUEST_HEARTBEAT_TIMEOUT       (msecs_to_jiffies(500))     /* 0.5 seconds */
+#define REQUEST_IDENTIFY_TIMEOUT        (msecs_to_jiffies(3000))    /* 3 seconds */
 #define HEARTBEAT_REQUEST_INTERVAL      (500)
 #define LOGGING_SLEEP_INTERVAL          (500)
+#define SHARED_PAGE_TIMEOUT             (msecs_to_jiffies(5000))    /* 5 seconds */
 /*
  * The sGCQ version request is the very first real command sent to the AMC
  * after a (re)probe. Immediately after a PCIe hot-unplug/replug (e.g. as
@@ -51,7 +53,8 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
  * concurrently and contend for a shared upstream PCIe bridge during
  * rescan. Retry a bounded number of times rather than failing setup_amc()
  * (and leaving the device stuck in PF_DEV_STATE_NO_AMC) on a single
- * transient failure.
+ * transient failure. The request has its own short timeout, so that a card
+ * that never answers can't block the probe for more than about 40 seconds.
  */
 #define GCQ_VERSION_MAX_ATTEMPTS        (10)
 #define GCQ_VERSION_RETRY_DELAY_MS      (1000)
@@ -64,6 +67,8 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 
 /* Number of permitted failures before raising a fatal event */
 #define HEARTBEAT_FAIL_THRESHOLD        (3)
+/* After the fatal event only every 20th interval is used, i.e. every 10 seconds */
+#define HEARTBEAT_RETRY_INTERVALS       (20)
 
 
 /*****************************************************************************/
@@ -91,7 +96,7 @@ void dump_amc_log(struct amc_control_ctxt *amc_ctrl_ctxt)
 	 * a HW manager flash while AMI is loaded), the data read back is 0xFF,
 	 * which causes the logging thread to loop forever.
 	 */
-	if (AMC_LOG_MAX_RECS < current_log_idx) {
+	if (current_log_idx >= AMC_LOG_MAX_RECS) {
 		AMI_ERR_ONCE(
 			amc_ctrl_ctxt,
 			"Logging thread error - invalid PCI data read!"
@@ -255,6 +260,39 @@ static int get_aid(int cmd_req, int flags)
 }
 
 /**
+ * shared_mem_range_is_valid() - check a range read from the shared memory table.
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ * @offset: offset from the payload base address.
+ * @len: length of the range.
+ *
+ * Return: true if the whole range is mapped.
+ */
+static bool shared_mem_range_is_valid(struct amc_control_ctxt *amc_ctrl_ctxt, uint32_t offset, uint32_t len)
+{
+	return ((uint64_t)offset + len) <= amc_ctrl_ctxt->gcq_payload_len;
+}
+
+/**
+ * shared_mem_table_is_valid() - check the shared memory table before it is used.
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ *
+ * Return: true if all areas described by the table can be accessed.
+ */
+static bool shared_mem_table_is_valid(struct amc_control_ctxt *amc_ctrl_ctxt)
+{
+	struct amc_shared_mem *mem = &amc_ctrl_ctxt->amc_shared_mem;
+	uint32_t log_len = max_t(uint32_t, mem->log_msg.log_msg_buf_len,
+				 AMC_LOG_MAX_RECS * sizeof(struct amc_msg_payload));
+
+	return IS_ALIGNED(mem->ring_buf.ring_buf_off | mem->status.amc_status_off, sizeof(uint32_t)) &&
+	       shared_mem_range_is_valid(amc_ctrl_ctxt, mem->ring_buf.ring_buf_off, mem->ring_buf.ring_buf_len) &&
+	       shared_mem_range_is_valid(amc_ctrl_ctxt, mem->status.amc_status_off, sizeof(uint32_t)) &&
+	       shared_mem_range_is_valid(amc_ctrl_ctxt, mem->log_msg.log_msg_buf_off, log_len) &&
+	       shared_mem_range_is_valid(amc_ctrl_ctxt, mem->data.amc_data_end, 0) &&
+	       (mem->data.amc_data_end > (uint64_t)mem->data.amc_data_start + AMC_DATA_ADDR_OFF);
+}
+
+/**
  * gcq_device_is_ready() - check that the sGCQ is ready.
  * @amc_ctrl_ctxt: AMC data struct instance.
  *
@@ -333,6 +371,11 @@ static bool gcq_device_is_ready(struct amc_control_ctxt *amc_ctrl_ctxt)
 			uint32_t amc_status = 0;
 
 			AMI_VDBG(amc_ctrl_ctxt, "AMC Magic Number found");
+
+			if (!shared_mem_table_is_valid(amc_ctrl_ctxt)) {
+				AMI_ERR(amc_ctrl_ctxt, "AMC shared memory table is not valid");
+				continue;
+			}
 
 			/* Read the device status (amc_status_off from payload) */
 			amc_status = ioread32(amc_ctrl_ctxt->gcq_payload_base_virt_addr +
@@ -416,10 +459,10 @@ static int get_gcq_cid(struct amc_control_ctxt *amc_ctrl_ctxt, uint16_t *id)
 	static uint32_t next_cid_id = 0;
 
 	/*
-	 * If we support 16 cards each with a heartbeat msg, one other
-	 * synchronous message per card then 32 Id's would be enough.
+	 * An ID stays in use until the AMC has answered. Use all 16 bits, so that
+	 * commands without an answer can't use them up.
 	 */
-	struct xa_limit limit = XA_LIMIT(0, MAX_COMMAND_IDS);
+	struct xa_limit limit = XA_LIMIT(1, MAX_COMMAND_IDS);  /* 0 means "no CID" */
 
 	if (!amc_ctrl_ctxt || !id)
 		return -EINVAL;
@@ -466,6 +509,23 @@ static int remove_gcq_cid(struct amc_control_ctxt *amc_ctrl_ctxt, uint16_t id)
 }
 
 /**
+ * release_gcq_cmd() - release a command with its CID and shared memory page.
+ * @amc_proxy_cmd: the command, not used by anybody else any more.
+ *
+ * Return: None.
+ */
+static void release_gcq_cmd(struct amc_proxy_cmd_struct *amc_proxy_cmd)
+{
+	if (amc_proxy_cmd->cmd_cid)
+		remove_gcq_cid(amc_proxy_cmd->cmd_arg, amc_proxy_cmd->cmd_cid);
+
+	if (amc_proxy_cmd->cmd_page_sema)
+		up(amc_proxy_cmd->cmd_page_sema);
+
+	kfree(amc_proxy_cmd);
+}
+
+/**
  * amc_proxy_callback() - the event callback.
  * @proxy_id: the associated proxy id.
  * @event_id: the event that cause the callback to be invoked.
@@ -491,14 +551,20 @@ static int amc_proxy_callback(uint8_t proxy_id, uint8_t event_id, void*arg)
 
 	switch (event_id) {
 	case AMC_PROXY_EVENT_RESPONSE_COMPLETE:
+		/* The AMC is done with the command - if nobody waits for it, release it here */
+		if (amc_proxy_cmd->orphaned) {
+			release_gcq_cmd(amc_proxy_cmd);
+			break;
+		}
+
 		/* Signal condvar to unblock & fetch the response */
 		complete(req_complete);
 		break;
 
 	case AMC_PROXY_EVENT_RESPONSE_TIMEOUT:
 		/* Signal condvar to unblock & fetch the failed response */
-		complete(req_complete);
 		amc_proxy_cmd->timed_out = true;
+		complete(req_complete);
 		break;
 
 	default:
@@ -537,9 +603,9 @@ static int acquire_gcq_log_page_sema(struct amc_control_ctxt *amc_ctrl_ctxt, uin
 	if (!amc_ctrl_ctxt || !addr || !len)
 		return -EINVAL;
 
-	if (down_interruptible(&(amc_ctrl_ctxt->gcq_log_page_sema))) {
-		AMI_ERR(amc_ctrl_ctxt, "Log page acquire cancelled");
-		return -EIO;
+	if (down_timeout(&(amc_ctrl_ctxt->gcq_log_page_sema), SHARED_PAGE_TIMEOUT)) {
+		AMI_ERR(amc_ctrl_ctxt, "Log page is still used by an earlier command the AMC has not answered");
+		return -EBUSY;
 	}
 
 	*addr = get_gcq_log_page_addr(amc_ctrl_ctxt);
@@ -549,20 +615,10 @@ static int acquire_gcq_log_page_sema(struct amc_control_ctxt *amc_ctrl_ctxt, uin
 }
 
 /**
- * release_amc_log_page_sema() - release the log page semaphore.
- * @amc_ctrl_ctxt: AMC data struct instance.
- *
- * Return: None.
- */
-static void release_amc_log_page_sema(struct amc_control_ctxt *amc_ctrl_ctxt)
-{
-	if (amc_ctrl_ctxt)
-		up(&(amc_ctrl_ctxt->gcq_log_page_sema));
-}
-
-/**
  * amc_shared_mem_size() - Get the size of AMC shared memory.
  * @amc_ctrl_ctxt: AMC data struct instance.
+ *
+ * The AMC sets the end offset to the first byte behind the data.
  *
  * Return: Shared memory size or 0.
  */
@@ -570,7 +626,7 @@ static inline size_t amc_shared_mem_size(struct amc_control_ctxt *amc_ctrl_ctxt)
 {
 	if (amc_ctrl_ctxt)
 		return amc_ctrl_ctxt->amc_shared_mem.data.amc_data_end -
-		       amc_ctrl_ctxt->amc_shared_mem.data.amc_data_start + 1;
+		       amc_ctrl_ctxt->amc_shared_mem.data.amc_data_start;
 
 	return 0;
 }
@@ -626,9 +682,9 @@ static int acquire_gcq_data(struct amc_control_ctxt *amc_ctrl_ctxt, u32 *addr, u
 	if (!amc_ctrl_ctxt || !addr || !len)
 		return -EINVAL;
 
-	if (down_interruptible(&(amc_ctrl_ctxt->gcq_data_sema))) {
-		AMI_ERR(amc_ctrl_ctxt, "Data page acquire cancelled");
-		return -EIO;
+	if (down_timeout(&(amc_ctrl_ctxt->gcq_data_sema), SHARED_PAGE_TIMEOUT)) {
+		AMI_ERR(amc_ctrl_ctxt, "Data page is still used by an earlier command the AMC has not answered");
+		return -EBUSY;
 	}
 
 	*addr = shm_addr_data(amc_ctrl_ctxt);
@@ -638,15 +694,20 @@ static int acquire_gcq_data(struct amc_control_ctxt *amc_ctrl_ctxt, u32 *addr, u
 }
 
 /**
- * release_gcq_data() - Release access to the AMC shared data memory.
+ * gcq_payload_in_range() - check that a payload is inside the shared data memory.
  * @amc_ctrl_ctxt: AMC data struct instance.
+ * @offset: the offset, relative to the start of the shared memory.
+ * @len: the length.
  *
- * Return: None.
+ * Return: true if the whole payload is inside.
  */
-static void release_gcq_data(struct amc_control_ctxt *amc_ctrl_ctxt)
+static bool gcq_payload_in_range(struct amc_control_ctxt *amc_ctrl_ctxt, uint32_t offset, size_t len)
 {
-	if (amc_ctrl_ctxt)
-		up(&amc_ctrl_ctxt->gcq_data_sema);
+	struct amc_data *data = &amc_ctrl_ctxt->amc_shared_mem.data;
+
+	return (offset >= data->amc_data_start) &&
+	       (offset <= data->amc_data_end) &&
+	       (len <= data->amc_data_end - offset);
 }
 
 /**
@@ -656,24 +717,26 @@ static void release_gcq_data(struct amc_control_ctxt *amc_ctrl_ctxt)
  * @dst: the destination address.
  * @len: the length.
  *
- * Return: None.
+ * Return: 0 or negative error code.
  */
-static void memcpy_gcq_payload_from_device(struct amc_control_ctxt	*amc_ctrl_ctxt,
-					   uint32_t			offset,
-					   void				*dst,
-					   size_t			len)
+static int memcpy_gcq_payload_from_device(struct amc_control_ctxt	*amc_ctrl_ctxt,
+					  uint32_t			offset,
+					  void				*dst,
+					  size_t			len)
 {
 	if (!amc_ctrl_ctxt || !dst)
-		return;
+		return -EINVAL;
 
-	if ((offset + len) > amc_shared_mem_size(amc_ctrl_ctxt)) {
+	if (!gcq_payload_in_range(amc_ctrl_ctxt, offset, len)) {
 		AMI_ERR(amc_ctrl_ctxt, "Shared memory read access outside of range");
-		return;
+		return -EMSGSIZE;
 	}
 
 	memcpy_fromio(dst,
 		      (void __iomem *)(amc_ctrl_ctxt->gcq_payload_base_virt_addr + offset),
 		      len);
+
+	return SUCCESS;
 }
 
 /**
@@ -683,19 +746,19 @@ static void memcpy_gcq_payload_from_device(struct amc_control_ctxt	*amc_ctrl_ctx
  * @data: the data pointer.
  * @len: the length.
  *
- * Return: None.
+ * Return: 0 or negative error code.
  */
-static void memcpy_gcq_payload_to_device(struct amc_control_ctxt	*amc_ctrl_ctxt,
-					 uint32_t			offset,
-					 const void			*data,
-					 size_t				len)
+static int memcpy_gcq_payload_to_device(struct amc_control_ctxt	*amc_ctrl_ctxt,
+					uint32_t			offset,
+					const void			*data,
+					size_t				len)
 {
 	if (!amc_ctrl_ctxt || !data)
-		return;
+		return -EINVAL;
 
-	if ((offset + len) > amc_shared_mem_size(amc_ctrl_ctxt)) {
+	if (!gcq_payload_in_range(amc_ctrl_ctxt, offset, len)) {
 		AMI_ERR(amc_ctrl_ctxt, "Shared memory write access outside of range");
-		return;
+		return -EMSGSIZE;
 	}
 
 	memcpy_toio(
@@ -703,6 +766,8 @@ static void memcpy_gcq_payload_to_device(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		data,
 		len
 	);
+
+	return SUCCESS;
 }
 
 /**
@@ -933,6 +998,7 @@ static int map_amc_endpoints(struct pci_dev		*dev,
 				endpoint_info_struct	ep_gcq)
 {
 	int ret = 0;
+	uint64_t mapped_len = 0;
 	struct pf_dev_struct *pf_dev = NULL;
 
 	if (!amc_ctrl_ctxt || !dev)
@@ -965,6 +1031,7 @@ static int map_amc_endpoints(struct pci_dev		*dev,
 	}
 
 	pf_dev->pcie_config->header->bar[ep_gcq.bar_num].requested = true;
+	amc_ctrl_ctxt->bar_requested = true;
 
 	/* Map the sGCQ Region */
 	amc_ctrl_ctxt->gcq_base_virt_addr = pci_iomap_range(amc_ctrl_ctxt->pcie_dev,
@@ -995,6 +1062,12 @@ static int map_amc_endpoints(struct pci_dev		*dev,
 	/* Map the Ring Buffer base address */
 	amc_ctrl_ctxt->gcq_payload_base_virt_addr =
 		amc_ctrl_ctxt->gcq_base_virt_addr + XILINX_SGCQ_SIZE_BYTES;
+
+	/* pci_iomap_range() maps less if the BAR is smaller */
+	mapped_len = min_t(uint64_t, ep_gcq.bar_len,
+			   pci_resource_len(dev, ep_gcq.bar_num) - ep_gcq.start_addr);
+	if (mapped_len > XILINX_SGCQ_SIZE_BYTES)
+		amc_ctrl_ctxt->gcq_payload_len = mapped_len - XILINX_SGCQ_SIZE_BYTES;
 
 	AMI_VDBG(amc_ctrl_ctxt, "Successfully mapped sGCQ endpoints");
 	return SUCCESS;
@@ -1049,6 +1122,7 @@ static int heartbeat_health_thread(void *data)
 	uint8_t response_id = 0;
 	int ret = 0;
 	int fail_count = 0;
+	int skipped = 0;
 	bool fatal_event_raised = false;
 
 	if (!data) {
@@ -1063,7 +1137,28 @@ static int heartbeat_health_thread(void *data)
 	}
 
 	while (1) {
-		if (!fatal_event_raised && (fail_count < HEARTBEAT_FAIL_THRESHOLD)) {
+		if (fatal_event_raised) {
+			/* The AMC may only have been busy, so check now and then if it is back */
+			if (amc_ctxt && (++skipped >= HEARTBEAT_RETRY_INTERVALS)) {
+				skipped = 0;
+				ret = submit_gcq_command(amc_ctxt,
+							 GCQ_SUBMIT_CMD_GET_HEARTBEAT,
+							 request_id,
+							 &response_id,
+							 sizeof(response_id));
+				if (!ret && (response_id == request_id)) {
+					if (amc_ctxt->event_cb) {
+						amc_ctxt->event_cb(
+							AMC_EVENT_ID_HEARTBEAT_RECOVERED,
+							amc_ctxt->event_cb_data
+						);
+					}
+					fail_count = 0;
+					fatal_event_raised = false;
+				}
+				request_id += 1;
+			}
+		} else if (fail_count < HEARTBEAT_FAIL_THRESHOLD) {
 			ret = submit_gcq_command(amc_ctxt,
 						 GCQ_SUBMIT_CMD_GET_HEARTBEAT,
 						 request_id,
@@ -1095,14 +1190,15 @@ static int heartbeat_health_thread(void *data)
 			/* Increment or rollover counter */
 			request_id += 1;
 		} else {
-			if (!fatal_event_raised) {
-				PR_ERR("Heartbeat fail count above threshold! Raising fatal event...");
+			PR_ERR("Heartbeat fail count above threshold! Raising fatal event...");
+			if (amc_ctxt && amc_ctxt->event_cb) {
 				amc_ctxt->event_cb(
 					AMC_EVENT_ID_HEARTBEAT_FATAL,
 					amc_ctxt->event_cb_data
 				);
-				fatal_event_raised = true;
 			}
+			skipped = 0;
+			fatal_event_raised = true;
 		}
 
 		msleep_interruptible(HEARTBEAT_REQUEST_INTERVAL);
@@ -1128,24 +1224,26 @@ static int logging_thread(void *data)
 	bool logging_failed = false;
 	uintptr_t log_buffer_addr = 0;
 	uintptr_t msg_idx_addr = 0;
+	uint32_t log_idx = 0;
 
 	if (!data) {
 		PR_ERR("AMC Logging thread null data arg");
 		logging_failed = true;
 	} else {
 		amc_ctxt = (struct amc_control_ctxt *)data;
-		amc_ctxt->last_printed_msg_index = 0;
 
 		/* Flush stale logs */
 		log_buffer_addr = (uintptr_t)amc_ctxt->gcq_payload_base_virt_addr +
 				  amc_ctxt->amc_shared_mem.log_msg.log_msg_buf_off;
 
-		memset((void *)log_buffer_addr, 0x0, amc_ctxt->amc_shared_mem.log_msg.log_msg_buf_len);
+		memset_io((void __iomem *)log_buffer_addr, 0x0, amc_ctxt->amc_shared_mem.log_msg.log_msg_buf_len);
 
 		msg_idx_addr = (uintptr_t)amc_ctxt->gcq_payload_base_virt_addr +
 			       offsetof(struct amc_shared_mem, log_msg.log_msg_index);
 
-		iowrite32(0x0, (void *)msg_idx_addr);
+		/* The index belongs to the AMC, so only read it and start from there */
+		log_idx = ioread32((void __iomem *)msg_idx_addr);
+		amc_ctxt->last_printed_msg_index = (log_idx < AMC_LOG_MAX_RECS) ? log_idx : 0;
 	}
 
 	while (1) {
@@ -1284,7 +1382,7 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 {
 	int ret = SUCCESS;
 	enum amc_cmd_id cmd_id = AMC_CMD_ID_UNKNOWN;
-	bool log_page_acquired = false, data_page_acquired = false;
+	bool orphaned = false;
 	uint32_t length = 0;
 	enum amc_proxy_cmd_sensor_repo sid = AMC_PROXY_CMD_SENSOR_REPO_UNKNOWN;
 	enum amc_proxy_cmd_sensor_request aid = AMC_PROXY_CMD_SENSOR_REQUEST_UNKNOWN;
@@ -1300,7 +1398,8 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		return -EINVAL;
 
 
-	if (amc_ctrl_ctxt->gcq_halted) {
+	/* The heartbeat is still allowed, to find out if the AMC is back */
+	if (amc_ctrl_ctxt->gcq_halted && (cmd_req != GCQ_SUBMIT_CMD_GET_HEARTBEAT)) {
 		AMI_ERR(amc_ctrl_ctxt, "Service is halted");
 		ret = -EIO;
 		goto done;
@@ -1363,6 +1462,8 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		ret = -ENOMEM;
 		goto done;
 	}
+	amc_proxy_cmd->cmd_arg = amc_ctrl_ctxt;
+	amc_proxy_cmd->cmd_quiet = amc_ctrl_ctxt->gcq_halted;
 
 	/* Payload formation */
 	switch (cmd_id) {
@@ -1382,33 +1483,33 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			/*
 			* For COPY_PARTITION we allocate max memory - it will be populated
 			* by AMC and used by AMC only. This gets released again by AMI
-			* when the command is complete/aborted. As part of the payload,
-			* however, we pass in the value of `data_size` - this must be set
-			* to the size of the source partition by the caller.
+			* when the command is complete/aborted. The AMC does not copy
+			* through this memory but through its PDI buffer, at the same
+			* offset. It compares the size of the source partition with the
+			* size we pass in, so pass in what is left of that buffer and
+			* not `data_size`.
 			*/
-			if (acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length)) {
-				ret = -EIO;
+			ret = acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length);
+			if (ret)
 				goto done;
-			}
 
-			data_page_acquired = true;
-			payload_size = data_size;
+			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_data_sema;
+			payload_size = AMC_PDI_BUFFER_SIZE - (uint32_t)payload_address;
 
 			AMI_VDBG(amc_ctrl_ctxt,
 				"Copy partition max data size = %d, actual size = %d",
-				length,
-				payload_size);
+				payload_size,
+				data_size);
 			break;
 
 		case AMC_CMD_ID_DOWNLOAD_PDI:
-			if (acquire_gcq_data(amc_ctrl_ctxt,
+			ret = acquire_gcq_data(amc_ctrl_ctxt,
 				(uint32_t *)&(payload_address),
-				&length)) {
-				ret = -EIO;
+				&length);
+			if (ret)
 				goto done;
-			}
 
-			data_page_acquired = true;
+			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_data_sema;
 			payload_size = data_size;
 
 			AMI_VDBG(amc_ctrl_ctxt,
@@ -1416,36 +1517,39 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				payload_size,
 				length);
 			if (length < payload_size) {
-				AMI_WARN(amc_ctrl_ctxt,
+				AMI_ERR(amc_ctrl_ctxt,
 					"Data request length is %d but allocated length is %d",
 					payload_size,
 					length);
-				payload_size = length;
+				ret = -EMSGSIZE;
+				goto done;
 			}
 
 			/* Copy payload data to address */
-			memcpy_gcq_payload_to_device(amc_ctrl_ctxt,
+			ret = memcpy_gcq_payload_to_device(amc_ctrl_ctxt,
 							payload_address,
 							data_buf,
 							payload_size);
+			if (ret)
+				goto done;
 			break;
 
 		case AMC_CMD_ID_SENSOR:
-			if (acquire_gcq_log_page_sema(amc_ctrl_ctxt,
+			ret = acquire_gcq_log_page_sema(amc_ctrl_ctxt,
 							(uint32_t *)&(payload_address),
-							&length)) {
-				ret = -EIO;
+							&length);
+			if (ret)
 				goto done;
-			}
-			log_page_acquired = true;
+			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_log_page_sema;
 
 			payload_size = data_size;
 			if (length < payload_size) {
-				AMI_WARN(amc_ctrl_ctxt,
+				AMI_ERR(amc_ctrl_ctxt,
 					"Sensor request length is %d but allocated length is %d",
 					payload_size,
 					length);
-				payload_size = length;
+				ret = -EMSGSIZE;
+				goto done;
 			}
 
 			/* Sensor request ID */
@@ -1475,12 +1579,11 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 		case AMC_CMD_ID_SET_FPT_PARTITION:
 		{
-			if (acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length)) {
-				ret = -EIO;
+			ret = acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length);
+			if (ret)
 				goto done;
-			}
 
-			data_page_acquired = true;
+			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_data_sema;
 			payload_size = data_size;
 
 			AMI_VDBG(amc_ctrl_ctxt,
@@ -1488,13 +1591,16 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				payload_size,
 				length);
 			if (length < payload_size) {
-				AMI_WARN(amc_ctrl_ctxt,
+				AMI_ERR(amc_ctrl_ctxt,
 					"Data request length is %d but allocated length is %d",
 					payload_size,
 					length);
-				payload_size = length;
+				ret = -EMSGSIZE;
+				goto done;
 			}
-			memcpy_gcq_payload_to_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+			ret = memcpy_gcq_payload_to_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+			if (ret)
+				goto done;
 		}
 		break;
 
@@ -1503,12 +1609,11 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		{
 			int req_type = MAX_AMC_PROXY_CMD_RW_REQUEST;
 
-			if (acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length)) {
-				ret = -EIO;
+			ret = acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length);
+			if (ret)
 				goto done;
-			}
 
-			data_page_acquired = true;
+			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_data_sema;
 			payload_size = data_size;
 
 			AMI_VDBG(amc_ctrl_ctxt,
@@ -1516,11 +1621,12 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				payload_size,
 				length);
 			if (length < payload_size) {
-				AMI_WARN(amc_ctrl_ctxt,
+				AMI_ERR(amc_ctrl_ctxt,
 					"Data request length is %d but allocated length is %d",
 					payload_size,
 					length);
-				payload_size = length;
+				ret = -EMSGSIZE;
+				goto done;
 			}
 
 			/* Check if we need to copy the payload data */
@@ -1537,9 +1643,12 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				break;
 			}
 
-			if (req_type == AMC_PROXY_CMD_RW_REQUEST_WRITE)
+			if (req_type == AMC_PROXY_CMD_RW_REQUEST_WRITE) {
 				/* Copy payload data to address */
-				memcpy_gcq_payload_to_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+				ret = memcpy_gcq_payload_to_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+				if (ret)
+					goto done;
+			}
 		}
 		break;
 
@@ -1564,7 +1673,6 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 	/* Set timeout in ms */
 	amc_proxy_cmd->cmd_timeout_jiffies = jiffies + REQUEST_MSQ_TIMEOUT;
-	amc_proxy_cmd->cmd_arg = amc_ctrl_ctxt;
 	amc_proxy_cmd->cmd_gcq_cfg = &amc_ctrl_ctxt->gcq_consumer;
 	amc_proxy_cmd->cmd_rcode = 0;
 	amc_proxy_cmd->cmd_suppress_dbg = false;
@@ -1575,6 +1683,8 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 	switch (cmd_id) {
 	case AMC_CMD_ID_IDENTIFY:
+		/* Only sent during setup, which must not wait for long */
+		amc_proxy_cmd->cmd_timeout_jiffies = jiffies + REQUEST_IDENTIFY_TIMEOUT;
 		ret = amc_proxy_request_identity(amc_proxy_cmd);
 		break;
 
@@ -1712,11 +1822,9 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			fpt_partition.partition, fpt_partition.boot_device, fpt_partition.type,
 			fpt_partition.base_addr, fpt_partition.size, fpt_partition.flags);
 		ret = amc_proxy_request_set_fpt_partition(amc_proxy_cmd, &fpt_partition);
-		if (ret) {
+		if (ret)
 			AMI_ERR(amc_ctrl_ctxt, "Failed to set FPT partition %d flags 0x%08X", fpt_partition.partition, fpt_partition.flags);
-			goto done;
-		}
-			break;
+		break;
 	}
 
 	default:
@@ -1727,26 +1835,32 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 	mutex_unlock(&amc_ctrl_ctxt->gcq_cmd_lock);
 
+	if (ret) {
+		if (!amc_proxy_cmd->cmd_quiet)
+			AMI_ERR(amc_ctrl_ctxt, "Failed to submit command [%d]: %d", cmd_id, ret);
+		goto done;
+	}
+
 	/* Wait for command completion */
-	if (ret || wait_for_completion_killable(req_complete)) {
+	if (wait_for_completion_killable(req_complete)) {
 		ret = -ERESTARTSYS;
 		AMI_ERR(amc_ctrl_ctxt, "Submitted command killed, abort.");
-		amc_proxy_request_abort(amc_proxy_cmd);
+		orphaned = amc_proxy_request_abort(amc_proxy_cmd);
 		goto done;
 	}
 
 	if (amc_proxy_cmd->timed_out) {
-		AMI_ERR(amc_ctrl_ctxt, "Submitted command timed out");
-		amc_proxy_request_abort(amc_proxy_cmd);
+		if (!amc_proxy_cmd->cmd_quiet)
+			AMI_ERR(amc_ctrl_ctxt, "Submitted command timed out");
+		orphaned = amc_proxy_request_abort(amc_proxy_cmd);
 		ret = -ETIMEDOUT;
 		goto done;
 	}
 
-	/* Check return code before reading response */
+	/* Check return code before reading response - this is set when all commands got aborted */
 	if (amc_proxy_cmd->cmd_rcode != 0) {
-		ret = -EINVAL;
-		AMI_ERR(amc_ctrl_ctxt, "Request failed %d", amc_proxy_cmd->cmd_rcode);
-		amc_proxy_request_abort(amc_proxy_cmd);
+		ret = amc_proxy_cmd->cmd_rcode;
+		AMI_ERR(amc_ctrl_ctxt, "Request failed %d", ret);
 		goto done;
 	}
 
@@ -1787,7 +1901,7 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		case AMC_CMD_ID_SENSOR:
 			ret = amc_proxy_get_response_sensor(amc_proxy_cmd);
 			if (!ret)
-				memcpy_gcq_payload_from_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+				ret = memcpy_gcq_payload_from_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
 			break;
 
 		case AMC_CMD_ID_DOWNLOAD_PDI:
@@ -1814,14 +1928,14 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			ret = amc_proxy_get_response_eeprom_read_write(amc_proxy_cmd);
 			if (!ret)
 				if (EEPROM_GET_TYPE(flags) == AMC_PROXY_CMD_RW_REQUEST_READ)
-					memcpy_gcq_payload_from_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+					ret = memcpy_gcq_payload_from_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
 			break;
 
 		case AMC_CMD_ID_MODULE_READ_WRITE:
 			ret = amc_proxy_get_response_module_read_write(amc_proxy_cmd);
 			if (!ret)
 				if (MODULE_RW_TYPE(flags) == AMC_PROXY_CMD_RW_REQUEST_READ)
-					memcpy_gcq_payload_from_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+					ret = memcpy_gcq_payload_from_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
 			break;
 
 		case AMC_CMD_ID_DEBUG_VERBOSITY:
@@ -1838,18 +1952,9 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	}
 
 done:
-
-	if (amc_proxy_cmd)
-		remove_gcq_cid(amc_ctrl_ctxt, amc_proxy_cmd->cmd_cid);
-
-	if (log_page_acquired)
-		release_amc_log_page_sema(amc_ctrl_ctxt);
-
-	if (data_page_acquired)
-		release_gcq_data(amc_ctrl_ctxt);
-
-	if (amc_proxy_cmd)
-		kfree(amc_proxy_cmd);
+	/* An orphan is released by amc_proxy_callback() */
+	if (amc_proxy_cmd && !orphaned)
+		release_gcq_cmd(amc_proxy_cmd);
 
 	return ret;
 }
@@ -1877,6 +1982,31 @@ void stop_gcq_services(struct amc_control_ctxt *amc_ctrl_ctxt)
 
 
 /*
+ * Accept commands again
+ */
+void resume_gcq_services(struct amc_control_ctxt *amc_ctrl_ctxt)
+{
+	if (!amc_ctrl_ctxt)
+		return;
+
+	mutex_lock(&(amc_ctrl_ctxt->lock));
+	amc_ctrl_ctxt->gcq_halted = false;
+	mutex_unlock(&(amc_ctrl_ctxt->lock));
+}
+
+/*
+ * Stop the sGCQ service and abort all commands
+ */
+void abort_gcq_commands(struct amc_control_ctxt *amc_ctrl_ctxt)
+{
+	if (!amc_ctrl_ctxt)
+		return;
+
+	stop_gcq_services(amc_ctrl_ctxt);
+	amc_proxy_abort_all(&amc_ctrl_ctxt->gcq_consumer);
+}
+
+/*
  * Init setup & configuration for the AMC
  */
 int setup_amc(struct pci_dev		*dev,
@@ -1887,7 +2017,6 @@ int setup_amc(struct pci_dev		*dev,
 {
 	int ret = 0;
 	char *version_buf = NULL;
-	const char *amc_hb_thread_name = "amc heartbeat";
 	const char *amc_log_thread_name = "amc logging";
 	struct amc_control_ctxt *amc_ctxt = NULL;
 
@@ -1910,6 +2039,8 @@ int setup_amc(struct pci_dev		*dev,
 	amc_ctxt->gcq_payload_base_virt_addr = NULL;
 	amc_ctxt->heartbeat_thread_created = false;
 	amc_ctxt->logging_thread_created = false;
+	amc_ctxt->event_cb = event_cb;
+	amc_ctxt->event_cb_data = event_cb_data;
 
 	mutex_init(&amc_ctxt->lock);
 	mutex_init(&amc_ctxt->gcq_cmd_lock);
@@ -2028,36 +2159,8 @@ int setup_amc(struct pci_dev		*dev,
 			ret = kthread_stop(amc_ctxt->logging_thread);
 			if (ret)
 				DEV_ERR(dev, "kthread_stop() failed for logging thread: %d", ret);
-			else
-				/* Prevents thread being stopped again via unset_amc */
-				amc_ctxt->logging_thread_created = false;
-		}
-	}
-
-	/*
-	 * COMPAT MODE: heartbeat disabled, logging disabled.
-	 * When the AMC version does not match the current AMI version, we run
-	 * in compatibility mode - this disables most driver features,
-	 * including the heartbeat and logging threads.
-	 */
-	if (!amc_ctxt->compat_mode) {
-		/* Spawn the heartbeat thread once version is verified */
-		amc_ctxt->event_cb = event_cb;
-		amc_ctxt->event_cb_data = event_cb_data;
-		amc_ctxt->heartbeat_thread = kthread_create(
-			heartbeat_health_thread,
-			*amc_ctrl_ctxt,
-			amc_hb_thread_name
-		);
-
-		if (IS_ERR(amc_ctxt->heartbeat_thread)) {
-			DEV_ERR(dev, "Unable to create the %s thread", amc_hb_thread_name);
-			ret = PTR_ERR(amc_ctxt->heartbeat_thread);
-			goto fail;
-		} else {
-			DEV_VDBG(dev, "Successfully created %s hearbeat thread", amc_hb_thread_name);
-			amc_ctxt->heartbeat_thread_created = true;
-			wake_up_process(amc_ctxt->heartbeat_thread);
+			/* The thread is gone in any case, don't stop it again via unset_amc */
+			amc_ctxt->logging_thread_created = false;
 		}
 	}
 
@@ -2076,6 +2179,43 @@ fail:
 	DEV_ERR(dev, "Failed to setup AMC sGCQ");
 
 	return ret;
+}
+
+/*
+ * Start the heartbeat thread
+ */
+int start_amc_heartbeat(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_ctxt)
+{
+	const char *amc_hb_thread_name = "amc heartbeat";
+
+	if (!dev || !amc_ctrl_ctxt)
+		return -EINVAL;
+
+	/*
+	 * COMPAT MODE: heartbeat disabled, logging disabled.
+	 * When the AMC version does not match the current AMI version, we run
+	 * in compatibility mode - this disables most driver features,
+	 * including the heartbeat and logging threads.
+	 */
+	if (amc_ctrl_ctxt->compat_mode)
+		return SUCCESS;
+
+	amc_ctrl_ctxt->heartbeat_thread = kthread_create(
+		heartbeat_health_thread,
+		amc_ctrl_ctxt,
+		amc_hb_thread_name
+	);
+
+	if (IS_ERR(amc_ctrl_ctxt->heartbeat_thread)) {
+		DEV_ERR(dev, "Unable to create the %s thread", amc_hb_thread_name);
+		return PTR_ERR(amc_ctrl_ctxt->heartbeat_thread);
+	}
+
+	DEV_VDBG(dev, "Successfully created %s thread", amc_hb_thread_name);
+	amc_ctrl_ctxt->heartbeat_thread_created = true;
+	wake_up_process(amc_ctrl_ctxt->heartbeat_thread);
+
+	return SUCCESS;
 }
 
 /*
@@ -2120,8 +2260,12 @@ int unset_amc(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_ctxt)
 		unmap_pci_io(dev, &amc_ctrl_ctxt->gcq_base_virt_addr);
 	}
 
-	pci_release_region(dev, PCIE_BAR0);
-	pf_dev->pcie_config->header->bar[PCIE_BAR0].requested = false;
+	/* Setup may have failed because somebody else owns the BAR */
+	if (amc_ctrl_ctxt->bar_requested) {
+		pci_release_region(dev, PCIE_BAR0);
+		pf_dev->pcie_config->header->bar[PCIE_BAR0].requested = false;
+		amc_ctrl_ctxt->bar_requested = false;
+	}
 
 	return ret;
 }

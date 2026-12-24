@@ -355,6 +355,36 @@ add_test(NAME test_ami_base
 
 # unit test coverage setup
 
+# test_ami_driver.c test setup
+
+foreach(header cdev delay device eventfd fs idr kdev_t kernel list pci pid printk
+		semaphore types uaccess version)
+	file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/kernel/linux/${header}.h "#include \"kernel_stub.h\"\n")
+endforeach()
+
+add_executable(test_ami_driver
+	test_ami_driver.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../../driver/ami_base.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../../driver/ami_program.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../../driver/ami_vsec.c
+)
+
+target_include_directories(test_ami_driver PRIVATE
+	${CMAKE_CURRENT_BINARY_DIR}/kernel
+	${CMAKE_CURRENT_SOURCE_DIR}
+	${CMAKE_CURRENT_SOURCE_DIR}/../../driver
+	${CMAKE_CURRENT_SOURCE_DIR}/../../ext/CMocka/include
+)
+
+target_link_libraries(test_ami_driver
+	cmocka
+)
+
+add_test(NAME test_ami_driver
+	COMMAND test_ami_driver
+	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
+)
+
 if (COVERAGE_ENABLE)
 	include(${CMAKE_CURRENT_SOURCE_DIR}/../../test/CodeCoverage.cmake)
 	append_coverage_compiler_flags()
@@ -370,6 +400,7 @@ if (COVERAGE_ENABLE)
 		test_ami_sensor.c
 		test_ami.c
 		test_ami_base.c
+		test_ami_driver.c
 	)
 
 	SETUP_TARGET_FOR_COVERAGE_LCOV(
@@ -386,5 +417,6 @@ if (COVERAGE_ENABLE)
 			test_ami_sensor
 			test_ami
 			test_ami_base
+			test_ami_driver
 	)
 endif()

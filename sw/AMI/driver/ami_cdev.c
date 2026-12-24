@@ -15,6 +15,7 @@
 #include <linux/hwmon.h>
 #include <linux/eventfd.h>
 #include <linux/version.h>
+#include <linux/capability.h>
 
 #include "ami.h"
 #include "ami_hwmon.h"
@@ -23,11 +24,7 @@
 #include "ami_pcie.h"
 #include "ami_program.h"
 
-#define ROOT_USER		(0)
 #define READ_WRITE		(0666)
-#define IS_ROOT_USER(uid, euid)	(capable(CAP_DAC_OVERRIDE) || \
-					(uid == ROOT_USER) || \
-					(euid == ROOT_USER))
 
 
 static int dev_major = 0;  /* This will be overriden. */
@@ -85,6 +82,32 @@ int dev_close(struct inode *inode, struct file *filp)
 	return 0;
 }
 
+/**
+ * ioctl_needs_admin() - Check if a command is restricted to administrators.
+ * @cmd: IOCTL command.
+ *
+ * The device node is accessible to everyone, so any command which can modify
+ * the card or access its registers must be restricted here. Commands are
+ * restricted unless they are listed below.
+ *
+ * Return: true if the caller must have CAP_SYS_ADMIN.
+ */
+static bool ioctl_needs_admin(unsigned int cmd)
+{
+	switch (cmd) {
+	case AMI_IOC_GET_SENSOR_VALUE:
+	case AMI_IOC_GET_FPT_HDR:
+	case AMI_IOC_GET_FPT_PARTITION:
+	case AMI_IOC_READ_EEPROM:
+	case AMI_IOC_READ_MODULE:
+	case AMI_IOC_APP_SETUP:
+		return false;
+
+	default:
+		return true;
+	}
+}
+
 /*
  * This function will be called when we use IOCTL with command on the Device file
  */
@@ -111,6 +134,10 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 	if (!access_ok((void __user*)arg, _IOC_SIZE(cmd)))
 		return -ENOTTY;
+
+	/* Check permissions. */
+	if (ioctl_needs_admin(cmd) && !capable(CAP_SYS_ADMIN))
+		return -EPERM;
 
 	/* This is is already reference counted  */
 	pf_dev = filp->private_data;
@@ -191,7 +218,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	{
 		/*
 		 * This does the same thing as writing to the `update_interval`
-		 * hwmon file, but we do not require any sudo permissions here.
+		 * hwmon file.
 		 */
 		pf_dev->sensor_refresh = (uint16_t)arg;
 		break;
@@ -215,13 +242,6 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		/* Read data payload from user. */
 		if (copy_from_user(&data, (struct ami_ioc_data_payload*)arg, sizeof(data))) {
 			ret = -EFAULT; /* Bad address */
-			goto done;
-		}
-
-		/* Check permissions. */
-		if (!(data.cap_override ||
-			IS_ROOT_USER(current_uid().val, current_euid().val))) {
-			ret = -EPERM;
 			goto done;
 		}
 
@@ -295,13 +315,6 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		/* Check permissions. */
-		if (!(data.cap_override ||
-			IS_ROOT_USER(current_uid().val, current_euid().val))) {
-			ret = -EPERM;
-			goto done;
-		}
-
 		ret = device_boot(pf_dev, data.partition);
 
 		break;
@@ -327,13 +340,6 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		/* Check permissions. */
-		if (!(data.cap_override ||
-			IS_ROOT_USER(current_uid().val, current_euid().val))) {
-			ret = -EPERM;
-			goto done;
-		}
-
 		ret = copy_partition(
 			pf_dev,
 			data.src_device,
@@ -355,13 +361,6 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		/* Read data payload. */
 		if (copy_from_user(&data, (struct ami_ioc_bar_data*)arg, sizeof(data))) {
 			ret = -EFAULT;
-			goto done;
-		}
-
-		/* Check permissions. */
-		if (!(data.cap_override ||
-			IS_ROOT_USER(current_uid().val, current_euid().val))) {
-			ret = -EPERM;
 			goto done;
 		}
 
@@ -401,13 +400,6 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		/* Read data payload. */
 		if (copy_from_user(&data, (struct ami_ioc_bar_data*)arg, sizeof(data))) {
 			ret = -EFAULT;
-			goto done;
-		}
-
-		/* Check permissions. */
-		if (!(data.cap_override ||
-			IS_ROOT_USER(current_uid().val, current_euid().val))) {
-			ret = -EPERM;
 			goto done;
 		}
 

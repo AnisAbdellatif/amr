@@ -266,7 +266,7 @@ void print_pcie_cap_power_management(struct pci_dev *dev, uint16_t cap_pm)
 	DEV_VDBG(dev, "\t- PME_SUPPORT : 0x%X",
 		get_pcie_cap_pm_pme_support(cap_pm));
 
-	print_pcie_cap_pm_pme_support(dev, cap_pm);
+	print_pcie_cap_pm_pme_support(dev, get_pcie_cap_pm_pme_support(cap_pm));
 }
 
 void print_pcie_cap_pm_pme_support(struct pci_dev *dev, uint16_t cap_pm_pme_support)

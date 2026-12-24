@@ -513,9 +513,6 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
     uint32_t result;
     int ret = -1;
 
-    /* Forward declare from ami_sdr.h */
-    extern int ami_parse_sdr(uint8_t *sdr_buf, struct sdr_repo *repo);
-
     if (!ctx || !repo_out) {
         return -1;
     }
@@ -633,7 +630,7 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
      * Byte 0: Completion code (already checked)
      * Byte 1+: SDR header starts here (repo_type will be 0xC1, 0xC2, etc.)
      */
-    ret = ami_parse_sdr(sdr_buffer + 1, repo_out);  /* Skip only completion code */
+    ret = ami_parse_sdr(sdr_buffer + 1, SDR_RESP_LEN - 1, repo_out);  /* Skip only completion code */
 
     free(sdr_buffer);
     ami_gcq_free_cid(cid);

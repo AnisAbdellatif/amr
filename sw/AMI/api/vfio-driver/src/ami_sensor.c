@@ -970,8 +970,9 @@ int ami_sensor_discover(ami_device *dev)
 		};
 		int num_repo_types = sizeof(repo_types) / sizeof(repo_types[0]);
 
-		/* Allocate SDR repo array */
-		dev->sdr_repos = (struct sdr_repo *)calloc(num_repo_types, sizeof(struct sdr_repo));
+		/* Allocate SDR repo array, an earlier discovery may have left one */
+		if (!dev->sdr_repos)
+			dev->sdr_repos = (struct sdr_repo *)calloc(num_repo_types, sizeof(struct sdr_repo));
 		if (!dev->sdr_repos) {
 			if (log)
 				fclose(log);
@@ -988,6 +989,7 @@ int ami_sensor_discover(ami_device *dev)
 		memset(repo_available, 0, sizeof(repo_available));
 
 		for (int i = 0; i < num_repo_types; i++) {
+			ami_free_sdr_repo(&dev->sdr_repos[i]);
 			int ret = ami_gcq_get_sdr(dev->gcq_ctx, repo_types[i], &dev->sdr_repos[i]);
 			if (ret == 0) {
 				/* Success - mark this repo as available */

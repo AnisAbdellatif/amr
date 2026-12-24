@@ -96,6 +96,30 @@ add_test(NAME test_ami_reset
 	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
 )
 
+# test_vfio_gcq
+
+add_executable(test_vfio_gcq
+	test_vfio_gcq.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_sdr.c
+)
+
+target_include_directories(test_vfio_gcq PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/include
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src
+	${CMAKE_CURRENT_SOURCE_DIR}/../include
+	${CMAKE_CURRENT_SOURCE_DIR}/../src
+	${CMAKE_CURRENT_SOURCE_DIR}/../../ext/CMocka/include
+)
+
+target_link_libraries(test_vfio_gcq
+	cmocka
+)
+
+add_test(NAME test_vfio_gcq
+	COMMAND test_vfio_gcq
+	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
+)
+
 # test_ami_mem_access.c test setup
 
 add_executable(test_ami_mem_access
@@ -241,6 +265,7 @@ if (COVERAGE_ENABLE)
 	set(COVERAGE_EXCLUDES
 		test_ami_device.c
 		test_ami_reset.c
+		test_vfio_gcq.c
 		test_ami_mem_access.c
 		test_ami_program.c
 		test_ami_sensor.c
@@ -253,6 +278,7 @@ if (COVERAGE_ENABLE)
 		DEPENDENCIES
 			test_ami_device
 			test_ami_reset
+			test_vfio_gcq
 			test_ami_mem_access
 			test_ami_program
 			test_ami_sensor

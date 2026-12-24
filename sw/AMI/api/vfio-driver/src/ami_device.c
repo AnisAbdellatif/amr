@@ -1110,6 +1110,17 @@ void ami_dev_delete(ami_device **dev)
 			(*dev)->sensors = NULL;
 		}
 
+		/* Free the sensor repos. */
+		if ((*dev)->sdr_repos) {
+			int i = 0;
+
+			for (i = 0; i < (*dev)->num_sdr_repos; i++)
+				ami_free_sdr_repo(&(*dev)->sdr_repos[i]);
+
+			free((*dev)->sdr_repos);
+			(*dev)->sdr_repos = NULL;
+		}
+
 		/* Free cached BDINFO SDR repo. */
 		if ((*dev)->bdinfo_cache) {
 			ami_free_sdr_repo((*dev)->bdinfo_cache);

@@ -10,6 +10,7 @@
 #ifndef _AMI_SDR_H_
 #define _AMI_SDR_H_
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -20,19 +21,19 @@ extern "C" {
 /* SDR constants from old driver */
 #define SDR_VALUE_MAX_LEN 128
 #define SDR_THRESHOLD_MAX_LEN 4
-#define SDR_TYPE_POS 4
-#define SDR_LENGTH_MASK 0x0F
+#define SDR_TYPE_POS 6
+#define SDR_LENGTH_MASK 0x3F
 #define SDR_EOR 0x454F52  /* "EOR" marker */
 #define SDR_END 0x454E44  /* "END" marker - alternative ending used by ASDM */
 #define SDR_RESP_LEN (64 * 1024)  /* 64KB response buffer */
 
-/* Threshold support bitmask */
-#define THRESHOLD_LOWER_FATAL_MASK    0x01
-#define THRESHOLD_LOWER_CRITICAL_MASK 0x02
-#define THRESHOLD_LOWER_WARNING_MASK  0x04
-#define THRESHOLD_UPPER_FATAL_MASK    0x08
-#define THRESHOLD_UPPER_CRITICAL_MASK 0x10
-#define THRESHOLD_UPPER_WARNING_MASK  0x20
+/* Threshold support bitmask, as set by the firmware (asdm.c) */
+#define THRESHOLD_UPPER_WARNING_MASK  0x01
+#define THRESHOLD_UPPER_CRITICAL_MASK 0x02
+#define THRESHOLD_UPPER_FATAL_MASK    0x04
+#define THRESHOLD_LOWER_WARNING_MASK  0x08
+#define THRESHOLD_LOWER_CRITICAL_MASK 0x10
+#define THRESHOLD_LOWER_FATAL_MASK    0x20
 #define THRESHOLD_SENSOR_AVG_MASK     0x40
 #define THRESHOLD_SENSOR_MAX_MASK     0x80
 
@@ -52,7 +53,7 @@ enum sdr_repo_type {
 /* SDR value types */
 enum sdr_value_type {
     SDR_VALUE_TYPE_BINARY = 0,
-    SDR_VALUE_TYPE_ASCII = 1,
+    SDR_VALUE_TYPE_ASCII = 3,
 };
 
 /* Sensor status values */
@@ -174,10 +175,11 @@ struct sdr_repo {
 /**
  * Parse SDR data from firmware response
  * @param sdr_buf Buffer containing SDR data from firmware
+ * @param len Number of valid bytes in sdr_buf
  * @param repo Output structure to store parsed records
- * @return 0 on success, negative on error
+ * @return 0 on success, negative on error (repo is then empty)
  */
-int ami_parse_sdr(uint8_t *sdr_buf, struct sdr_repo *repo);
+int ami_parse_sdr(const uint8_t *sdr_buf, size_t len, struct sdr_repo *repo);
 
 /**
  * Free SDR repository memory

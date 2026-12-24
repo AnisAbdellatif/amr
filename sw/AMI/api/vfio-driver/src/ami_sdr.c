@@ -41,11 +41,128 @@ long ami_make_val(enum sdr_value_type type, uint8_t size, uint8_t *data)
     }
 }
 
-int ami_parse_sdr(uint8_t *sdr_buf, struct sdr_repo *repo)
+/* Read position in an SDR reply; every length in the reply comes from the card. */
+struct sdr_cursor {
+    const uint8_t *buf;
+    size_t len;
+    size_t pos;
+    bool overrun;
+};
+
+/* Copy at most cap of the next n bytes and move past all n of them. */
+static void take_bytes(struct sdr_cursor *cur, void *dst, size_t cap, size_t n)
 {
+    if (cur->overrun || (n > cur->len - cur->pos)) {
+        cur->overrun = true;
+        return;
+    }
+
+    memcpy(dst, &cur->buf[cur->pos], (n < cap) ? n : cap);
+    cur->pos += n;
+}
+
+static uint8_t take_u8(struct sdr_cursor *cur)
+{
+    uint8_t val = 0;
+
+    take_bytes(cur, &val, sizeof(val), sizeof(val));
+    return val;
+}
+
+/* A string field; dst keeps its terminating NUL. Returns the stored length. */
+static uint8_t take_string(struct sdr_cursor *cur, uint8_t *dst, uint8_t len)
+{
+    take_bytes(cur, dst, SDR_VALUE_MAX_LEN - 1, len);
+    return (len < SDR_VALUE_MAX_LEN) ? len : SDR_VALUE_MAX_LEN - 1;
+}
+
+static int parse_fpt(struct sdr_cursor *cur, struct fpt_header *hdr,
+                     struct fpt_partition_entry **partitions)
+{
+    int i;
+
+    hdr->version = take_u8(cur);
+    hdr->header_size = take_u8(cur);
+    hdr->entry_size = take_u8(cur);
+    hdr->num_entries = take_u8(cur);
+
+    if (hdr->num_entries == 0)
+        return 0;
+
+    *partitions = (struct fpt_partition_entry *)calloc(
+        hdr->num_entries, sizeof(struct fpt_partition_entry));
+    if (!*partitions)
+        return -1;
+
+    for (i = 0; i < hdr->num_entries; i++) {
+        struct fpt_partition_entry *part = &(*partitions)[i];
+        uint8_t reserved[2];
+
+        /* Little endian: type(2) reserved(2) base(4) size(4) md5(16) pdi_size(4) flags(4) */
+        take_bytes(cur, &part->type, sizeof(part->type), sizeof(part->type));
+        take_bytes(cur, reserved, sizeof(reserved), sizeof(reserved));
+        take_bytes(cur, &part->base_addr, sizeof(part->base_addr), sizeof(part->base_addr));
+        take_bytes(cur, &part->size, sizeof(part->size), sizeof(part->size));
+        take_bytes(cur, part->md5, sizeof(part->md5), sizeof(part->md5));
+        take_bytes(cur, &part->pdi_size, sizeof(part->pdi_size), sizeof(part->pdi_size));
+        take_bytes(cur, &part->flags, sizeof(part->flags), sizeof(part->flags));
+    }
+
+    return 0;
+}
+
+static void parse_record(struct sdr_cursor *cur, struct sdr_record *rec)
+{
+    uint8_t type_len;
+    uint8_t wire_len;
+
+    rec->id = take_u8(cur);
+
+    type_len = take_u8(cur);
+    rec->name_type = type_len >> SDR_TYPE_POS;
+    rec->name_len = take_string(cur, rec->name, type_len & SDR_LENGTH_MASK);
+
+    /* The limits have the length of the value and hold 4 bytes at most. */
+    type_len = take_u8(cur);
+    rec->value_type = type_len >> SDR_TYPE_POS;
+    wire_len = type_len & SDR_LENGTH_MASK;
+    rec->value_len = (wire_len < SDR_THRESHOLD_MAX_LEN) ? wire_len : SDR_THRESHOLD_MAX_LEN;
+    take_bytes(cur, rec->value, rec->value_len, wire_len);
+
+    type_len = take_u8(cur);
+    rec->unit_type = type_len >> SDR_TYPE_POS;
+    rec->unit_len = take_string(cur, rec->unit, type_len & SDR_LENGTH_MASK);
+
+    rec->unit_mod = (char)take_u8(cur);
+    rec->threshold_support = take_u8(cur);
+
+    if (rec->threshold_support & THRESHOLD_LOWER_FATAL_MASK)
+        take_bytes(cur, rec->lower_fatal_limit, SDR_THRESHOLD_MAX_LEN, wire_len);
+    if (rec->threshold_support & THRESHOLD_LOWER_CRITICAL_MASK)
+        take_bytes(cur, rec->lower_crit_limit, SDR_THRESHOLD_MAX_LEN, wire_len);
+    if (rec->threshold_support & THRESHOLD_LOWER_WARNING_MASK)
+        take_bytes(cur, rec->lower_warn_limit, SDR_THRESHOLD_MAX_LEN, wire_len);
+    if (rec->threshold_support & THRESHOLD_UPPER_FATAL_MASK)
+        take_bytes(cur, rec->upper_fatal_limit, SDR_THRESHOLD_MAX_LEN, wire_len);
+    if (rec->threshold_support & THRESHOLD_UPPER_CRITICAL_MASK)
+        take_bytes(cur, rec->upper_crit_limit, SDR_THRESHOLD_MAX_LEN, wire_len);
+    if (rec->threshold_support & THRESHOLD_UPPER_WARNING_MASK)
+        take_bytes(cur, rec->upper_warn_limit, SDR_THRESHOLD_MAX_LEN, wire_len);
+
+    rec->sensor_status = take_u8(cur);
+
+    if (rec->threshold_support & THRESHOLD_SENSOR_AVG_MASK)
+        take_bytes(cur, rec->avg, SDR_THRESHOLD_MAX_LEN, wire_len);
+    if (rec->threshold_support & THRESHOLD_SENSOR_MAX_MASK)
+        take_bytes(cur, rec->max, SDR_THRESHOLD_MAX_LEN, wire_len);
+}
+
+int ami_parse_sdr(const uint8_t *sdr_buf, size_t len, struct sdr_repo *repo)
+{
+    struct sdr_cursor cur = { .buf = sdr_buf, .len = len };
     int i = 0;
-    int buf_index = 0;
-    struct sdr_record *rec = NULL;
+    uint8_t eor[3] = { 0 };
+    uint32_t eor_marker = 0;
 
     if (!sdr_buf || !repo)
         return -1;
@@ -53,273 +170,82 @@ int ami_parse_sdr(uint8_t *sdr_buf, struct sdr_repo *repo)
     memset(repo, 0, sizeof(*repo));
 
     /* Parse SDR header (5 bytes) */
-    repo->repo_type = sdr_buf[buf_index++];
-    repo->repo_ver = sdr_buf[buf_index++];
-    repo->num_records = sdr_buf[buf_index++];
-    repo->size = sdr_buf[buf_index] | (sdr_buf[buf_index + 1] << 8);
-    buf_index += 2;
+    repo->repo_type = take_u8(&cur);
+    repo->repo_ver = take_u8(&cur);
+    repo->num_records = take_u8(&cur);
+    repo->size = take_u8(&cur);
+    repo->size |= (uint16_t)(take_u8(&cur) << 8);
 
-
-    if (!repo->size)
-        return -1;
+    if (cur.overrun || !repo->size)
+        goto fail;
 
     /* Handle empty SDR (just header + EoR) */
     if (repo->num_records == 0) {
         return -2;  /* ENODATA */
     }
 
-    /* Special handling for BDINFO type - fixed field order, no IDs
-     * ASDM uses 0xC0 for BDINFO, AMI proxy uses 1 */
-    if (repo->repo_type == SDR_TYPE_BDINFO || repo->repo_type == 0xC0) {
-        /* Allocate board info structure */
+    /* ASDM repo types are 0xC0 and up, the AMI proxy uses 1 to 8 */
+    switch (repo->repo_type) {
+    case SDR_TYPE_BDINFO:
+    case 0xC0: {
+        struct field_info *fields;
+
         repo->bd_info = (struct bd_info_record *)calloc(1, sizeof(struct bd_info_record));
         if (!repo->bd_info)
-            return -1;
+            goto fail;
 
-        /* Fields in fixed order: type(1) + len(1) + data(len) */
-        struct field_info *fields[] = {
-            &repo->bd_info->eeprom_version,
-            &repo->bd_info->product_name,
-            &repo->bd_info->board_rev,
-            &repo->bd_info->board_serial,
-            &repo->bd_info->mac_addr_count,
-            &repo->bd_info->first_mac_addr,
-            &repo->bd_info->active_state,
-            &repo->bd_info->config_mode,
-            &repo->bd_info->manufacturing_date,
-            &repo->bd_info->part_number,
-            &repo->bd_info->uuid,
-            &repo->bd_info->pcie_id,
-            &repo->bd_info->power_mode,
-            &repo->bd_info->memory_size,
-            &repo->bd_info->oem_id,
-            &repo->bd_info->capability,
-            &repo->bd_info->mfg_part_number
-        };
-
-        for (i = 0; i < 17; i++) {
-            fields[i]->type = sdr_buf[buf_index++];
-            fields[i]->len = sdr_buf[buf_index++];
-            if (fields[i]->len > 0 && fields[i]->len <= SDR_VALUE_MAX_LEN) {
-                memcpy(fields[i]->bytes, &sdr_buf[buf_index], fields[i]->len);
-                buf_index += fields[i]->len;
-            }
+        /* Fixed field order, no IDs: type(1) + len(1) + data(len) */
+        fields = (struct field_info *)repo->bd_info;
+        for (i = 0; i < (int)(sizeof(*repo->bd_info) / sizeof(*fields)); i++) {
+            fields[i].type = take_u8(&cur);
+            fields[i].len = take_string(&cur, fields[i].bytes, take_u8(&cur));
         }
-
-        return 0;
+        break;
     }
 
-    /* Special handling for FPT type - firmware uses 0xF0, we define as 8 */
-    if (repo->repo_type == SDR_TYPE_FPT || repo->repo_type == 0xF0) {
-        /* Parse primary FPT header */
-        repo->fpt.hdr_primary.version = sdr_buf[buf_index++];
-        repo->fpt.hdr_primary.header_size = sdr_buf[buf_index++];
-        repo->fpt.hdr_primary.entry_size = sdr_buf[buf_index++];
-        repo->fpt.hdr_primary.num_entries = sdr_buf[buf_index++];
+    case SDR_TYPE_FPT:
+    case 0xF0:
+        if ((parse_fpt(&cur, &repo->fpt.hdr_primary, &repo->fpt.partitions_primary) != 0) ||
+            (parse_fpt(&cur, &repo->fpt.hdr_secondary, &repo->fpt.partitions_secondary) != 0))
+            goto fail;
+        break;
 
-        /* Parse primary partition entries */
-        if (repo->fpt.hdr_primary.num_entries > 0) {
-            repo->fpt.partitions_primary = (struct fpt_partition_entry *)calloc(
-                repo->fpt.hdr_primary.num_entries, sizeof(struct fpt_partition_entry));
-            if (repo->fpt.partitions_primary) {
-                for (int i = 0; i < repo->fpt.hdr_primary.num_entries; i++) {
-                    /* Parse entry: type(2) + reserved(2) + base_addr(4) + size(4) + md5(16) + pdi_size(4) + flags(4) = 36 bytes */
-                    /* Data is in little-endian format */
+    case SDR_TYPE_TEMP:
+    case SDR_TYPE_VOLTAGE:
+    case SDR_TYPE_CURRENT:
+    case SDR_TYPE_POWER:
+    case SDR_TYPE_TOTAL_POWER:
+    case 0xC1:
+    case 0xC2:
+    case 0xC3:
+    case 0xC4:
+    case 0xC6:
+        repo->records = (struct sdr_record *)calloc(repo->num_records, sizeof(struct sdr_record));
+        if (!repo->records)
+            goto fail;
 
-                    /* Type (2 bytes) */
-                    repo->fpt.partitions_primary[i].type = *(uint16_t *)&sdr_buf[buf_index];
-                    buf_index += 2;
+        for (i = 0; i < repo->num_records; i++)
+            parse_record(&cur, &repo->records[i]);
 
-                    /* Skip 2 reserved bytes */
-                    buf_index += 2;
+        /* End of repo: ASDM uses "END" (0x454E44), not "EOR" (0x454F52) */
+        take_bytes(&cur, eor, sizeof(eor), sizeof(eor));
+        eor_marker = ((uint32_t)eor[0] << 16) | ((uint32_t)eor[1] << 8) | eor[2];
+        if (eor_marker != SDR_EOR && eor_marker != SDR_END)
+            goto fail;
+        break;
 
-                    /* Base address (4 bytes LE) */
-                    repo->fpt.partitions_primary[i].base_addr = *(uint32_t *)&sdr_buf[buf_index];
-                    buf_index += 4;
-
-                    /* Size (4 bytes LE) */
-                    repo->fpt.partitions_primary[i].size = *(uint32_t *)&sdr_buf[buf_index];
-                    buf_index += 4;
-
-                    /* MD5 (16 bytes) */
-                    memcpy(repo->fpt.partitions_primary[i].md5, &sdr_buf[buf_index], 16);
-                    buf_index += 16;
-
-                    /* PDI size (4 bytes LE) */
-                    repo->fpt.partitions_primary[i].pdi_size = *(uint32_t *)&sdr_buf[buf_index];
-                    buf_index += 4;
-
-                    /* Flags (4 bytes LE) */
-                    repo->fpt.partitions_primary[i].flags = *(uint32_t *)&sdr_buf[buf_index];
-                    buf_index += 4;
-                }
-            }
-        } else {
-            repo->fpt.partitions_primary = NULL;
-        }
-
-        /* Parse secondary FPT header */
-        repo->fpt.hdr_secondary.version = sdr_buf[buf_index++];
-        repo->fpt.hdr_secondary.header_size = sdr_buf[buf_index++];
-        repo->fpt.hdr_secondary.entry_size = sdr_buf[buf_index++];
-        repo->fpt.hdr_secondary.num_entries = sdr_buf[buf_index++];
-
-        /* Parse secondary partition entries */
-        if (repo->fpt.hdr_secondary.num_entries > 0) {
-            repo->fpt.partitions_secondary = (struct fpt_partition_entry *)calloc(
-                repo->fpt.hdr_secondary.num_entries, sizeof(struct fpt_partition_entry));
-            if (repo->fpt.partitions_secondary) {
-                for (int i = 0; i < repo->fpt.hdr_secondary.num_entries; i++) {
-                    /* Parse entry: type(2) + reserved(2) + base_addr(4) + size(4) + md5(16) + pdi_size(4) + flags(4) = 36 bytes */
-                    repo->fpt.partitions_secondary[i].type = *(uint16_t *)&sdr_buf[buf_index];
-                    buf_index += 2;
-
-                    buf_index += 2;  /* Skip reserved */
-
-                    repo->fpt.partitions_secondary[i].base_addr = *(uint32_t *)&sdr_buf[buf_index];
-                    buf_index += 4;
-
-                    repo->fpt.partitions_secondary[i].size = *(uint32_t *)&sdr_buf[buf_index];
-                    buf_index += 4;
-
-                    memcpy(repo->fpt.partitions_secondary[i].md5, &sdr_buf[buf_index], 16);
-                    buf_index += 16;
-
-                    repo->fpt.partitions_secondary[i].pdi_size = *(uint32_t *)&sdr_buf[buf_index];
-                    buf_index += 4;
-
-                    repo->fpt.partitions_secondary[i].flags = *(uint32_t *)&sdr_buf[buf_index];
-                    buf_index += 4;
-                }
-            }
-        } else {
-            repo->fpt.partitions_secondary = NULL;
-        }
-
-        return 0;
+    default:
+        goto fail;
     }
 
-    /* Handle sensor types - ASDM uses different values than AMI proxy!
-     * ASDM: TEMP=0xC1, VOLTAGE=0xC2, CURRENT=0xC3, POWER=0xC4, TOTAL_POWER=0xC6
-     * Old AMI: TEMP=2, VOLTAGE=3, CURRENT=4, POWER=5, TOTAL_POWER=6
-     * BDINFO is repo_type=1, skip sensor validation for it
-     */
-    if (repo->repo_type != SDR_TYPE_BDINFO &&
-        repo->repo_type != 0xC1 && repo->repo_type != 0xC2 &&
-        repo->repo_type != 0xC3 && repo->repo_type != 0xC4 &&
-        repo->repo_type != 0xC6 &&
-        repo->repo_type < SDR_TYPE_TEMP && repo->repo_type > SDR_TYPE_TOTAL_POWER) {
-        return -1;
-    }
-
-    /* Allocate records array */
-    repo->records = (struct sdr_record *)calloc(repo->num_records, sizeof(struct sdr_record));
-    if (!repo->records)
-        return -1;
-
-    /* Parse each record */
-    for (i = 0; i < repo->num_records; i++) {
-        rec = &repo->records[i];
-
-        /* ID */
-        rec->id = sdr_buf[buf_index++];
-
-        /* Name */
-        rec->name_type = sdr_buf[buf_index] >> SDR_TYPE_POS;
-        rec->name_len = sdr_buf[buf_index] & SDR_LENGTH_MASK;
-        buf_index++;
-        if (rec->name_len > 0 && rec->name_len < SDR_VALUE_MAX_LEN) {
-            memcpy(rec->name, &sdr_buf[buf_index], rec->name_len);
-            buf_index += rec->name_len;
-        }
-
-        /* Value */
-        rec->value_type = sdr_buf[buf_index] >> SDR_TYPE_POS;
-        rec->value_len = sdr_buf[buf_index] & SDR_LENGTH_MASK;
-        buf_index++;
-        if (rec->value_len > 0 && rec->value_len <= SDR_VALUE_MAX_LEN) {
-            memcpy(rec->value, &sdr_buf[buf_index], rec->value_len);
-            buf_index += rec->value_len;
-        }
-
-        /* Unit */
-        rec->unit_type = sdr_buf[buf_index] >> SDR_TYPE_POS;
-        rec->unit_len = sdr_buf[buf_index] & SDR_LENGTH_MASK;
-        buf_index++;
-        if (rec->unit_len > 0 && rec->unit_len <= SDR_VALUE_MAX_LEN) {
-            memcpy(rec->unit, &sdr_buf[buf_index], rec->unit_len);
-            buf_index += rec->unit_len;
-        }
-
-        rec->unit_mod = sdr_buf[buf_index++];
-        rec->threshold_support = sdr_buf[buf_index++];
-
-        /* Lower fatal */
-        if (rec->threshold_support & THRESHOLD_LOWER_FATAL_MASK) {
-            memcpy(rec->lower_fatal_limit, &sdr_buf[buf_index], rec->value_len);
-            buf_index += rec->value_len;
-        }
-
-        /* Lower critical */
-        if (rec->threshold_support & THRESHOLD_LOWER_CRITICAL_MASK) {
-            memcpy(rec->lower_crit_limit, &sdr_buf[buf_index], rec->value_len);
-            buf_index += rec->value_len;
-        }
-
-        /* Lower warning */
-        if (rec->threshold_support & THRESHOLD_LOWER_WARNING_MASK) {
-            memcpy(rec->lower_warn_limit, &sdr_buf[buf_index], rec->value_len);
-            buf_index += rec->value_len;
-        }
-
-        /* Upper fatal */
-        if (rec->threshold_support & THRESHOLD_UPPER_FATAL_MASK) {
-            memcpy(rec->upper_fatal_limit, &sdr_buf[buf_index], rec->value_len);
-            buf_index += rec->value_len;
-        }
-
-        /* Upper critical */
-        if (rec->threshold_support & THRESHOLD_UPPER_CRITICAL_MASK) {
-            memcpy(rec->upper_crit_limit, &sdr_buf[buf_index], rec->value_len);
-            buf_index += rec->value_len;
-        }
-
-        /* Upper warning */
-        if (rec->threshold_support & THRESHOLD_UPPER_WARNING_MASK) {
-            memcpy(rec->upper_warn_limit, &sdr_buf[buf_index], rec->value_len);
-            buf_index += rec->value_len;
-        }
-
-        rec->sensor_status = sdr_buf[buf_index++];
-
-        /* Average */
-        if (rec->threshold_support & THRESHOLD_SENSOR_AVG_MASK) {
-            memcpy(rec->avg, &sdr_buf[buf_index], rec->value_len);
-            buf_index += rec->value_len;
-        }
-
-        /* Max */
-        if (rec->threshold_support & THRESHOLD_SENSOR_MAX_MASK) {
-            memcpy(rec->max, &sdr_buf[buf_index], rec->value_len);
-            buf_index += rec->value_len;
-        }
-
-    }
-
-    /* Verify End of Repo (EoR) marker for sensor types - ASDM uses "END" (0x454E44) not "EOR" (0x454F52)
-     * BDINFO doesn't have end marker, so skip validation for it (0xC0 or 1)
-     * FPT (type 8 or 0xF0) also doesn't have end marker, skip validation */
-    if (repo->repo_type != SDR_TYPE_BDINFO && repo->repo_type != 0xC0 &&
-        repo->repo_type != SDR_TYPE_FPT && repo->repo_type != 0xF0) {
-        uint32_t eor_marker = (sdr_buf[buf_index] << 16) | (sdr_buf[buf_index + 1] << 8) | sdr_buf[buf_index + 2];
-        if (eor_marker != SDR_EOR && eor_marker != SDR_END) {
-            /* Invalid marker - skip this repo silently, don't fail */
-            ami_free_sdr_repo(repo);
-            return -1;
-        }
-    }
+    if (cur.overrun)
+        goto fail;
 
     return 0;
+
+fail:
+    ami_free_sdr_repo(repo);
+    return -1;
 }
 
 void ami_free_sdr_repo(struct sdr_repo *repo)
@@ -345,7 +271,7 @@ void ami_free_sdr_repo(struct sdr_repo *repo)
         repo->records = NULL;
     }
 
-    repo->num_records = 0;
+    memset(repo, 0, sizeof(*repo));
 }
 
 struct sdr_record *ami_find_sdr_record(struct sdr_repo *repo, uint8_t sensor_id)

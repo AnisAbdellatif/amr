@@ -946,6 +946,9 @@ int ami_sensor_discover(ami_device *dev)
 		bool repo_available[NUM_SDR_REPOS];
 		memset(repo_available, 0, sizeof(repo_available));
 
+		/* The AMC may be slow here, and three missed heartbeats stop the GCQ */
+		gcq_userspace_pause_heartbeat(dev->gcq_ctx, true);
+
 		for (int i = 0; i < NUM_SDR_REPOS; i++) {
 			ami_free_sdr_repo(&dev->sdr_repos[i]);
 			int ret = ami_gcq_get_sdr(dev->gcq_ctx, sdr_repo_types[i], &dev->sdr_repos[i]);
@@ -965,6 +968,8 @@ int ami_sensor_discover(ami_device *dev)
 				repo_available[i] = false;
 			}
 		}
+
+		gcq_userspace_pause_heartbeat(dev->gcq_ctx, false);
 
 		if (sdr_ok == 0) {
 			fprintf(stderr,

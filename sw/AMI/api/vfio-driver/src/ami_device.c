@@ -724,6 +724,8 @@ int ami_open_cdev(ami_device *dev)
 		}
 
 		if (vfio_bound) {
+			bool heartbeat = false;
+
 			dev->use_userspace_gcq = true;
 
 			/* Initialize GCQ userspace */
@@ -775,10 +777,6 @@ int ami_open_cdev(ami_device *dev)
 					"GCQ open failed (code %u)", ret);
 			}
 
-			/*
-			 * Legacy setup_amc: heartbeat only after IDENTIFY + version
-			 * match (skipped in compat mode and quick_open enumeration).
-			 */
 			if (!dev->quick_open) {
 				uint8_t amc_maj = 0, amc_min = 0, amc_pat = 0;
 
@@ -790,12 +788,7 @@ int ami_open_cdev(ami_device *dev)
 					dev->amc_ver_minor = amc_min;
 					dev->amc_ver_patch = amc_pat;
 					dev->amc_ver_cache_ms = ami_monotonic_ms();
-
-					/* Start the heartbeat for any AMC version listed
-					 * in the compatibility table. */
-					if (amc_version_is_compatible(amc_maj, amc_min)) {
-						(void)gcq_userspace_start_heartbeat(dev->gcq_ctx);
-					}
+					heartbeat = amc_version_is_compatible(amc_maj, amc_min);
 				}
 			}
 
@@ -820,6 +813,15 @@ int ami_open_cdev(ami_device *dev)
 				strncpy(dev->cached_name, "UNKNOWN",
 					sizeof(dev->cached_name) - 1);
 			}
+
+			/*
+			 * Last, as three missed heartbeats stop the GCQ for good and
+			 * the AMC may be slow while it is asked for the board data.
+			 * Only after IDENTIFY and for a version in the compatibility
+			 * table (not in compat mode or quick_open enumeration).
+			 */
+			if (heartbeat)
+				(void)gcq_userspace_start_heartbeat(dev->gcq_ctx);
 
 			return AMI_STATUS_OK;
 		}

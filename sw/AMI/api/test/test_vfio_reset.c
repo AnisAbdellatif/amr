@@ -75,6 +75,7 @@ struct gcq_metal_ctx_internal {
 	char name[32];
 	bool open;
 	bool wait;
+	bool heartbeat;
 };
 
 static struct fake_func funcs[4];
@@ -84,6 +85,7 @@ static char events[2048];      /* what was written to the tree and the card */
 static const char *fail_write; /* writes to paths with this fail */
 static int n_open;             /* open contexts */
 static int n_init;             /* references to the GCQ driver */
+static int amc_major;          /* AMC version */
 static bool dead;              /* the AMC does not answer */
 static bool dies;              /* the AMC does not survive a reset */
 static int late;               /* so many times, opening the device times out */
@@ -203,6 +205,7 @@ static int setup(void **state)
 	fail_write = NULL;
 	n_open = 0;
 	n_init = 0;
+	amc_major = 3;
 	dead = false;
 	dies = false;
 	late = 0;
@@ -513,7 +516,7 @@ void *gcq_userspace_bar0_at(gcq_metal_ctx *ctx, uint64_t offset, uint64_t len)
 
 uint32_t gcq_userspace_start_heartbeat(gcq_metal_ctx *ctx)
 {
-	(void)ctx;
+	ctx->heartbeat = true;
 	return GCQ_ERRORS_NONE;
 }
 
@@ -562,7 +565,7 @@ int ami_gcq_send_identify(gcq_metal_ctx *ctx, uint8_t *major, uint8_t *minor, ui
 	if (dead)
 		return -1;
 
-	*major = 3;
+	*major = amc_major;
 	*minor = 1;
 	*patch = 0;
 	return 0;
@@ -646,8 +649,9 @@ int ami_gcq_eeprom_write(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_
 
 int ami_mfg_get_info(ami_device *dev, enum ami_mfg_field field, char buf[AMI_MFG_INFO_MAX_STR])
 {
-	(void)dev;
-	(void)field;
+	/* the AMC may be slow now, and a missed heartbeat stops the GCQ */
+	if (field == AMI_MFG_PRODUCT_NAME)
+		assert_false(dev->gcq_ctx->heartbeat);
 	strcpy(buf, "ALVEO V80");
 	return AMI_STATUS_OK;
 }
@@ -1069,6 +1073,20 @@ static void test_flash_order(void **state)
 	ami_dev_delete(&dev);
 }
 
+/* Only a handle that waits for the AMC has a heartbeat, started last */
+static void test_heartbeat(void **state)
+{
+	const struct ami_pci_addr addr = { 0, 0xc1, 0, 0 };
+	ami_device *dev = find();
+
+	assert_false(dev->gcq_ctx->heartbeat);
+	ami_dev_delete(&dev);
+
+	assert_int_equal(ami_dev_open_addr(&dev, &addr, true), AMI_STATUS_OK);
+	assert_true(dev->gcq_ctx->heartbeat);
+	ami_dev_delete(&dev);
+}
+
 /*****************************************************************************/
 
 int main(void)
@@ -1089,6 +1107,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_out_of_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_eeprom_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_flash_order, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_heartbeat, setup, teardown),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

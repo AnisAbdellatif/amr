@@ -252,6 +252,11 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		 * This does the same thing as writing to the `update_interval`
 		 * hwmon file.
 		 */
+		if (arg > U16_MAX) {
+			ret = -EINVAL;
+			goto done;
+		}
+
 		pf_dev->sensor_refresh = (uint16_t)arg;
 		break;
 	}
@@ -277,7 +282,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		if ((data.size <= 0) || (data.size > PDI_MAX_SIZE) || (data.addr == 0)) {
+		if ((data.size <= 0) || (data.size > PDI_MAX_SIZE) || (data.addr == 0) ||
+		    (data.boot_device > MAX_DEVICE)) {
 			ret = -EINVAL;
 			goto done;
 		}
@@ -351,6 +357,11 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		/* Read data payload from user. */
 		if (copy_from_user(&data, (struct ami_ioc_data_payload*)arg, sizeof(data))) {
 			ret = -EFAULT; /* Bad address */
+			goto done;
+		}
+
+		if (data.partition > MAX_PARTITION) {
+			ret = -EINVAL;
 			goto done;
 		}
 
@@ -559,6 +570,11 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
+		if (data.boot_device > MAX_DEVICE) {
+			ret = -EINVAL;
+			goto done;
+		}
+
 		/* Must update FPT SDR */
 		ret = update_sdr(pf_dev, SDR_TYPE_FPT);
 
@@ -605,6 +621,12 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			ret = -EFAULT;
 			goto done;
 		}
+
+		if ((data.boot_device > MAX_DEVICE) || (data.partition > MAX_PARTITION)) {
+			ret = -EINVAL;
+			goto done;
+		}
+
 		AMI_DBG(pf_dev->amc_ctrl_ctxt, "Set FPT partition 0x%X boot_device 0x%X type 0x%08X, base_addr 0x%08X, size 0x%08X flags 0x%08X",
 			data.partition, data.boot_device, data.type, data.base_addr, data.size, data.flags);
 

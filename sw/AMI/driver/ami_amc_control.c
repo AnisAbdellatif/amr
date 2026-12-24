@@ -537,8 +537,8 @@ static int amc_proxy_callback(uint8_t proxy_id, uint8_t event_id, void*arg)
 
 	case AMC_PROXY_EVENT_RESPONSE_TIMEOUT:
 		/* Signal condvar to unblock & fetch the failed response */
-		complete(req_complete);
 		amc_proxy_cmd->timed_out = true;
+		complete(req_complete);
 		break;
 
 	default:

@@ -782,8 +782,8 @@ static void submitted_cmd_check_timeout(struct amc_proxy_instance *inst)
 	list_for_each_safe(pos, next, &inst->submitted_cmds) {
 		cmd = list_entry(pos, struct amc_proxy_cmd_struct, cmd_list);
 
-		/* Finding timed out cmds */
-		if (time_before(cmd->cmd_timeout_jiffies, jiffies)) {
+		/* Finding timed out cmds, the callback marks them so that each is reported once */
+		if (!cmd->timed_out && time_before(cmd->cmd_timeout_jiffies, jiffies)) {
 
 			PR_CRIT_WARN("cmd id: %d timed out(timeout), hot reset is required", cmd->cmd_cid);
 			cmd->cmd_rcode = -ETIME;

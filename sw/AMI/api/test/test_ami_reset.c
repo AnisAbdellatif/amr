@@ -55,6 +55,7 @@
  * @state: AMI device state, NULL if the function is not bound to the ami driver
  * @present: is it in the PCI tree?
  * @lost: a rescan does not bring it back
+ * @unbound: the ami driver does not take it after a rescan
  */
 struct fake_func {
 	const char *name;
@@ -62,6 +63,7 @@ struct fake_func {
 	const char *state;
 	bool        present;
 	bool        lost;
+	bool        unbound;
 };
 
 static struct fake_func funcs[6];
@@ -179,7 +181,7 @@ static void add_func(const char *name, const char *port, const char *state)
 	unlink(path);
 	assert_int_equal(symlink(target, path), 0);
 
-	funcs[n_funcs++] = (struct fake_func) { name, port, state, true, false };
+	funcs[n_funcs++] = (struct fake_func) { name, port, state, true, false, false };
 	update_tree();
 }
 
@@ -386,6 +388,8 @@ ssize_t __wrap_write(int fd, const void *buf, size_t size)
 			if (funcs[i].present || funcs[i].lost)
 				continue;
 			funcs[i].present = true;
+			if (funcs[i].unbound)
+				funcs[i].state = NULL;
 			if (funcs[i].state)
 				funcs[i].state = (fail_probes > 0 && fail_probes--) ? "NO_AMC\n" : "READY\n";
 		}
@@ -755,6 +759,51 @@ void test_reload_missing(void **state)
 	assert_string_equal(events, "rescan");
 }
 
+/* The card is in the PCI tree again, but not as it should be. */
+void test_state_after_reset(void **state)
+{
+	struct fake_func *f = get_func("0000:c1:00.0");
+	ami_device *dev = find("c1:00.0");
+
+	/* it was READY and comes back without AMC */
+	fail_probes = 1;
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ERET);
+	assert_non_null(strstr(ami_get_last_error(), "0000:c1:00.0 is in state NO_AMC"));
+	assert_non_null(dev);
+
+	/* for a reload that is as good as before, for a reset it is not */
+	fail_probes = 1;
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_OK);
+	fail_probes = 1;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ERET);
+	assert_non_null(dev);
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+
+	/* a function never comes back */
+	slept = 0;
+	get_func("0000:c1:00.1")->lost = true;
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ENODEV);
+	assert_int_equal(slept, 60000);
+	assert_non_null(dev);
+	get_func("0000:c1:00.1")->lost = false;
+
+	/* the driver does not take the device again */
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_OK);
+	f->unbound = true;
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ENODEV);
+	assert_non_null(strstr(ami_get_last_error(), "not bound"));
+	assert_null(dev);
+
+	/* and a reload gets it back */
+	f->unbound = false;
+	f->state = "READY\n";
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+}
+
 /* Without a rescan nothing comes back, so do not wait for it. */
 void test_rescan_error(void **state)
 {
@@ -1053,6 +1102,7 @@ int main(void)
 		RESET_TEST(test_two_domains),
 		RESET_TEST(test_reload),
 		RESET_TEST(test_reload_missing),
+		RESET_TEST(test_state_after_reset),
 		RESET_TEST(test_rescan_error),
 		RESET_TEST(test_first_error),
 		RESET_TEST(test_scan_error),

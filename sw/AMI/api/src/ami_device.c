@@ -100,13 +100,16 @@ static int get_new_device_handle(ami_device **new_dev, const struct ami_pci_addr
  * @funcs: All functions of the card.
  * @n_funcs: Number of functions.
  * @with_sensors: Did the old handle have sensor data?
+ * @bound: Must the device be bound to the driver again?
+ * @ready: Must it be READY too?
  * @ret: Result of the reset so far; if it is an error, it is also the result
  *   of this function, and the last error stays the one that belongs to it.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
  */
 static int bring_back(ami_device **dev, const struct ami_pci_addr *addr,
-	const struct ami_pci_addr *funcs, int n_funcs, bool with_sensors, int ret);
+	const struct ami_pci_addr *funcs, int n_funcs, bool with_sensors,
+	bool bound, bool ready, int ret);
 
 /**
  * do_app_setup() - Utility function to execute an app setup IOCTL.
@@ -204,12 +207,17 @@ static int get_new_device_handle(ami_device **new_dev, const struct ami_pci_addr
  * Bring a card back into the PCI tree after it was removed.
  */
 static int bring_back(ami_device **dev, const struct ami_pci_addr *addr,
-	const struct ami_pci_addr *funcs, int n_funcs, bool with_sensors, int ret)
+	const struct ami_pci_addr *funcs, int n_funcs, bool with_sensors,
+	bool bound, bool ready, int ret)
 {
 	struct ami_error_state err = { 0 };
 
 	ami_save_error(&err);
 	ret = ami_keep_first(ret, ami_pci_rescan_wait(funcs, n_funcs), &err);
+
+	/* being in the PCI tree does not mean that the card works */
+	if (bound)
+		ret = ami_keep_first(ret, ami_dev_check_state(addr, ready), &err);
 
 	if (dev && !(*dev))
 		ret = ami_keep_first(ret, get_new_device_handle(dev, addr, with_sensors), &err);
@@ -419,6 +427,31 @@ int ami_dev_find_addr(ami_device **dev, const struct ami_pci_addr *addr)
 }
 
 /*
+ * Check that the driver has a device up and running.
+ */
+int ami_dev_check_state(const struct ami_pci_addr *addr, bool ready)
+{
+	ami_device dev = { 0 };
+	char name[AMI_PCI_NAME_MAX] = { 0 };
+	char state[AMI_DEV_STATE_SIZE] = { 0 };
+
+	dev.bdf = AMI_MK_BDF(addr->bus, addr->dev, addr->func);
+	dev.domain = addr->domain;
+	ami_pci_name(addr, name);
+
+	if (!ami_pci_bound(addr, "ami"))
+		return AMI_API_ERROR_M(AMI_ERROR_ENODEV, "%s is not bound to the ami driver", name);
+
+	if (ami_dev_get_state(&dev, state) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	if (ready && (strcmp(state, AMI_DEV_READY_STR) != 0))
+		return AMI_API_ERROR_M(AMI_ERROR_ERET, "%s is in state %s", name, state);
+
+	return AMI_STATUS_OK;
+}
+
+/*
  * Open a character device file.
 */
 int ami_open_cdev(ami_device *dev)
@@ -623,6 +656,8 @@ static int pci_reload(ami_device **dev, struct ami_pci_addr addr)
 	int n_funcs = 0;
 	int n_removed = 0;
 	bool has_sensors = dev && ((*dev)->sensors != NULL);
+	bool bound = false;
+	bool ready = false;
 
 	/* every function of the card, while it is still there */
 	ret = ami_pci_find_card(&addr, funcs, &n_funcs);
@@ -638,6 +673,13 @@ static int pci_reload(ami_device **dev, struct ami_pci_addr addr)
 	if (ret != AMI_STATUS_OK)
 		return ret;
 
+	/*
+	 * Expect the state it is in now: a card without a running AMC is not
+	 * READY, and one without the driver may be here to be recovered.
+	 */
+	bound = ami_pci_bound(&addr, "ami");
+	ready = bound && (ami_dev_check_state(&addr, true) == AMI_STATUS_OK);
+
 	/* siblings first (e.g. QDMA at .1), so none keeps a stale binding */
 	ret = ami_pci_remove_siblings(&addr, funcs, n_funcs, &n_removed);
 
@@ -649,7 +691,7 @@ static int pci_reload(ami_device **dev, struct ami_pci_addr addr)
 	}
 
 	/* whatever happened, do not leave a function out of the tree */
-	return bring_back(dev, &addr, funcs, n_funcs, has_sensors, ret);
+	return bring_back(dev, &addr, funcs, n_funcs, has_sensors, bound, ready, ret);
 }
 
 /*
@@ -748,7 +790,7 @@ static int hot_reset(ami_device **dev)
 	if (*dev && (n_removed == 0))
 		return ret;
 
-	return bring_back(dev, &addr, funcs, n_funcs, has_sensors, ret);
+	return bring_back(dev, &addr, funcs, n_funcs, has_sensors, true, true, ret);
 }
 
 /*

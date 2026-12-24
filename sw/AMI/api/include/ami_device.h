@@ -205,6 +205,10 @@ int ami_dev_request_access(ami_device *dev);
  * do not have any open device handles pointing to the same device - this
  * could lead to stability issues!
  *
+ * It is an error if a function of the card does not come back, if the driver
+ * does not take the device again, or if the device was READY before and is not
+ * any more.
+ *
  * After an error, `*dev` is either a valid handle (the old one or a new one),
  * which must still be deleted with `ami_dev_delete`, or NULL.
  *
@@ -226,6 +230,9 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf);
  * re-initialise it once the hot reset is complete. It is important that you
  * do not have any other open device handles pointing to the same device - this
  * could lead to stability issues!
+ *
+ * It is an error if a function of the card does not come back or if the device
+ * is not READY afterwards.
  *
  * After an error, `*dev` is either a valid handle (the old one or a new one),
  * which must still be deleted with `ami_dev_delete`, or NULL.

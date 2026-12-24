@@ -83,6 +83,15 @@ struct ami_pci_addr ami_dev_get_addr(const ami_device *dev);
  */
 int ami_dev_find_addr(ami_device **dev, const struct ami_pci_addr *addr);
 
+/**
+ * ami_dev_check_state() - Check that the driver has a device up and running.
+ * @addr: Full PCI address of the device; no handle is needed.
+ * @ready: Must the device be READY? If not, any readable state will do.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
+ */
+int ami_dev_check_state(const struct ami_pci_addr *addr, bool ready);
+
 /*
  * ami_open_cdev() - Open a character device file if not already opened.
  * @dev: AMI device handle to which the cdev file belongs.

@@ -174,7 +174,7 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 
 /**
  * find_ready() - Get a handle for a card that was reset.
- * @dev: Pointer to device handle; may be set even on an error.
+ * @dev: Pointer to device handle.
  * @addr: PCI address of the device.
  * @funcs: All functions of the card.
  * @n_funcs: Number of functions.
@@ -190,8 +190,6 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 static int find_ready(ami_device **dev, const struct ami_pci_addr *addr,
 	const struct ami_pci_addr *funcs, int n_funcs)
 {
-	char state[AMI_DEV_STATE_SIZE] = { 0 };
-
 	for (int i = 0; i < n_funcs; i++) {
 		char name[AMI_PCI_NAME_MAX] = { 0 };
 
@@ -202,14 +200,10 @@ static int find_ready(ami_device **dev, const struct ami_pci_addr *addr,
 		return AMI_API_ERROR_M(AMI_ERROR_ENODEV, "%s did not come back", name);
 	}
 
-	if ((ami_dev_find_addr(dev, addr) != AMI_STATUS_OK) ||
-	    (ami_dev_get_state(*dev, state) != AMI_STATUS_OK))
+	if (ami_dev_check_state(addr, true) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;
 
-	if (strcmp(state, AMI_DEV_READY_STR) != 0)
-		return AMI_API_ERROR_M(AMI_ERROR_ERET, "device is in state %s", state);
-
-	return AMI_STATUS_OK;
+	return ami_dev_find_addr(dev, addr);
 }
 
 /*****************************************************************************/

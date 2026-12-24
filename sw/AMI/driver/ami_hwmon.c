@@ -493,6 +493,24 @@ static struct pf_dev_struct *get_sensor_pf_dev(struct device *dev)
 }
 
 /**
+ * refresh_sensors() - Update the cached readings of one sensor type.
+ * @pf_dev: The PCI device data; the caller must hold `sensor_lock`.
+ * @type: The sensor type.
+ *
+ * Return: 0 on success or negative error code.
+ */
+static int refresh_sensors(struct pf_dev_struct *pf_dev, enum ami_sensor_type type)
+{
+	switch (type) {
+		case SENSOR_TYPE_TEMP:    return read_thermal_sensors(pf_dev, NULL);
+		case SENSOR_TYPE_CURRENT: return read_current_sensors(pf_dev, NULL);
+		case SENSOR_TYPE_VOLTAGE: return read_voltage_sensors(pf_dev, NULL);
+		case SENSOR_TYPE_POWER:   return read_power_sensors(pf_dev, NULL);
+		default:                  return -EINVAL;
+	}
+}
+
+/**
  * get_sensor_value() - Get the value of a sensor attribute.
  * @pf_dev: The PCI device data.
  * @type: The requested sensor type.
@@ -825,7 +843,9 @@ static ssize_t temp_average_show(struct device *dev, struct device_attribute *da
 		return -ENODEV;
 
 	mutex_lock(&pf_dev->sensor_lock);
-	ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
+	ret = refresh_sensors(pf_dev, (enum ami_sensor_type)sensor_da->nr);
+	if (!ret)
+		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
 			SENSOR_ATTR_UNIT_MOD, sensor_da->index, &unit_mod);
 	if (!ret)
 		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
@@ -912,8 +932,10 @@ static ssize_t sensor_status_show(struct device *dev, struct device_attribute *d
 		return -ENODEV;
 
 	mutex_lock(&pf_dev->sensor_lock);
-	ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
-		SENSOR_ATTR_STATUS, sensor_da->index, &status);
+	ret = refresh_sensors(pf_dev, (enum ami_sensor_type)sensor_da->nr);
+	if (!ret)
+		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
+			SENSOR_ATTR_STATUS, sensor_da->index, &status);
 	mutex_unlock(&pf_dev->sensor_lock);
 	put_pf_dev_entry(pf_dev);
 	if (ret)

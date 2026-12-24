@@ -358,7 +358,7 @@ static ssize_t amc_version_show(struct device		*dev,
 			/* Format is MAJOR.MINOR.PATCH +COMMITS *CHANGES */
 			ret = sprintf(
 				buf,
-				"%hhd.%hhd.%hhd +%hd *%hhd\n",
+				"%hhu.%hhu.%hhu +%hu *%hhu\n",
 				pf_dev->amc_ctrl_ctxt->version.ver_major,
 				pf_dev->amc_ctrl_ctxt->version.ver_minor,
 				pf_dev->amc_ctrl_ctxt->version.ver_patch,

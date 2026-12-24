@@ -593,7 +593,7 @@ struct amc_version {
  * @gcq_base_virt_addr: the virtual sq base address
  * @gcq_payload_base_virt_addr: payload virtual base address
  * @gcq_ring_buf_base_virt_addr: the ring buffer virtual address
- * @bar_requested: the BAR of the sGCQ was requested by this context
+ * @bars_requested: bit mask of the BARs which were requested by this context
  * @gcq_payload_len: number of bytes mapped at the payload base address
  * @amc_shared_mem: the shared memory base address
  * @gcq_consumer: handle to the sGCQ consumer
@@ -621,7 +621,7 @@ struct amc_control_ctxt {
 	void __iomem		*gcq_base_virt_addr;
 	void __iomem		*gcq_payload_base_virt_addr;
 	void __iomem		*gcq_ring_buf_base_virt_addr;
-	bool			bar_requested;
+	unsigned long		bars_requested;
 	uint64_t		gcq_payload_len;
 	struct amc_shared_mem	amc_shared_mem;
 	GCQCfg			gcq_consumer;
@@ -718,6 +718,8 @@ void abort_gcq_commands(struct amc_control_ctxt *amc_ctrl_ctxt);
  * @base: The base design of the card.
  * @amc_ctrl_ctxt: Pointer to top level AMC data struct.
  * @ep_gcq: The mgmt endpoint info.
+ * @ep_gcq_payload: The payload endpoint info. If it isn't found, the payload
+ *   is in the mgmt endpoint behind the sGCQ registers.
  * @event_cb: Callback to be invoked when event occurs.
  * @event_cb_data: Private data to be passed into the event callback.
  *
@@ -726,6 +728,7 @@ void abort_gcq_commands(struct amc_control_ctxt *amc_ctrl_ctxt);
 int setup_amc(struct pci_dev *dev, const struct ami_base *base,
 	struct amc_control_ctxt **amc_ctrl_ctxt,
 	endpoint_info_struct ep_gcq,
+	endpoint_info_struct ep_gcq_payload,
 	amc_event_callback event_cb, void *event_cb_data);
 
 /**

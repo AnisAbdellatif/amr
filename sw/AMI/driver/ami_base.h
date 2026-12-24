@@ -44,6 +44,7 @@
  * @log_index_offset: Offset of the log message index in this table
  * @max_empty_sdr: Number of SDRs which may be empty on a healthy card
  * @has_vsec: The endpoints are listed in the PCIe VSEC table
+ * @has_gcq_irq: The sGCQ interrupt must be switched off, because the driver polls
  * @has_gpio_reset: The GPIO which reboots the card on a hot reset must be cleared
  * @has_live_pdi: The AMC can load a PDI without writing it to flash
  * @has_set_fpt: The AMC can change a single FPT partition
@@ -66,6 +67,7 @@ struct ami_base {
 	uint32_t	log_index_offset;
 	uint8_t		max_empty_sdr;
 	bool		has_vsec;
+	bool		has_gcq_irq;
 	bool		has_gpio_reset;
 	bool		has_live_pdi;
 	bool		has_set_fpt;

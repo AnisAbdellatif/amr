@@ -40,6 +40,7 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 #define LOGGING_SLEEP_INTERVAL          (500)
 #define SHARED_PAGE_TIMEOUT             (msecs_to_jiffies(5000))    /* 5 seconds */
 #define SHARED_PAGE_POLL                (msecs_to_jiffies(100))     /* 0.1 seconds */
+#define GCQ_IRQ_CTRL_OFFSET             (0x0C)                      /* Interrupt control register of the SQ */
 /*
  * The sGCQ version request is the very first real command sent to the AMC
  * after a (re)probe. Immediately after a PCIe hot-unplug/replug (e.g. as
@@ -995,16 +996,47 @@ static enum amc_cmd_id get_cmd_command_id(enum gcq_submit_cmd_req cmd_req)
 }
 
 /**
+ * request_amc_bar() - request a BAR, unless this context already has it.
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ * @pf_dev: the physical function.
+ * @bar_num: the BAR.
+ *
+ * Return: the errno.
+ */
+static int request_amc_bar(struct amc_control_ctxt	*amc_ctrl_ctxt,
+			   struct pf_dev_struct		*pf_dev,
+			   uint8_t			bar_num)
+{
+	if (test_bit(bar_num, &amc_ctrl_ctxt->bars_requested))
+		return SUCCESS;
+
+	if (pf_dev->pcie_config->header->bar[bar_num].requested)
+		return -EINVAL;
+
+	if (pci_request_region(amc_ctrl_ctxt->pcie_dev, bar_num, PCIE_BAR_NAME[bar_num])) {
+		AMI_ERR(amc_ctrl_ctxt, "Could not request %s region (BASE)",
+			PCIE_BAR_NAME[bar_num]);
+		return -EIO;
+	}
+
+	pf_dev->pcie_config->header->bar[bar_num].requested = true;
+	__set_bit(bar_num, &amc_ctrl_ctxt->bars_requested);
+	return SUCCESS;
+}
+
+/**
  * map_amc_endpoints() - map the IP based on the endpoint.
  * @dev: the device.
  * @amc_ctrl_ctxt: AMC data struct instance.
  * @ep_gcq: The mgmt endpoint info.
+ * @ep_gcq_payload: The payload endpoint info, if the card has a separate one.
  *
  * Return: the errno.
  */
 static int map_amc_endpoints(struct pci_dev		*dev,
 				struct amc_control_ctxt	*amc_ctrl_ctxt,
-				endpoint_info_struct	ep_gcq)
+				endpoint_info_struct	ep_gcq,
+				endpoint_info_struct	ep_gcq_payload)
 {
 	int ret = 0;
 	uint64_t mapped_len = 0;
@@ -1022,25 +1054,9 @@ static int map_amc_endpoints(struct pci_dev		*dev,
 		goto fail;
 	}
 
-	if (pf_dev->pcie_config->header->bar[ep_gcq.bar_num].requested) {
-		ret = -EINVAL;
+	ret = request_amc_bar(amc_ctrl_ctxt, pf_dev, ep_gcq.bar_num);
+	if (ret)
 		goto fail;
-	}
-
-	/* Request region */
-	ret = pci_request_region(amc_ctrl_ctxt->pcie_dev,
-				 ep_gcq.bar_num,
-				 PCIE_BAR_NAME[ep_gcq.bar_num]);
-	if (ret) {
-		AMI_ERR(amc_ctrl_ctxt,
-			"Could not request %s region (BASE)",
-			PCIE_BAR_NAME[ep_gcq.bar_num]);
-		ret = -EIO;
-		goto fail;
-	}
-
-	pf_dev->pcie_config->header->bar[ep_gcq.bar_num].requested = true;
-	amc_ctrl_ctxt->bar_requested = true;
 
 	/* Map the sGCQ Region */
 	amc_ctrl_ctxt->gcq_base_virt_addr = pci_iomap_range(amc_ctrl_ctxt->pcie_dev,
@@ -1067,6 +1083,28 @@ static int map_amc_endpoints(struct pci_dev		*dev,
 	AMI_VDBG(amc_ctrl_ctxt,
 		 "\t- sGCQ virtual addr      : 0x%p",
 		 amc_ctrl_ctxt->gcq_base_virt_addr);
+
+	if (ep_gcq_payload.found) {
+		ret = request_amc_bar(amc_ctrl_ctxt, pf_dev, ep_gcq_payload.bar_num);
+		if (ret)
+			goto fail;
+
+		amc_ctrl_ctxt->gcq_payload_base_virt_addr =
+			pci_iomap_range(amc_ctrl_ctxt->pcie_dev,
+					ep_gcq_payload.bar_num,
+					ep_gcq_payload.start_addr,
+					ep_gcq_payload.bar_len);
+		if (!amc_ctrl_ctxt->gcq_payload_base_virt_addr) {
+			AMI_ERR(amc_ctrl_ctxt, "Could not map sGCQ payload into virtual memory");
+			ret = -EIO;
+			goto fail;
+		}
+
+		/* read_vsec() has checked that it is inside the BAR */
+		amc_ctrl_ctxt->gcq_payload_len = ep_gcq_payload.bar_len;
+		AMI_VDBG(amc_ctrl_ctxt, "Successfully mapped sGCQ endpoints");
+		return SUCCESS;
+	}
 
 	/* Map the Ring Buffer base address */
 	amc_ctrl_ctxt->gcq_payload_base_virt_addr =
@@ -2058,6 +2096,7 @@ int setup_amc(struct pci_dev		*dev,
 	      const struct ami_base	*base,
 	      struct amc_control_ctxt	**amc_ctrl_ctxt,
 	      endpoint_info_struct	ep_gcq,
+	      endpoint_info_struct	ep_gcq_payload,
 	      amc_event_callback	event_cb,
 	      void			*event_cb_data)
 {
@@ -2095,7 +2134,7 @@ int setup_amc(struct pci_dev		*dev,
 	sema_init(&amc_ctxt->gcq_data_page.sema, 1);
 
 	/* Map Endpoints */
-	ret = map_amc_endpoints(dev, amc_ctxt, ep_gcq);
+	ret = map_amc_endpoints(dev, amc_ctxt, ep_gcq, ep_gcq_payload);
 	if (ret)
 		goto fail;
 
@@ -2111,6 +2150,10 @@ int setup_amc(struct pci_dev		*dev,
 		(uint64_t)amc_ctxt->amc_shared_mem.ring_buf.ring_buf_len;
 	amc_ctxt->gcq_consumer.ulSQSlotSize = AMC_PROXY_REQUEST_SIZE;
 	amc_ctxt->gcq_consumer.ulCQSlotSize = AMC_PROXY_RESPONSE_SIZE;
+
+	/* The driver polls the sGCQ, nothing handles its interrupt */
+	if (base->has_gcq_irq)
+		iowrite32(0, amc_ctxt->gcq_base_virt_addr + GCQ_IRQ_CTRL_OFFSET);
 
 	/* Init proxy and bind in callback */
 	ret = amc_proxy_init(0, &amc_ctxt->gcq_consumer, base);
@@ -2271,6 +2314,7 @@ int start_amc_heartbeat(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_c
 int unset_amc(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_ctxt)
 {
 	int ret = SUCCESS;
+	int bar_num = 0;
 	struct pf_dev_struct *pf_dev = NULL;
 
 	if (!dev || !amc_ctrl_ctxt)
@@ -2299,15 +2343,18 @@ int unset_amc(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_ctxt)
 		if (ret)
 			DEV_ERR(dev, "Failed to close the amc proxy %d", ret);
 
+		/* Otherwise the payload is part of the sGCQ mapping */
+		if (pf_dev->endpoints->gcq_payload.found)
+			unmap_pci_io(dev, &amc_ctrl_ctxt->gcq_payload_base_virt_addr);
 		unmap_pci_io(dev, &amc_ctrl_ctxt->gcq_base_virt_addr);
 	}
 
 	/* Setup may have failed because somebody else owns the BAR */
-	if (amc_ctrl_ctxt->bar_requested) {
-		pci_release_region(dev, PCIE_BAR0);
-		pf_dev->pcie_config->header->bar[PCIE_BAR0].requested = false;
-		amc_ctrl_ctxt->bar_requested = false;
+	for_each_set_bit(bar_num, &amc_ctrl_ctxt->bars_requested, NUM_PCIE_BAR) {
+		pci_release_region(dev, bar_num);
+		pf_dev->pcie_config->header->bar[bar_num].requested = false;
 	}
+	amc_ctrl_ctxt->bars_requested = 0;
 
 	return ret;
 }

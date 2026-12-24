@@ -151,6 +151,7 @@ static const struct ami_base aved_base = {
 	.log_index_offset	= offsetof(struct amc_shared_mem, uuid),
 	.max_empty_sdr		= 0,
 	.has_vsec		= true,
+	.has_gcq_irq		= true,
 	.has_gpio_reset		= true,
 	.has_live_pdi		= false,
 	.has_set_fpt		= false,

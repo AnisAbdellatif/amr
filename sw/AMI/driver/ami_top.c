@@ -430,6 +430,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 			pf_dev->base,
 			&pf_dev->amc_ctrl_ctxt,
 			pf_dev->endpoints->gcq,
+			pf_dev->endpoints->gcq_payload,
 			amc_event_cb,
 			(void*)dev);
 	if (ret) {

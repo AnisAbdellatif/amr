@@ -75,6 +75,7 @@ static void test_constants(void **state)
 	assert_int_equal(aved()->download_timeout_ms, 30000);
 	assert_int_equal(aved()->max_empty_sdr, 0);
 	assert_true(aved()->has_vsec);
+	assert_true(aved()->has_gcq_irq);
 	assert_true(aved()->has_gpio_reset);
 	assert_false(aved()->has_live_pdi);
 	assert_false(aved()->has_set_fpt);
@@ -89,6 +90,7 @@ static void test_constants(void **state)
 	assert_int_equal(amr()->download_timeout_ms, 150000);
 	assert_int_equal(amr()->max_empty_sdr, 2);
 	assert_false(amr()->has_vsec);
+	assert_false(amr()->has_gcq_irq);
 	assert_false(amr()->has_gpio_reset);
 	assert_true(amr()->has_live_pdi);
 	assert_true(amr()->has_set_fpt);

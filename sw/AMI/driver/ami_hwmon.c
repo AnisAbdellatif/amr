@@ -1502,7 +1502,7 @@ int register_hwmon(struct device *dev, struct pf_dev_struct *pf_dev)
 			max_sensors = ALVEO_NUM_CURRENT_SENSORS;
 			break;
 
-		case SDR_TYPE_POWER:
+		case SDR_POWER_TYPE:
 			max_sensors = ALVEO_NUM_POWER_SENSORS;
 			break;
 

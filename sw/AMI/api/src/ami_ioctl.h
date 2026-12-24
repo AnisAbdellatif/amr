@@ -42,7 +42,8 @@
  * @src_part: Source partition (for copy operation).
  * @dest_device: Destination device (for copy operation).
  * @dest_part: Destination partition (for copy operation).
- * @cap_override: Bypass permission checks. This may not apply to all IOCTL's.
+ * @cap_override: Ignored by the driver, only kept so that the struct layout does
+ *     not change. Permissions are always checked.
  * @efd: File descriptor for event notifications (used for progress reporting when
  *     performing long running operations like PDI downloads) - optional
  *
@@ -75,7 +76,8 @@ struct ami_ioc_data_payload {
  * @addr: Userspace address of data payload (read or write).
  * @bar_idx: Bar number.
  * @offset: Offset within BAR.
- * @cap_override: Bypass permission checks. This may not apply to all IOCTL's.
+ * @cap_override: Ignored by the driver, only kept so that the struct layout does
+ *     not change. Permissions are always checked.
  *
  * Note that this struct can be used for either read or write transactions.
  *

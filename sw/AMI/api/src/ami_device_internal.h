@@ -34,17 +34,13 @@
 /**
  * struct ami_device - represents a single PCI device
  * @bdf: device BDF
- * @cap_override: bypass permission checks when communicating with the driver
+ * @cap_override: set by `ami_dev_request_access`, ignored by the driver
  * @cdev_num: character device number
  * @cdev: character device file handle (may be invalid)
  * @hwmon_num: hwmon device number
  * @num_sensors: number of suported sensors (eg. vccint, 12v_pex, etc...)
  * @num_total_sensors: total number of sensors  (e.g. vccint temp, vccint power, etc...)
  * @sensors: list of supported sensors (head)
- *
- * If `cap_override` is set to true, all IOCTL's (and any other relevant API)
- * issued using this device handle will bypass any permission checks
- * and execute code that would, normally, only be reachable with root/sudo!
  */
 struct ami_device {
 	uint16_t            bdf;

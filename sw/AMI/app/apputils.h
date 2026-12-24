@@ -197,8 +197,8 @@ int parse_output_options(struct app_option *options, enum app_out_format *fmt,
  * warn_compat_mode() - Warn the user if a device is running in compatibility mode.
  * @dev: AMI device handle.
  *
- * Return: None.
+ * Return: true if the device is running in compatibility mode.
  */
-void warn_compat_mode(ami_device *dev);
+bool warn_compat_mode(ami_device *dev);
 
 #endif /* AMI_APP_UTILS_H */

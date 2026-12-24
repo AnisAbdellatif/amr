@@ -827,16 +827,19 @@ int parse_output_options(struct app_option *options, enum app_out_format *fmt,
 /*
  * Warn the user if a device is running in compatibility mode
  */
-void warn_compat_mode(ami_device *dev)
+bool warn_compat_mode(ami_device *dev)
 {
 	char buf[AMI_DEV_STATE_SIZE] = { 0 };
 
 	if (!dev)
-		return;
+		return false;
 
 	if (ami_dev_get_state(dev, buf) == AMI_STATUS_ERROR) {
 		APP_WARN("could not check device state - you may experience issues!\r\n");
 	} else if (strcmp(buf, APP_DEV_COMPAT_STR) == 0) {
 		APP_WARN("device is running in compatibility mode - you may experience issues!\r\n");
+		return true;
 	}
+
+	return false;
 }

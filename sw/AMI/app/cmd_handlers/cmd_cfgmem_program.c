@@ -155,6 +155,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	int selected_boot_device = 0;
 	uint32_t partition_number = 0;
 	uint64_t value = 0;
+	bool compat_mode = false;
 	struct ami_fpt_partition fpt_partition = { 0 };
 	/* Private copy of the image: what gets checked is what gets flashed */
 	char snapshot[PATH_MAX] = { 0 };
@@ -216,7 +217,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	}
 
 	/* Check compatibility mode */
-	warn_compat_mode(dev);
+	compat_mode = warn_compat_mode(dev);
 
 	ami_dev_get_pci_bdf(dev, &bdf);
 
@@ -226,7 +227,10 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	/* Identify incoming PDI type and validate against target partition */
 	PDI_IMAGE_TYPE pdi_type = find_pdi_image_type(snapshot);
 
-	if (ami_prog_get_fpt_partition(dev, selected_boot_device,
+	if (compat_mode) {
+		/* The driver can't look up partitions here, but this is how a card is recovered */
+		APP_WARN("cannot check if the image matches the partition type in compatibility mode");
+	} else if (ami_prog_get_fpt_partition(dev, selected_boot_device,
 			partition_number, &fpt_partition) != AMI_STATUS_OK) {
 		APP_API_ERROR("could not read partition information");
 		ami_dev_delete(&dev);

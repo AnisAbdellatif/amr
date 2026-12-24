@@ -17,6 +17,7 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../ext/CMocka ${CMAKE_BINARY_DIR
 add_executable(test_ami_device
 	test_ami_device.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_device.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_pci.c
 )
 
 target_include_directories(test_ami_device PRIVATE

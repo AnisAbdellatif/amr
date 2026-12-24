@@ -14,7 +14,6 @@
 #include <string.h>
 #include <errno.h>
 #include <libgen.h>
-#include <dirent.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 
@@ -25,6 +24,7 @@
 #include "ami_ioctl.h"
 #include "ami_api_version.h"
 #include "ami_mem_access.h"
+#include "ami_pci.h"
 
 /*****************************************************************************/
 /* Defines                                                                   */
@@ -54,32 +54,7 @@
 #define SYSFS_PCI_LINK_WIDTH_C	"link_width_current"
 #define SYSFS_PCI_LINK_WIDTH_M	"link_width_max"
 
-/* For PCI reloading */
-
-/*
- * NOTE: The following delays may need tweaking.
- * It is possible that a device may not show up after a rescan
- * if improper delays are used!
- */
-#define HOT_RESET_SBR_SET_DELAY_MS	(2)
-#define HOT_RESET_RESCAN_DELAY_MS	(5000)
-/*
- * After a rescan, wait this long for the removed functions to come back,
- * rescanning again every RESCAN_RETRY_MS.
- */
-#define RESCAN_WAIT_MS			(60000)
-#define RESCAN_POLL_MS			(1000)
-#define RESCAN_RETRY_MS			(5000)
-
-#define PCI_DEVICES			"/sys/bus/pci/devices"
-#define PCI_DEV_NAME_MAX		(16)  /* DDDD:BB:DD.F + NULL */
-#define PCI_FUNCS_MAX			(8)
-#define PCI_BRIDGE_CONTROL		(0x3e)
-#define PCI_BRIDGE_CTL_BUS_RESET	(0x40)
-
-#define SYSFS_ENABLE			"1"
-#define SYSFS_PCI_CONFIG		"/sys/bus/pci/devices/%s/config"
-#define SYSFS_PCI_RESCAN		"/sys/bus/pci/rescan"
+#define SYSFS_PCI_CONFIG		AMI_PCI_DEVICES "/%s/config"
 
 /*****************************************************************************/
 /* Local function declarations                                               */
@@ -109,80 +84,6 @@ static int open_sysfs(ami_device *dev, const char *attr, int mode);
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
  */
 static int get_new_device_handle(ami_device **new_dev, uint16_t bdf, bool with_sensors);
-
-/**
- * pci_remove_name() - Remove a device from the PCI tree.
- * @name: The device's sysfs name, "DDDD:BB:DD.F" (see pci_dev_name()).
- *
- * Note that the device to be removed need not be a device attached to the AMI
- * driver - it can be any generic PCI device.
- *
- * Sudo/root permissions are required.
- *
- * If the provided device is attached to the AMI driver, it must be deleted
- * before calling this function, otherwise a SIGBUS will be sent to the calling
- * application. If this is not handled, the process will be terminated.
- *
- * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
- */
-static int pci_remove_name(const char *name);
-
-/**
- * pci_dev_name() - Find a device's sysfs name, with its real PCI domain.
- * @bdf: Numeric BDF of the device (no domain).
- * @name: Buffer of PCI_DEV_NAME_MAX for "DDDD:BB:DD.F".
- *
- * The numeric BDF carries no domain, so the device is looked up in
- * /sys/bus/pci/devices; if the same bus/device/function exists in more than
- * one domain, the one bound to the ami driver is taken.
- *
- * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
- */
-static int pci_dev_name(uint16_t bdf, char name[PCI_DEV_NAME_MAX]);
-
-/**
- * pci_remove_other_functions() - Remove every other function of a device.
- * @bdf: Numeric BDF of the device whose sibling functions should be removed.
- * @removed: Names of the functions removed (room for PCI_FUNCS_MAX).
- * @n_removed: Number of entries filled in @removed.
- *
- * A hot reset reloads the whole card, so every function on it (e.g. the QDMA
- * PF at .1 next to the AMI PF at .0) must be removed first; a function left in
- * the tree keeps a stale driver binding and reads 0xFFFF after the reset.
- * The siblings are the entries of /sys/bus/pci/devices in the device's own
- * domain, bus and device, whatever their function numbers. Their drivers are
- * unbound by the kernel as part of the removal. On error, @removed still
- * lists what was removed, so the caller can bring it back with a rescan.
- *
- * Sudo/root permissions are required.
- *
- * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
- */
-static int pci_remove_other_functions(uint16_t bdf,
-	char (*removed)[PCI_DEV_NAME_MAX], int *n_removed);
-
-/**
- * pci_rescan() - Rescan the PCI tree.
- *
- * Sudo/root permissions are required. This function will not return
- * until any new devices have been fully initialized/probed.
- *
- * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
- */
-static int pci_rescan(void);
-
-/**
- * pci_rescan_wait() - Rescan until the given functions are back.
- * @names: Device names ("DDDD:BB:DD.F") that must reappear.
- * @n: Number of names.
- *
- * A device can take a while to answer after a reset, so a single rescan may
- * miss it: rescan, then wait up to RESCAN_WAIT_MS for every name to appear,
- * rescanning again every RESCAN_RETRY_MS.
- *
- * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
- */
-static int pci_rescan_wait(char names[][PCI_DEV_NAME_MAX], int n);
 
 /**
  * do_app_setup() - Utility function to execute an app setup IOCTL.
@@ -247,192 +148,6 @@ static int get_new_device_handle(ami_device **new_dev, uint16_t bdf, bool with_s
 	}
 
 	return ret;
-}
-
-/*
- * Find a device's sysfs name, domain included.
- */
-static int pci_dev_name(uint16_t bdf, char name[PCI_DEV_NAME_MAX])
-{
-	DIR *dir = NULL;
-	struct dirent *e = NULL;
-	unsigned int d = 0, b = 0, s = 0, f = 0;
-	int found = 0;
-	bool found_ami = false;
-
-	if (!(dir = opendir(PCI_DEVICES)))
-		return AMI_API_ERROR(AMI_ERROR_EBADF);
-
-	while ((e = readdir(dir))) {
-		char link[AMI_SYSFS_PATH_MAX] = { 0 };
-		char path[sizeof(PCI_DEVICES) + sizeof(e->d_name) + 8] = { 0 };
-		size_t len = strlen(e->d_name);
-		bool ami = false;
-		ssize_t n = 0;
-
-		if (len >= PCI_DEV_NAME_MAX ||
-		    sscanf(e->d_name, "%x:%x:%x.%x", &d, &b, &s, &f) != 4 ||
-		    AMI_MK_BDF(b, s, f) != bdf)
-			continue;
-
-		snprintf(path, sizeof(path), PCI_DEVICES "/%s/driver", e->d_name);
-		n = readlink(path, link, sizeof(link) - 1);
-		if (n > 0) {
-			link[n] = '\0';
-			ami = !strcmp(basename(link), "ami");
-		}
-
-		/* the ami-bound one wins; two others are ambiguous */
-		if (!found || (ami && !found_ami)) {
-			memcpy(name, e->d_name, len + 1);
-			found_ami = ami;
-			found = 1;
-		} else if (ami == found_ami) {
-			found = 2;
-		}
-	}
-
-	closedir(dir);
-
-	if (found != 1)
-		return AMI_API_ERROR(found ? AMI_ERROR_EINVAL : AMI_ERROR_ENODEV);
-
-	return AMI_STATUS_OK;
-}
-
-/*
- * Remove a device, by sysfs name, from the PCI tree.
- */
-static int pci_remove_name(const char *name)
-{
-	int ret = AMI_STATUS_ERROR;
-	int file = AMI_INVALID_FD;
-	char path[AMI_SYSFS_PATH_MAX] = { 0 };
-
-	snprintf(path, AMI_SYSFS_PATH_MAX, PCI_DEVICES "/%s/remove", name);
-
-	if ((file = open(path, O_WRONLY)) != AMI_INVALID_FD) {
-		if (write(file, SYSFS_ENABLE, strlen(SYSFS_ENABLE)) != AMI_LINUX_STATUS_ERROR)
-			ret = AMI_STATUS_OK;
-		else
-			ret = AMI_API_ERROR(AMI_ERROR_EIO);
-
-		close(file);
-	} else {
-		ret = AMI_API_ERROR(AMI_ERROR_EBADF);
-	}
-
-	return ret;
-}
-
-/*
- * Remove every other function of a device from the PCI tree.
- */
-static int pci_remove_other_functions(uint16_t bdf,
-	char (*removed)[PCI_DEV_NAME_MAX], int *n_removed)
-{
-	int ret = AMI_STATUS_OK;
-	char own[PCI_DEV_NAME_MAX] = { 0 };
-	char others[PCI_FUNCS_MAX][PCI_DEV_NAME_MAX] = { { 0 } };
-	unsigned int dom = 0, d = 0, b = 0, s = 0, f = 0;
-	int n = 0;
-	DIR *dir = NULL;
-	struct dirent *e = NULL;
-
-	*n_removed = 0;
-
-	if ((ret = pci_dev_name(bdf, own)))
-		return ret;
-
-	sscanf(own, "%x:", &dom);
-
-	/* collect first: removing entries while reading the directory is not safe */
-	if (!(dir = opendir(PCI_DEVICES)))
-		return AMI_API_ERROR(AMI_ERROR_EBADF);
-
-	while ((e = readdir(dir))) {
-		size_t len = strlen(e->d_name);
-
-		if (len >= PCI_DEV_NAME_MAX ||
-		    sscanf(e->d_name, "%x:%x:%x.%x", &d, &b, &s, &f) != 4 ||
-		    d != dom || b != AMI_PCI_BUS(bdf) || s != AMI_PCI_DEV(bdf) ||
-		    f == AMI_PCI_FUNC(bdf))
-			continue;
-
-		if (n == PCI_FUNCS_MAX) {
-			ret = AMI_API_ERROR(AMI_ERROR_EINVAL);
-			break;
-		}
-		memcpy(others[n++], e->d_name, len + 1);
-	}
-
-	closedir(dir);
-
-	if (ret)
-		return ret;
-
-	for (int i = 0; i < n; i++) {
-		if ((ret = pci_remove_name(others[i])) != AMI_STATUS_OK)
-			break;
-
-		memcpy(removed[(*n_removed)++], others[i], PCI_DEV_NAME_MAX);
-	}
-
-	return ret;
-}
-
-/*
- * Rescan the PCI bus.
- */
-static int pci_rescan(void)
-{
-	int ret = AMI_STATUS_ERROR;
-	int file = AMI_INVALID_FD;
-
-	if ((file = open(SYSFS_PCI_RESCAN, O_WRONLY)) != AMI_INVALID_FD) {
-		if (write(file, SYSFS_ENABLE, strlen(SYSFS_ENABLE)) != AMI_LINUX_STATUS_ERROR)
-			ret = AMI_STATUS_OK;
-		else
-			ret = AMI_API_ERROR(AMI_ERROR_EIO);
-
-		close(file);
-	} else {
-		ret = AMI_API_ERROR(AMI_ERROR_EBADF);
-	}
-
-	return ret;
-}
-
-/*
- * Rescan until every named function is back.
- */
-static int pci_rescan_wait(char names[][PCI_DEV_NAME_MAX], int n)
-{
-	int ret = pci_rescan();
-	long waited = 0;
-
-	for (;;) {
-		bool all = true;
-
-		for (int i = 0; i < n && all; i++) {
-			char path[AMI_SYSFS_PATH_MAX] = { 0 };
-
-			snprintf(path, sizeof(path), PCI_DEVICES "/%s", names[i]);
-			all = (access(path, F_OK) == 0);
-		}
-
-		if (all)
-			return ret;
-
-		if (waited >= RESCAN_WAIT_MS)
-			return AMI_API_ERROR(AMI_ERROR_ENODEV);
-
-		ami_msleep(RESCAN_POLL_MS);
-		waited += RESCAN_POLL_MS;
-
-		if (waited % RESCAN_RETRY_MS == 0)
-			ret = pci_rescan();
-	}
 }
 
 /*
@@ -772,7 +487,7 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf)
 	bool has_sensors = false;
 	int ret2 = AMI_STATUS_ERROR;
 	int n_others = 0;
-	char names[PCI_FUNCS_MAX + 1][PCI_DEV_NAME_MAX] = { { 0 } };
+	char names[AMI_PCI_FUNCS_MAX + 1][AMI_PCI_NAME_MAX] = { { 0 } };
 
 	/* Only `bdf` or `dev` may be specified (not both); *dev must be non-NULL */
 	if ((bdf && dev) || (!dev && !bdf) || (dev && (!(*dev))))
@@ -786,20 +501,20 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf)
 	}
 
 	/* the name, with its domain, while the device is still there */
-	if ((ret = pci_dev_name(bdf_num, names[0])) != AMI_STATUS_OK)
+	if ((ret = ami_pci_dev_name(bdf_num, names[0])) != AMI_STATUS_OK)
 		return ret;
 
 	/* siblings first (e.g. QDMA at .1), so none keeps a stale binding */
-	ret = pci_remove_other_functions(bdf_num, names + 1, &n_others);
+	ret = ami_pci_remove_siblings(bdf_num, names + 1, &n_others);
 
 	if (dev)
 		ami_dev_delete(dev);
 
 	if (ret == AMI_STATUS_OK)
-		ret = pci_remove_name(names[0]);
+		ret = ami_pci_remove(names[0]);
 
 	/* whatever happened, do not leave a function out of the tree */
-	ret2 = pci_rescan_wait(names, n_others + 1);
+	ret2 = ami_pci_rescan_wait(names, n_others + 1);
 	if (ret == AMI_STATUS_OK)
 		ret = ret2;
 
@@ -811,26 +526,6 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf)
 	}
 
 	return ret;
-}
-
-/*
- * Write the bridge control register of the port above the device.
- */
-static int bridge_ctl_access(int config, uint16_t *bridge_ctl, bool write_it)
-{
-	ssize_t n = 0;
-
-	errno = 0;
-	if (lseek(config, PCI_BRIDGE_CONTROL, SEEK_SET) == AMI_LINUX_STATUS_ERROR)
-		return AMI_API_ERROR_M(AMI_ERROR_EIO, "errno %d (%s)", errno, strerror(errno));
-
-	errno = 0;
-	n = write_it ? write(config, bridge_ctl, sizeof(uint16_t)) :
-		       read(config, bridge_ctl, sizeof(uint16_t));
-	if (n != sizeof(uint16_t))
-		return AMI_API_ERROR_M(AMI_ERROR_EIO, "errno %d (%s)", errno, strerror(errno));
-
-	return AMI_STATUS_OK;
 }
 
 /*
@@ -848,11 +543,9 @@ int ami_dev_hot_reset(ami_device **dev)
 	char config_path[AMI_SYSFS_PATH_MAX] = { 0 };
 	int config = AMI_INVALID_FD;
 	char port[AMI_DEV_PCI_PORT_SIZE] = { 0 };
-	uint16_t bridge_ctl = 0;
-	bool sbr_set = false;
 
 	/* What was removed, to bring back: the device itself and its siblings */
-	char names[PCI_FUNCS_MAX + 1][PCI_DEV_NAME_MAX] = { { 0 } };
+	char names[AMI_PCI_FUNCS_MAX + 1][AMI_PCI_NAME_MAX] = { { 0 } };
 	int n_names = 0;
 	int n_others = 0;
 	bool removed = false;
@@ -874,7 +567,7 @@ int ami_dev_hot_reset(ami_device **dev)
 		return ret;
 
 	/* The device's own name, domain included, while it is still there */
-	if ((ret = pci_dev_name(bdf, names[0])) != AMI_STATUS_OK)
+	if ((ret = ami_pci_dev_name(bdf, names[0])) != AMI_STATUS_OK)
 		return ret;
 	n_names = 1;
 
@@ -895,7 +588,7 @@ int ami_dev_hot_reset(ami_device **dev)
 	 * still up, so their drivers detach cleanly; the rescan below brings them
 	 * back with the new image.
 	 */
-	ret = pci_remove_other_functions(bdf, names + 1, &n_others);
+	ret = ami_pci_remove_siblings(bdf, names + 1, &n_others);
 	n_names += n_others;
 	removed = (n_others > 0);
 
@@ -904,63 +597,32 @@ int ami_dev_hot_reset(ami_device **dev)
 
 	/* Remove device */
 	ami_dev_delete(dev);
-	ret = pci_remove_name(names[0]);
+	ret = ami_pci_remove(names[0]);
 	removed = true;
 	if (ret)
 		goto recover;
 
-	/*
-	 * On some systems, the device that is being reset disappears from the host,
-	 * forcing a system reboot - adding a delay before setting the SBR seems
-	 * to mitigate this issue.
-	 */
-	ami_msleep(HOT_RESET_SBR_SET_DELAY_MS);
-
-	/* Toggle SBR: read BRIDGE_CONTROL, set SBR (the PDI reloads here) */
-	if ((ret = bridge_ctl_access(config, &bridge_ctl, false)) != AMI_STATUS_OK)
+	/* The PDI reloads here */
+	if ((ret = ami_pci_bus_reset(config)) != AMI_STATUS_OK)
 		goto recover;
-
-	bridge_ctl |= PCI_BRIDGE_CTL_BUS_RESET;
-	if ((ret = bridge_ctl_access(config, &bridge_ctl, true)) != AMI_STATUS_OK)
-		goto recover;
-	sbr_set = true;
-
-	/* Wait a short while before resetting the SBR */
-	ami_msleep(HOT_RESET_SBR_SET_DELAY_MS);
-
-	/* Reset SBR */
-	bridge_ctl &= ~PCI_BRIDGE_CTL_BUS_RESET;
-	if ((ret = bridge_ctl_access(config, &bridge_ctl, true)) != AMI_STATUS_OK)
-		goto recover;
-	sbr_set = false;
-
-	/* Give enough time for the PDI to initialize */
-	ami_msleep(HOT_RESET_RESCAN_DELAY_MS);
 
 	/* Finished with the config */
 	close(config);
 	config = AMI_INVALID_FD;
 
 	/* Rescan bus, until every function removed above is back */
-	ret = pci_rescan_wait(names, n_names);
+	ret = ami_pci_rescan_wait(names, n_names);
 
 	/* Update handle */
 	ret2 = get_new_device_handle(dev, bdf, has_sensors);
 	return ret ? ret : ret2;
 
 recover:
-	/* A bus left in reset would keep the card from coming back */
-	if (sbr_set) {
-		bridge_ctl &= ~PCI_BRIDGE_CTL_BUS_RESET;
-		bridge_ctl_access(config, &bridge_ctl, true);
-		ami_msleep(HOT_RESET_RESCAN_DELAY_MS);
-	}
-
 	if (config != AMI_INVALID_FD)
 		close(config);
 
 	if (removed) {
-		pci_rescan_wait(names, n_names);
+		ami_pci_rescan_wait(names, n_names);
 
 		/* the handle was deleted before the device was removed */
 		if (!(*dev))
@@ -1298,16 +960,16 @@ int ami_dev_get_pci_port(ami_device *dev, char buf[AMI_DEV_PCI_PORT_SIZE])
 	int ret = AMI_STATUS_ERROR;
 	char dev_path[AMI_SYSFS_PATH_MAX] = { 0 };
 	char link_path[AMI_SYSFS_PATH_MAX] = { 0 };
-	char name[PCI_DEV_NAME_MAX] = { 0 };
+	char name[AMI_PCI_NAME_MAX] = { 0 };
 
 	if (!dev || !buf)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 	
 	/* the device's real domain, not 0000 */
-	if ((ret = pci_dev_name(dev->bdf, name)) != AMI_STATUS_OK)
+	if ((ret = ami_pci_dev_name(dev->bdf, name)) != AMI_STATUS_OK)
 		return ret;
 
-	snprintf(dev_path, AMI_SYSFS_PATH_MAX, PCI_DEVICES "/%s", name);
+	snprintf(dev_path, AMI_SYSFS_PATH_MAX, AMI_PCI_DEVICES "/%s", name);
 
 	errno = 0;
 	if (readlink(dev_path, link_path, AMI_SYSFS_PATH_MAX - 1) == AMI_LINUX_STATUS_ERROR) {

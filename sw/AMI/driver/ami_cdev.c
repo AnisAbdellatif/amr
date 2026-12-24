@@ -160,15 +160,13 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 	/*
 	 * Extract the type and number bitfields, and don't decode
-	 * wrong cmds: return ENOTTY (inappropriate ioctl) before access_ok(  )
+	 * wrong cmds: return ENOTTY (inappropriate ioctl). Pointer arguments
+	 * are checked by copy_from_user() and copy_to_user().
 	 */
 	if (_IOC_TYPE(cmd) != AMI_IOC_MAGIC)
 		return -ENOTTY;
 
-	if (_IOC_NR(cmd) > AMI_IOC_MAX)
-		return -ENOTTY;
-
-	if (!access_ok((void __user*)arg, _IOC_SIZE(cmd)))
+	if (_IOC_NR(cmd) >= AMI_IOC_MAX)
 		return -ENOTTY;
 
 	/* Check permissions. */

@@ -564,16 +564,18 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		/* Must update FPT SDR */
 		ret = update_sdr(pf_dev, SDR_TYPE_FPT);
 
-		if (ret)
+		if (ret) {
 			AMI_ERR(
 				pf_dev->amc_ctrl_ctxt,
 				"Could not update FPT SDR"
 			);
-		else
-			AMI_WARN(
-				pf_dev->amc_ctrl_ctxt,
-				"Updated FPT SDR"
-			);
+			goto done;
+		}
+
+		AMI_WARN(
+			pf_dev->amc_ctrl_ctxt,
+			"Updated FPT SDR"
+		);
 
 		ret = read_fpt_partition(
 			pf_dev,

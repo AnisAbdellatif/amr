@@ -40,7 +40,7 @@ Options:
   --force              Allow detaching unrelated devices in the group
   --verify             Run ami_tool validation checks after rebind (default: off)
   --overview-timeout N Timeout in seconds for ami_tool overview (default: 25)
-  --debug-timeout N    Timeout in seconds for debug_verbosity check (default: 25)
+  --debug-timeout N    Timeout in seconds for the sensor check (default: 25)
   --skip-verify        Backward-compatible alias (same as default behavior)
   -h, --help           Show this help
 
@@ -267,8 +267,26 @@ rollback() {
   done
 }
 
-trap 'if [[ $? -ne 0 ]]; then rollback; fi' EXIT
+tmpdir=""
+cleanup() {
+  if [[ $? -ne 0 ]]; then
+    rollback
+  fi
+  if [[ -n "$tmpdir" ]]; then
+    rm -rf -- "$tmpdir"
+  fi
+}
+
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+
+if [[ "$VERIFY" -eq 1 ]]; then
+  if ! command -v ami_tool >/dev/null 2>&1; then
+    err "ami_tool not found in PATH; cannot verify recovery"
+    exit 1
+  fi
+  tmpdir="$(mktemp -d)"
+fi
 
 # Secondary functions stay unbound so the group remains VFIO-viable.
 for dev in "${MEMBERS[@]}"; do
@@ -322,30 +340,40 @@ if [[ "$VERIFY" -ne 1 ]]; then
   exit 0
 fi
 
-if ! command -v ami_tool >/dev/null 2>&1; then
-  warn "ami_tool not found in PATH; skipping command verification"
-  exit 0
-fi
-
-# Verify readiness with overview and a lightweight per-device command.
+# Check readiness without changing the firmware debug level.
 log "Running: ami_tool overview"
-if ! timeout -k 2 "${OVERVIEW_TIMEOUT_SEC}" ami_tool overview >/tmp/ami_recover_overview.out 2>/tmp/ami_recover_overview.err; then
-  warn "overview timed out or failed after ${OVERVIEW_TIMEOUT_SEC}s; see /tmp/ami_recover_overview.err"
+if ! timeout -k 2 "$OVERVIEW_TIMEOUT_SEC" ami_tool overview >"$tmpdir/overview"; then
+  err "overview timed out or failed after ${OVERVIEW_TIMEOUT_SEC}s"
+  exit 1
 fi
 
 for bdf in "${BDFS[@]}"; do
-  short_bdf="${bdf#0000:}"
-  if grep -qF "${short_bdf}" /tmp/ami_recover_overview.out 2>/dev/null; then
-    log "overview lists ${short_bdf}"
-  else
-    warn "overview did not list ${short_bdf}; check /tmp/ami_recover_overview.out"
+  # The first column may omit the domain, including for nonzero domains.
+  short_bdf="${bdf#*:}"
+  match="$(awk -v full="$bdf" -v short="$short_bdf" '
+    { sub(/\r$/, "") }
+    tolower($1) == full { found = full; exit }
+    tolower($1) == short { found = short }
+    END { print found }
+  ' "$tmpdir/overview")"
+  if [[ -z "$match" ]]; then
+    err "overview did not list $bdf"
+    exit 1
   fi
+  if [[ "$match" == "$short_bdf" ]]; then
+    for other in "$PCI"/devices/????:"$short_bdf"; do
+      if [[ "${other##*/}" != "$bdf" && "$other/driver" -ef "$PCI/drivers/vfio-pci" ]]; then
+        err "Ambiguous domainless BDF in overview: $short_bdf"
+        exit 1
+      fi
+    done
+  fi
+  log "overview lists $match"
 
-  log "Running: ami_tool debug_verbosity -d ${short_bdf} -l debug"
-  if timeout -k 2 "${DEBUG_TIMEOUT_SEC}" ami_tool debug_verbosity -d "${short_bdf}" -l debug >/tmp/ami_recover_debug.out 2>/tmp/ami_recover_debug.err; then
-    log "debug_verbosity succeeded for ${short_bdf}"
-  else
-    warn "debug_verbosity timed out or failed for ${short_bdf}; see /tmp/ami_recover_debug.err"
+  log "Running: ami_tool sensors -d $match"
+  if ! timeout -k 2 "$DEBUG_TIMEOUT_SEC" ami_tool sensors -d "$match" >/dev/null; then
+    err "sensors timed out or failed for $bdf"
+    exit 1
   fi
 done
 

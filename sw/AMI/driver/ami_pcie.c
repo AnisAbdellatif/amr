@@ -162,8 +162,7 @@ static int read_pcie_capabilities(struct pci_dev	*dev,
 	*capabilties = cap;
 	if (!cap) {
 		DEV_ERR(dev, "Unable to allocate kernel memory");
-		ret = -ENOMEM;
-		goto fail;
+		return -ENOMEM;
 	}
 	cap->cap_count = 0;
 

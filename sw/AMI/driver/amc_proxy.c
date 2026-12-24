@@ -1016,15 +1016,15 @@ int amc_proxy_close(const GCQCfg *gcq_handle)
 	if (amc_ctxt->inst.response_thread_created == true)
 	{
 		ret = kthread_stop(amc_ctxt->inst.response_thread);
-		if (!ret) {
-			ret = gcq_close(amc_ctxt->inst.gcq_handle);
-			if (ret) {
-				PR_ERR("close request failed: %d", ret);
-				ret = -EIO;
-			}
-		} else {
+		if (ret)
 			PR_ERR("kthread_stop() failed for thread: %d", ret);
-		}
+	}
+
+	/* The thread is gone in any case, so nobody uses the handle any more */
+	ret = gcq_close(amc_ctxt->inst.gcq_handle);
+	if (ret) {
+		PR_ERR("close request failed: %d", ret);
+		ret = -EIO;
 	}
 
 	kfree(amc_ctxt);

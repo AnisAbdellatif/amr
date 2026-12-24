@@ -1410,9 +1410,11 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			/*
 			* For COPY_PARTITION we allocate max memory - it will be populated
 			* by AMC and used by AMC only. This gets released again by AMI
-			* when the command is complete/aborted. As part of the payload,
-			* however, we pass in the value of `data_size` - this must be set
-			* to the size of the source partition by the caller.
+			* when the command is complete/aborted. The AMC does not copy
+			* through this memory but through its PDI buffer, at the same
+			* offset. It compares the size of the source partition with the
+			* size we pass in, so pass in what is left of that buffer and
+			* not `data_size`.
 			*/
 			if (acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length)) {
 				ret = -EIO;
@@ -1420,12 +1422,12 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			}
 
 			data_page_acquired = true;
-			payload_size = data_size;
+			payload_size = AMC_PDI_BUFFER_SIZE - (uint32_t)payload_address;
 
 			AMI_VDBG(amc_ctrl_ctxt,
 				"Copy partition max data size = %d, actual size = %d",
-				length,
-				payload_size);
+				payload_size,
+				data_size);
 			break;
 
 		case AMC_CMD_ID_DOWNLOAD_PDI:

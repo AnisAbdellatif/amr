@@ -33,6 +33,12 @@
 #define AMC_LOG_ADDR_OFF	(0)
 #define AMC_DATA_ADDR_OFF	(AMC_LOG_PAGE_SIZE * AMC_LOG_PAGE_NUM)
 
+/*
+ * RAM of the AMC for PDIs (HAL_RPU_MEMORY_BUFFER_BASE, 32 MiB to 128 MiB). It is
+ * not part of the shared memory.
+ */
+#define AMC_PDI_BUFFER_SIZE	(96 * 1024 * 1024)
+
 #define SENSOR_RSP_LEN		(4096)
 
 #define AMC_LOG_ENTRY_SIZE	(96)

@@ -225,23 +225,29 @@ int update_fpt(struct pf_dev_struct *pf_dev, uint8_t *buf, uint32_t size,
 		efd_ctx
 	);
 
-	if (!ret) {
-		/* Must update FPT SDR */
-		ret = update_sdr(pf_dev, SDR_TYPE_FPT);
+	if (ret)
+		return ret;
 
-		if (ret)
-			AMI_ERR(
-				pf_dev->amc_ctrl_ctxt,
-				"Could not update FPT SDR"
-			);
-		else
-			AMI_WARN(
-				pf_dev->amc_ctrl_ctxt,
-				"Updated FPT SDR"
-			);
-	}
+	/* Sensor repos are not discovered in compatibility mode */
+	if (pf_dev->amc_ctrl_ctxt->compat_mode)
+		return 0;
 
-	return ret;
+	/*
+	 * Must update FPT SDR. The new FPT is already in flash,
+	 * so a failure here is not a programming failure.
+	 */
+	if (update_sdr(pf_dev, SDR_TYPE_FPT))
+		AMI_WARN(
+			pf_dev->amc_ctrl_ctxt,
+			"FPT was programmed but the FPT SDR could not be updated"
+		);
+	else
+		AMI_WARN(
+			pf_dev->amc_ctrl_ctxt,
+			"Updated FPT SDR"
+		);
+
+	return 0;
 }
 
 /*

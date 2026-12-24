@@ -22,6 +22,7 @@
 #include <asm-generic/pci_iomap.h>
 #include <uapi/asm-generic/errno-base.h>
 #include <linux/delay.h>
+#include <linux/idr.h>
 #include <linux/kthread.h>
 #include <linux/sched/signal.h>
 
@@ -54,7 +55,6 @@
 #define SENSOR_DISCOVERY_RETRY_DELAY_MS   (1000)
 
 static struct drv_cdev_struct driver_dev = { { 0 } };  /* Global device */
-static unsigned pf_dev_index = DEFAULT_CDEV_BASEMINOR;
 
 /* Declared as extern in ami.h */
 bool ami_debug_enabled = true;
@@ -67,6 +67,11 @@ bool ami_debug_enabled = true;
  */
 static DEFINE_MUTEX(pf_dev_lock);
 
+/*
+ * All devices which have a character device, by minor number. Protected by
+ * pf_dev_lock. DEFAULT_CDEV_BASEMINOR belongs to the global device.
+ */
+static DEFINE_IDR(pf_dev_idr);
 
 int register_driver_kernel(void);
 void unregister_driver_kernel(void);
@@ -103,16 +108,14 @@ int register_driver_kernel(void)
 	driver_dev.device.release = release_driver_dev;
 
 	/* Register the global driver character device. */
-	ret = dev_set_name(&driver_dev.device, "%s%u", DEFAULT_DEVICE_NAME, pf_dev_index);
+	ret = dev_set_name(&driver_dev.device, "%s%u", DEFAULT_DEVICE_NAME,
+		DEFAULT_CDEV_BASEMINOR);
 	if (!ret)
-		ret = create_cdev(pf_dev_index, &driver_dev, &dev_fops);
+		ret = create_cdev(DEFAULT_CDEV_BASEMINOR, &driver_dev, &dev_fops);
 
 	if (ret) {
 		put_device(&driver_dev.device);
 		PR_ERR("Failed to register character device to the kernel");
-	} else {
-		pf_dev_index++;
-		ret = SUCCESS;
 	}
 
 	return ret;
@@ -303,6 +306,8 @@ static void delete_pf_dev_data(struct pf_dev_struct *pf_dev)
 	up(&pf_dev->ioctl_sema);
 
 	mutex_lock(&pf_dev_lock);
+	/* This does nothing if the probe failed before there was a minor number. */
+	idr_remove(&pf_dev_idr, MINOR(pf_dev->cdev.cdev_num));
 	pci_set_drvdata(pf_dev->pci, NULL);
 	mutex_unlock(&pf_dev_lock);
 
@@ -321,6 +326,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 {
 	int ret = SUCCESS;
 	int empty_sdr_count = 0;
+	int minor = 0;
 	struct pf_dev_struct *pf_dev = NULL;
 
 	if (!dev)
@@ -465,18 +471,24 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	}
 
 	mutex_lock(&pf_dev_lock);
-	pf_dev->enabled = true;
+	minor = idr_alloc(&pf_dev_idr, pf_dev, DEFAULT_CDEV_BASEMINOR + 1,
+		MINORMASK + 1, GFP_KERNEL);
+	if (minor >= 0)
+		pf_dev->enabled = true;
 	mutex_unlock(&pf_dev_lock);
 
-	ret = create_cdev(pf_dev_index, &pf_dev->cdev, &dev_fops);
+	if (minor < 0) {
+		ret = minor;
+		goto delete_data;
+	}
+
+	ret = create_cdev(minor, &pf_dev->cdev, &dev_fops);
 	if (ret) {
 		mutex_lock(&pf_dev_lock);
 		pf_dev->enabled = false;
 		mutex_unlock(&pf_dev_lock);
 		goto delete_data;
 	}
-
-	pf_dev_index++;
 
 	DEV_VDBG(dev, "Successfully probed device: 0x%X", dev->device);
 	return SUCCESS;

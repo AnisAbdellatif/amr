@@ -33,6 +33,10 @@
  */
 #define PDI_MAX_SIZE		(0x10000000)  /* 256MB */
 
+/* The AMC takes 8-bit offsets for both the EEPROM and a module page. */
+#define EEPROM_SIZE		(256)
+#define MODULE_PAGE_SIZE	(256)
+
 
 static int dev_major = 0;  /* This will be overriden. */
 
@@ -624,7 +628,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 				goto done;
 		}
 
-		if ((data.len <= 0) || (data.addr == 0)) {
+		if ((data.len <= 0) || (data.addr == 0) ||
+		    (data.offset + data.len > EEPROM_SIZE)) {
 			ret = -EINVAL;
 			goto done;
 		}
@@ -667,7 +672,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		if ((data.len <= 0) || (data.addr == 0)) {
+		if ((data.len <= 0) || (data.addr == 0) ||
+		    (data.offset + data.len > EEPROM_SIZE)) {
 			ret = -EINVAL;
 			goto done;
 		}
@@ -724,7 +730,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		if ((data.len <= 0) || (data.addr == 0)) {
+		if ((data.len <= 0) || (data.addr == 0) ||
+		    (data.offset + data.len > MODULE_PAGE_SIZE)) {
 			ret = -EINVAL;
 			goto done;
 		}
@@ -770,7 +777,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		if ((data.len <= 0) || (data.addr == 0)) {
+		if ((data.len <= 0) || (data.addr == 0) ||
+		    (data.offset + data.len > MODULE_PAGE_SIZE)) {
 			ret = -EINVAL;
 			goto done;
 		}

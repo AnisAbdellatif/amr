@@ -21,11 +21,14 @@
 #include "ami_amc_control.h"
 
 
-/* Driver version numbers */
-#define AMI_VER			"3.1.0"
+/*
+ * Driver version numbers. 3.1.100 is AMR 3.1.0 with support for AVED cards.
+ * The numbers are shown as signed bytes, so the patch number ends at 127.
+ */
+#define AMI_VER			"3.1.100"
 #define AMI_VER_MAJOR	(3)
 #define AMI_VER_MINOR	(1)
-#define AMI_VER_PATCH	(0)
+#define AMI_VER_PATCH	(100)
 
 /**
  * enum pf_dev_state - List of possible device states.

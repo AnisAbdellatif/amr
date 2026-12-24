@@ -13,7 +13,7 @@
 #include "ami_base.h"
 
 /* Meta Information */
-#define MDL_VERSION	"3.1.0"
+#define MDL_VERSION	"3.1.100"
 #define MDL_DESCRIPTION	"Adapative Management Interface (AMI) is used " \
 				"to manage AMR-based devices through PCIe"
 #define MDL_AUTHOR	"AMD, Inc."

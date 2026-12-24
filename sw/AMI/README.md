@@ -19,6 +19,8 @@ it as `amr` or `aved` in the file `base` of the PCI device, for example `/sys/bu
 API and `ami_tool` read this file; if it does not exist (older driver), they take the card for an AMR card.
 Applications can call `ami_dev_get_base()`.
 
+The driver, the API and `ami_tool` have the version 3.1.100, to tell them from version 3.1.0 of AMD.
+
 On an AVED card:
 
 * `cfgmem_flags_rd`, `cfgmem_flags_wr` and `pdi_program` are not supported and end with an error. In the API,

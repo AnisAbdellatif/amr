@@ -863,6 +863,7 @@ void test_reload_aved(void **state)
 {
 	struct fake_func *f = get_func("0000:c1:00.0");
 	ami_device *dev = NULL;
+	char path[PATH_MAX] = { 0 };
 
 	set_base("aved\n");
 	dev = find("c1:00.0");
@@ -907,6 +908,13 @@ void test_reload_aved(void **state)
 	set_base("aved\n");
 	f->state = NULL;
 	update_tree();
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+	assert_string_equal(events, REMOVED " rescan");
+
+	/* a file of this name from another driver means nothing */
+	events[0] = '\0';
+	snprintf(path, sizeof(path), "/sys/devices/%s/%s/base", f->port, f->name);
+	make_file("1\n", 2, path);
 	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
 	assert_string_equal(events, REMOVED " rescan");
 

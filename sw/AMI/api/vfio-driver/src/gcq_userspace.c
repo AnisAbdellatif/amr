@@ -24,6 +24,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
+#include <sys/random.h>
 #include <pthread.h>
 #include <time.h>
 #include <errno.h>
@@ -641,7 +642,9 @@ static uint32_t gcq_attach_consumer(gcq_metal_ctx *ctx)
 static inline bool gcq_can_consume(GCQRing *ring, void *base)
 {
     uint32_t hw_produced = gcq_read32((void *)ring->ullRingProducedAddr);
-    return (hw_produced != ring->ulRingConsumed);
+
+    /* All ones: the card is off the bus, there would be no end to the data */
+    return (hw_produced != UINT32_MAX) && (hw_produced != ring->ulRingConsumed);
 }
 
 /**
@@ -971,6 +974,14 @@ uint32_t gcq_userspace_create_context(gcq_metal_ctx **ctx_out, int uio_num, bool
     ctx->log_running       = false;
     ctx->last_log_index    = 0;
     ctx->amc_wait_sec      = AMC_READY_MAX_WAIT_SEC;
+
+    /*
+     * The card may still answer a command of an earlier session, e.g. a copy the
+     * user interrupted. Start anywhere, so that its ID is unlikely to be in use.
+     */
+    if (getrandom(&ctx->pending.last_cid, sizeof(ctx->pending.last_cid), 0) !=
+        sizeof(ctx->pending.last_cid))
+        ctx->pending.last_cid = (uint16_t)getpid();
 
     /* Initialize mutex */
     if (pthread_mutex_init(&ctx->lock, NULL) != 0) {

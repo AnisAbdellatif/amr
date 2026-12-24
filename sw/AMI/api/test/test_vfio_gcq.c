@@ -457,6 +457,24 @@ static void test_partition_copy(void **state)
 	assert_int_equal(ami_gcq_partition_copy(CTX, 0, 1, 1, 2), -1);
 }
 
+/* Only a refusal is an error: the card may be gone before its answer is read. */
+static void test_device_boot(void **state)
+{
+	(void)state;
+
+	auto_reply = true;
+	assert_int_equal(ami_gcq_device_boot(CTX, 1), 0);
+	assert_int_equal(last_request.hdr.opcode, AMC_PROXY_CMD_OPCODE_BOOT_SEL);
+	assert_int_equal(last_request.pdi_payload.partition_sel, 1);
+
+	auto_rcode = 1;
+	assert_int_equal(ami_gcq_device_boot(CTX, 1), -1);
+	assert_int_equal(pending.count, 0);
+
+	auto_reply = false;
+	assert_int_equal(ami_gcq_device_boot(CTX, 1), 0);
+}
+
 #define gcq_test(f)	cmocka_unit_test_setup_teardown(f, gcq_setup, gcq_teardown)
 
 /*****************************************************************************/
@@ -560,6 +578,7 @@ int main(void)
 		gcq_test(test_late_reply),
 		gcq_test(test_chunk_result),
 		gcq_test(test_partition_copy),
+		gcq_test(test_device_boot),
 		cmocka_unit_test(test_mfg_strings),
 	};
 

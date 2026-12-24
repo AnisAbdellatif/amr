@@ -1835,11 +1835,10 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		goto done;
 	}
 
-	/* Check return code before reading response */
+	/* Check return code before reading response - this is set when all commands got aborted */
 	if (amc_proxy_cmd->cmd_rcode != 0) {
-		ret = -EINVAL;
-		AMI_ERR(amc_ctrl_ctxt, "Request failed %d", amc_proxy_cmd->cmd_rcode);
-		amc_proxy_request_abort(amc_proxy_cmd);
+		ret = amc_proxy_cmd->cmd_rcode;
+		AMI_ERR(amc_ctrl_ctxt, "Request failed %d", ret);
 		goto done;
 	}
 
@@ -1968,6 +1967,18 @@ void stop_gcq_services(struct amc_control_ctxt *amc_ctrl_ctxt)
 	}
 }
 
+
+/*
+ * Stop the sGCQ service and abort all commands
+ */
+void abort_gcq_commands(struct amc_control_ctxt *amc_ctrl_ctxt)
+{
+	if (!amc_ctrl_ctxt)
+		return;
+
+	stop_gcq_services(amc_ctrl_ctxt);
+	amc_proxy_abort_all(&amc_ctrl_ctxt->gcq_consumer);
+}
 
 /*
  * Init setup & configuration for the AMC

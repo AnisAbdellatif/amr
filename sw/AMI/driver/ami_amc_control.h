@@ -782,6 +782,17 @@ int submit_gcq_command(struct amc_control_ctxt *amc_ctrl_ctxt,
 void stop_gcq_services(struct amc_control_ctxt *amc_ctrl_ctxt);
 
 /**
+ * abort_gcq_commands() - stop the service and abort all commands.
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ *
+ * Called when the device goes away. Commands in progress return -ENODEV and
+ * no new command is accepted.
+ *
+ * Return: None.
+ */
+void abort_gcq_commands(struct amc_control_ctxt *amc_ctrl_ctxt);
+
+/**
  * setup_amc() - Init setup & configuration for the AMC.
  * @dev: the pci device.
  * @amc_ctrl_ctxt: Pointer to top level AMC data struct.

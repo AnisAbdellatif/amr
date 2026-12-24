@@ -26,8 +26,6 @@
 
 #define AMC_PROXY_REQUEST_CMD_NEW	(1)
 
-#define AMC_PROXY_MSLEEP_1S		(1000)
-
 
 /*****************************************************************************/
 /* Enums                                                                     */
@@ -674,60 +672,26 @@ static int submit_cmd(struct amc_proxy_instance *inst,
 }
 
 /**
- * submitted_cmds_empty() - check if the submitted queue is empty
+ * submitted_cmds_abort() - complete all submitted commands with an error
  *
  * @inst: the proxy instance
  *
- * Return: boolean true if empty else false
+ * The caller must hold amc_proxy_list_lock and must have cleared the
+ * initialised flag, so that no new command can be added.
  */
-static bool submitted_cmds_empty(struct amc_proxy_instance *inst)
+static void submitted_cmds_abort(struct amc_proxy_instance *inst)
 {
-	if (!inst) {
-		/* returning true to not block */
-		return true;
-	}
+	struct amc_proxy_cmd_struct *cmd = NULL, *next = NULL;
 
 	mutex_lock(&inst->lock);
-	if (list_empty(&inst->submitted_cmds)) {
-		mutex_unlock(&inst->lock);
-		return true;
-	}
-	mutex_unlock(&inst->lock);
-	return false;
-}
+	list_for_each_entry_safe(cmd, next, &inst->submitted_cmds, cmd_list) {
+		list_del(&cmd->cmd_list);
+		cmd->cmd_rcode = -ENODEV;
 
-/**
- * submitted_cmds_drain() - drain the submitted queue list checking for timeouts
- *
- * @inst: the proxy instance
- */
-static void submitted_cmds_drain(struct amc_proxy_instance *inst)
-{
-	struct amc_proxy_cmd_struct *cmd = NULL;
-	struct list_head *pos = NULL, *next = NULL;
-
-	if (!inst) {
-		return;
-	}
-
-	mutex_lock(&inst->lock);
-	list_for_each_safe(pos, next, &inst->submitted_cmds) {
-
-		cmd = list_entry(pos, struct amc_proxy_cmd_struct, cmd_list);
-
-		/* Find any timed out commands */
-		if (time_before(cmd->cmd_timeout_jiffies, jiffies)) {
-
-			/* Remove from list and invoke callback */
-			list_del(pos);
-			cmd->cmd_rcode = -ETIME;
-			PR_CRIT_WARN("cmd id: %d timed out(drain), hot reset is required", cmd->cmd_cid);
-
-			if (inst->event_cb) {
-				inst->event_cb(inst->proxy_id,
-				AMC_PROXY_EVENT_RESPONSE_TIMEOUT,
+		if (inst->event_cb) {
+			inst->event_cb(inst->proxy_id,
+				AMC_PROXY_EVENT_RESPONSE_COMPLETE,
 				cmd);
-			}
 		}
 	}
 	mutex_unlock(&inst->lock);
@@ -994,55 +958,31 @@ int amc_proxy_close(const GCQCfg *gcq_handle)
 {
 	int ret = -EPERM;
 	struct amc_proxy_list_entry *amc_ctxt = NULL;
-	struct list_head *pos = NULL, *next = NULL;
-	bool found = false;
 
 	/*
-	 * Only the lookup + unlink need to happen under the lock. Once an
-	 * entry is unlinked from amc_proxy_list_head, no subsequent
-	 * find_matching_gcq_proxy_instance() call (from any other card) can
-	 * find it, and every other caller's lookup+use of an entry happens
-	 * entirely while holding this same lock - so once we've unlinked
-	 * amc_ctxt and released the lock, no one else can be holding a
-	 * reference to it. That makes it safe to do the drain/kthread_stop/
-	 * gcq_close/kfree sequence below without the lock held.
+	 * Only the lookup, the abort of the submitted commands and the unlink
+	 * need to happen under the lock. Once an entry is unlinked from
+	 * amc_proxy_list_head, no subsequent find_matching_gcq_proxy_instance()
+	 * call (from any other card) can find it, and every other caller's
+	 * lookup+use of an entry happens entirely while holding this same lock -
+	 * so once we've unlinked amc_ctxt and released the lock, no one else can
+	 * be holding a reference to it. That makes it safe to do the
+	 * kthread_stop/gcq_close/kfree sequence below without the lock held.
 	 *
-	 * This matters because the drain loop can run for as long as the
-	 * longest command timeout still in flight on this card (up to
-	 * REQUEST_COPY_TIMEOUT = 60 minutes for a partition copy). Holding
-	 * the global lock across that whole wait would otherwise stall every
-	 * other card's command traffic for the same duration.
+	 * Nobody waits for the AMC here: its answers are of no use any more, and
+	 * a partition copy alone may run for up to REQUEST_COPY_TIMEOUT.
 	 */
 	mutex_lock(&amc_proxy_list_lock);
-	list_for_each_safe(pos, next, &amc_proxy_list_head) {
-
-		amc_ctxt = list_entry(pos, struct amc_proxy_list_entry, list);
-
-		/* Find the matching gcq handle */
-		if (amc_ctxt && amc_ctxt->inst.initialised) {
-
-			if (amc_ctxt->inst.gcq_handle == gcq_handle) {
-				amc_ctxt->inst.initialised = false;
-				list_del(&amc_ctxt->list);
-				found = true;
-				break;
-			}
-		}
+	amc_ctxt = find_matching_gcq_proxy_instance(gcq_handle);
+	if (amc_ctxt) {
+		amc_ctxt->inst.initialised = false;
+		submitted_cmds_abort(&amc_ctxt->inst);
+		list_del(&amc_ctxt->list);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 
-	if (!found)
+	if (!amc_ctxt)
 		return ret;
-
-	/*
-	 * Drain the submitted command queue before killing the worker
-	 * thread. amc_ctxt is already unlinked above, so no other card's
-	 * lookup can reach it from this point on.
-	 */
-	while (submitted_cmds_empty(&amc_ctxt->inst) != true) {
-		msleep(AMC_PROXY_MSLEEP_1S);
-		submitted_cmds_drain(&amc_ctxt->inst);
-	}
 
 	if (amc_ctxt->inst.response_thread_created == true)
 	{
@@ -1060,6 +1000,26 @@ int amc_proxy_close(const GCQCfg *gcq_handle)
 
 	kfree(amc_ctxt);
 	return ret;
+}
+
+/*
+ * Abort all requests in progress and refuse new ones
+ */
+void amc_proxy_abort_all(const GCQCfg *gcq_handle)
+{
+	struct amc_proxy_list_entry *amc_ctxt = NULL;
+
+	mutex_lock(&amc_proxy_list_lock);
+	amc_ctxt = find_matching_gcq_proxy_instance(gcq_handle);
+	if (amc_ctxt) {
+		/*
+		 * Every request function checks this flag under the same lock. A
+		 * new command is either in the list by now or gets refused.
+		 */
+		amc_ctxt->inst.initialised = false;
+		submitted_cmds_abort(&amc_ctxt->inst);
+	}
+	mutex_unlock(&amc_proxy_list_lock);
 }
 
 /*

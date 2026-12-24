@@ -342,9 +342,20 @@ int amc_proxy_bind_callback(GCQCfg *gcq_handle, amc_proxy_event_callback *event_
  *
  * @gcq_handle: handle to the fw interface
  *
+ * All requests in progress are completed with -ENODEV.
+ *
  * Return: The errno return code
  */
 int amc_proxy_close(const GCQCfg *gcq_handle);
+
+/**
+ * amc_proxy_abort_all() - Complete all requests in progress with -ENODEV
+ *
+ * @gcq_handle: handle to the fw interface
+ *
+ * New requests are refused afterwards. The proxy still has to be closed.
+ */
+void amc_proxy_abort_all(const GCQCfg *gcq_handle);
 
 /**
  * amc_proxy_request_abort() - Abort a request already in progress

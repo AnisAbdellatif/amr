@@ -567,6 +567,7 @@ void pcie_device_remove(struct pci_dev *dev)
 
 	if (pf_dev) {
 		kill_pf_dev_apps(pf_dev, SIGBUS);               /* Kill any applications that may still be running */
+		abort_gcq_commands(pf_dev->amc_ctrl_ctxt);      /* Don't wait for the AMC, it is going away */
 		if (down_interruptible(&pf_dev->remove_sema)) { /* Wait until the refcount reaches 0 */
 			PR_DBG("PCIe device remove error");
 		}

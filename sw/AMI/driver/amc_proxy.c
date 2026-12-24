@@ -625,7 +625,7 @@ static void cmd_complete(struct amc_proxy_instance *inst, struct com_queue_entry
 					);
 			}
 
-			list_del(pos);
+			list_del_init(pos);
 
 			if (inst->event_cb) {
 				inst->event_cb(inst->proxy_id,
@@ -685,44 +685,13 @@ static void submitted_cmds_abort(struct amc_proxy_instance *inst)
 
 	mutex_lock(&inst->lock);
 	list_for_each_entry_safe(cmd, next, &inst->submitted_cmds, cmd_list) {
-		list_del(&cmd->cmd_list);
+		list_del_init(&cmd->cmd_list);
 		cmd->cmd_rcode = -ENODEV;
 
 		if (inst->event_cb) {
 			inst->event_cb(inst->proxy_id,
 				AMC_PROXY_EVENT_RESPONSE_COMPLETE,
 				cmd);
-		}
-	}
-	mutex_unlock(&inst->lock);
-}
-
-/**
- * remove_submitted_cmd() - remove an already submitted command
- *
- * @inst: the proxy instance
- * @ccmd: the completion command
- */
-static void remove_submitted_cmd(struct amc_proxy_instance *inst,
-				struct amc_proxy_cmd_struct *ccmd)
-{
-	struct amc_proxy_cmd_struct *cmd = NULL;
-	struct list_head *pos = NULL, *next = NULL;
-
-	if (!inst || !ccmd) {
-		return;
-	}
-
-	mutex_lock(&inst->lock);
-	list_for_each_safe(pos, next, &inst->submitted_cmds) {
-
-		cmd = list_entry(pos, struct amc_proxy_cmd_struct, cmd_list);
-
-		/* Finding the matching command and remove from list, don't invoke callback */
-		if (cmd == ccmd) {
-			list_del(pos);
-			cmd->cmd_rcode = -EIO;
-			PR_DBG("cmd id: %d removed", cmd->cmd_cid);
 		}
 	}
 	mutex_unlock(&inst->lock);
@@ -745,6 +714,10 @@ static void submitted_cmd_check_timeout(struct amc_proxy_instance *inst)
 	mutex_lock(&inst->lock);
 	list_for_each_safe(pos, next, &inst->submitted_cmds) {
 		cmd = list_entry(pos, struct amc_proxy_cmd_struct, cmd_list);
+
+		/* Nobody waits for an orphan */
+		if (cmd->orphaned)
+			continue;
 
 		/* Finding timed out cmds, the callback marks them so that each is reported once */
 		if (!cmd->timed_out && time_before(cmd->cmd_timeout_jiffies, jiffies)) {
@@ -1023,25 +996,28 @@ void amc_proxy_abort_all(const GCQCfg *gcq_handle)
 }
 
 /*
- * Abort an in progress request
+ * Give up waiting for a request
  */
-int amc_proxy_request_abort(struct amc_proxy_cmd_struct *cmd)
+bool amc_proxy_request_abort(struct amc_proxy_cmd_struct *cmd)
 {
 	struct amc_proxy_list_entry *amc_ctxt = NULL;
-	int ret = 0;
+	bool orphaned = false;
 
-	if (!cmd) {
-		return -EINVAL;
-	}
+	if (!cmd)
+		return false;
 
 	mutex_lock(&amc_proxy_list_lock);
 	amc_ctxt = find_matching_gcq_proxy_instance(cmd->cmd_gcq_cfg);
-	if (amc_ctxt && amc_ctxt->inst.initialised) {
-		/* Remove the command from the submitted queue */
-		remove_submitted_cmd(&amc_ctxt->inst, cmd);
+	if (amc_ctxt) {
+		/* A completed command is no longer in the list */
+		mutex_lock(&amc_ctxt->inst.lock);
+		orphaned = !list_empty(&cmd->cmd_list);
+		cmd->orphaned = orphaned;
+		mutex_unlock(&amc_ctxt->inst.lock);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
-	return ret;
+
+	return orphaned;
 }
 
 /*

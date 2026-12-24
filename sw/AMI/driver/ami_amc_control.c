@@ -28,7 +28,7 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 /* Defines                                                                   */
 /*****************************************************************************/
 
-#define MAX_COMMAND_IDS                 (255)
+#define MAX_COMMAND_IDS                 (0xFFFF)
 
 #define DEVICE_READY_SLEEP_INTERVAL     (100)
 #define DEVICE_READY_RETRY_COUNT        (5)
@@ -43,6 +43,7 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 #define REQUEST_IDENTIFY_TIMEOUT        (msecs_to_jiffies(3000))    /* 3 seconds */
 #define HEARTBEAT_REQUEST_INTERVAL      (500)
 #define LOGGING_SLEEP_INTERVAL          (500)
+#define SHARED_PAGE_TIMEOUT             (msecs_to_jiffies(5000))    /* 5 seconds */
 /*
  * The sGCQ version request is the very first real command sent to the AMC
  * after a (re)probe. Immediately after a PCIe hot-unplug/replug (e.g. as
@@ -456,8 +457,8 @@ static int get_gcq_cid(struct amc_control_ctxt *amc_ctrl_ctxt, uint16_t *id)
 	static uint32_t next_cid_id = 0;
 
 	/*
-	 * If we support 16 cards each with a heartbeat msg, one other
-	 * synchronous message per card then 32 Id's would be enough.
+	 * An ID stays in use until the AMC has answered. Use all 16 bits, so that
+	 * commands without an answer can't use them up.
 	 */
 	struct xa_limit limit = XA_LIMIT(1, MAX_COMMAND_IDS);  /* 0 means "no CID" */
 
@@ -506,6 +507,23 @@ static int remove_gcq_cid(struct amc_control_ctxt *amc_ctrl_ctxt, uint16_t id)
 }
 
 /**
+ * release_gcq_cmd() - release a command with its CID and shared memory page.
+ * @amc_proxy_cmd: the command, not used by anybody else any more.
+ *
+ * Return: None.
+ */
+static void release_gcq_cmd(struct amc_proxy_cmd_struct *amc_proxy_cmd)
+{
+	if (amc_proxy_cmd->cmd_cid)
+		remove_gcq_cid(amc_proxy_cmd->cmd_arg, amc_proxy_cmd->cmd_cid);
+
+	if (amc_proxy_cmd->cmd_page_sema)
+		up(amc_proxy_cmd->cmd_page_sema);
+
+	kfree(amc_proxy_cmd);
+}
+
+/**
  * amc_proxy_callback() - the event callback.
  * @proxy_id: the associated proxy id.
  * @event_id: the event that cause the callback to be invoked.
@@ -531,6 +549,12 @@ static int amc_proxy_callback(uint8_t proxy_id, uint8_t event_id, void*arg)
 
 	switch (event_id) {
 	case AMC_PROXY_EVENT_RESPONSE_COMPLETE:
+		/* The AMC is done with the command - if nobody waits for it, release it here */
+		if (amc_proxy_cmd->orphaned) {
+			release_gcq_cmd(amc_proxy_cmd);
+			break;
+		}
+
 		/* Signal condvar to unblock & fetch the response */
 		complete(req_complete);
 		break;
@@ -577,27 +601,15 @@ static int acquire_gcq_log_page_sema(struct amc_control_ctxt *amc_ctrl_ctxt, uin
 	if (!amc_ctrl_ctxt || !addr || !len)
 		return -EINVAL;
 
-	if (down_interruptible(&(amc_ctrl_ctxt->gcq_log_page_sema))) {
-		AMI_ERR(amc_ctrl_ctxt, "Log page acquire cancelled");
-		return -EIO;
+	if (down_timeout(&(amc_ctrl_ctxt->gcq_log_page_sema), SHARED_PAGE_TIMEOUT)) {
+		AMI_ERR(amc_ctrl_ctxt, "Log page is still used by an earlier command the AMC has not answered");
+		return -EBUSY;
 	}
 
 	*addr = get_gcq_log_page_addr(amc_ctrl_ctxt);
 	*len = AMC_LOG_PAGE_SIZE;
 
 	return SUCCESS;
-}
-
-/**
- * release_amc_log_page_sema() - release the log page semaphore.
- * @amc_ctrl_ctxt: AMC data struct instance.
- *
- * Return: None.
- */
-static void release_amc_log_page_sema(struct amc_control_ctxt *amc_ctrl_ctxt)
-{
-	if (amc_ctrl_ctxt)
-		up(&(amc_ctrl_ctxt->gcq_log_page_sema));
 }
 
 /**
@@ -668,27 +680,15 @@ static int acquire_gcq_data(struct amc_control_ctxt *amc_ctrl_ctxt, u32 *addr, u
 	if (!amc_ctrl_ctxt || !addr || !len)
 		return -EINVAL;
 
-	if (down_interruptible(&(amc_ctrl_ctxt->gcq_data_sema))) {
-		AMI_ERR(amc_ctrl_ctxt, "Data page acquire cancelled");
-		return -EIO;
+	if (down_timeout(&(amc_ctrl_ctxt->gcq_data_sema), SHARED_PAGE_TIMEOUT)) {
+		AMI_ERR(amc_ctrl_ctxt, "Data page is still used by an earlier command the AMC has not answered");
+		return -EBUSY;
 	}
 
 	*addr = shm_addr_data(amc_ctrl_ctxt);
 	*len = shm_size_data(amc_ctrl_ctxt);
 
 	return SUCCESS;
-}
-
-/**
- * release_gcq_data() - Release access to the AMC shared data memory.
- * @amc_ctrl_ctxt: AMC data struct instance.
- *
- * Return: None.
- */
-static void release_gcq_data(struct amc_control_ctxt *amc_ctrl_ctxt)
-{
-	if (amc_ctrl_ctxt)
-		up(&amc_ctrl_ctxt->gcq_data_sema);
 }
 
 /**
@@ -1359,7 +1359,7 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 {
 	int ret = SUCCESS;
 	enum amc_cmd_id cmd_id = AMC_CMD_ID_UNKNOWN;
-	bool log_page_acquired = false, data_page_acquired = false;
+	bool orphaned = false;
 	uint32_t length = 0;
 	enum amc_proxy_cmd_sensor_repo sid = AMC_PROXY_CMD_SENSOR_REPO_UNKNOWN;
 	enum amc_proxy_cmd_sensor_request aid = AMC_PROXY_CMD_SENSOR_REQUEST_UNKNOWN;
@@ -1438,6 +1438,7 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		ret = -ENOMEM;
 		goto done;
 	}
+	amc_proxy_cmd->cmd_arg = amc_ctrl_ctxt;
 
 	/* Payload formation */
 	switch (cmd_id) {
@@ -1463,12 +1464,11 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			* size we pass in, so pass in what is left of that buffer and
 			* not `data_size`.
 			*/
-			if (acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length)) {
-				ret = -EIO;
+			ret = acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length);
+			if (ret)
 				goto done;
-			}
 
-			data_page_acquired = true;
+			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_data_sema;
 			payload_size = AMC_PDI_BUFFER_SIZE - (uint32_t)payload_address;
 
 			AMI_VDBG(amc_ctrl_ctxt,
@@ -1478,14 +1478,13 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			break;
 
 		case AMC_CMD_ID_DOWNLOAD_PDI:
-			if (acquire_gcq_data(amc_ctrl_ctxt,
+			ret = acquire_gcq_data(amc_ctrl_ctxt,
 				(uint32_t *)&(payload_address),
-				&length)) {
-				ret = -EIO;
+				&length);
+			if (ret)
 				goto done;
-			}
 
-			data_page_acquired = true;
+			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_data_sema;
 			payload_size = data_size;
 
 			AMI_VDBG(amc_ctrl_ctxt,
@@ -1511,13 +1510,12 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			break;
 
 		case AMC_CMD_ID_SENSOR:
-			if (acquire_gcq_log_page_sema(amc_ctrl_ctxt,
+			ret = acquire_gcq_log_page_sema(amc_ctrl_ctxt,
 							(uint32_t *)&(payload_address),
-							&length)) {
-				ret = -EIO;
+							&length);
+			if (ret)
 				goto done;
-			}
-			log_page_acquired = true;
+			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_log_page_sema;
 
 			payload_size = data_size;
 			if (length < payload_size) {
@@ -1556,12 +1554,11 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 		case AMC_CMD_ID_SET_FPT_PARTITION:
 		{
-			if (acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length)) {
-				ret = -EIO;
+			ret = acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length);
+			if (ret)
 				goto done;
-			}
 
-			data_page_acquired = true;
+			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_data_sema;
 			payload_size = data_size;
 
 			AMI_VDBG(amc_ctrl_ctxt,
@@ -1587,12 +1584,11 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		{
 			int req_type = MAX_AMC_PROXY_CMD_RW_REQUEST;
 
-			if (acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length)) {
-				ret = -EIO;
+			ret = acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length);
+			if (ret)
 				goto done;
-			}
 
-			data_page_acquired = true;
+			amc_proxy_cmd->cmd_page_sema = &amc_ctrl_ctxt->gcq_data_sema;
 			payload_size = data_size;
 
 			AMI_VDBG(amc_ctrl_ctxt,
@@ -1652,7 +1648,6 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 	/* Set timeout in ms */
 	amc_proxy_cmd->cmd_timeout_jiffies = jiffies + REQUEST_MSQ_TIMEOUT;
-	amc_proxy_cmd->cmd_arg = amc_ctrl_ctxt;
 	amc_proxy_cmd->cmd_gcq_cfg = &amc_ctrl_ctxt->gcq_consumer;
 	amc_proxy_cmd->cmd_rcode = 0;
 	amc_proxy_cmd->cmd_suppress_dbg = false;
@@ -1824,13 +1819,13 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	if (wait_for_completion_killable(req_complete)) {
 		ret = -ERESTARTSYS;
 		AMI_ERR(amc_ctrl_ctxt, "Submitted command killed, abort.");
-		amc_proxy_request_abort(amc_proxy_cmd);
+		orphaned = amc_proxy_request_abort(amc_proxy_cmd);
 		goto done;
 	}
 
 	if (amc_proxy_cmd->timed_out) {
 		AMI_ERR(amc_ctrl_ctxt, "Submitted command timed out");
-		amc_proxy_request_abort(amc_proxy_cmd);
+		orphaned = amc_proxy_request_abort(amc_proxy_cmd);
 		ret = -ETIMEDOUT;
 		goto done;
 	}
@@ -1930,18 +1925,9 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	}
 
 done:
-
-	if (cid)
-		remove_gcq_cid(amc_ctrl_ctxt, cid);
-
-	if (log_page_acquired)
-		release_amc_log_page_sema(amc_ctrl_ctxt);
-
-	if (data_page_acquired)
-		release_gcq_data(amc_ctrl_ctxt);
-
-	if (amc_proxy_cmd)
-		kfree(amc_proxy_cmd);
+	/* An orphan is released by amc_proxy_callback() */
+	if (amc_proxy_cmd && !orphaned)
+		release_gcq_cmd(amc_proxy_cmd);
 
 	return ret;
 }

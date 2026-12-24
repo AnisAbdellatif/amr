@@ -853,6 +853,11 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	}
 
 	case AMI_IOC_DEBUG_VERBOSITY:
+		if (arg > U8_MAX) {
+			ret = -EINVAL;
+			goto done;
+		}
+
 		ret = submit_gcq_command(
 			pf_dev->amc_ctrl_ctxt,
 			GCQ_SUBMIT_CMD_DEBUG_VERBOSITY,

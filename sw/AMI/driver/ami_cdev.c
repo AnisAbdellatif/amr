@@ -26,6 +26,13 @@
 
 #define READ_WRITE		(0666)
 
+/*
+ * Largest PDI image accepted for download. This is the size of the largest OSPI
+ * flash supported by the AMC (see FLASH_DEVICE_SIZE_2G in the AMC OSPI driver
+ * and HAL_OSPI_RPU_LENGTH in the V80 profile).
+ */
+#define PDI_MAX_SIZE		(0x10000000)  /* 256MB */
+
 
 static int dev_major = 0;  /* This will be overriden. */
 
@@ -106,6 +113,31 @@ static bool ioctl_needs_admin(unsigned int cmd)
 	default:
 		return true;
 	}
+}
+
+/**
+ * check_bar_data() - Check a BAR request before allocating a buffer for it.
+ * @dev: PCI device struct.
+ * @data: Request passed in from userspace.
+ *
+ * Return: 0 if the request is valid, negative error code otherwise.
+ */
+static int check_bar_data(struct pci_dev *dev, const struct ami_ioc_bar_data *data)
+{
+	uint64_t size = (uint64_t)data->num * sizeof(uint32_t);
+	uint64_t bar_len = 0;
+
+	/* The kernel does not support buffers larger than INT_MAX. */
+	if ((size == 0) || (size > INT_MAX) || (data->addr == 0) ||
+	    (data->bar_idx >= NUM_PCIE_BAR))
+		return -EINVAL;
+
+	bar_len = pci_resource_len(dev, data->bar_idx);
+
+	if ((size > bar_len) || (data->offset > bar_len - size))
+		return -EFAULT;  /* Bad address */
+
+	return 0;
 }
 
 /*
@@ -245,7 +277,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		if ((data.size <= 0) || (data.addr == 0)) {
+		if ((data.size <= 0) || (data.size > PDI_MAX_SIZE) || (data.addr == 0)) {
 			ret = -EINVAL;
 			goto done;
 		}
@@ -371,10 +403,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		if ((data.num <= 0) || (data.addr == 0)) {
-			ret = -EINVAL;
+		ret = check_bar_data(pf_dev->pci, &data);
+		if (ret)
 			goto done;
-		}
 
 		/* Allocate memory for response buffer. */
 		buf = kvzalloc(data.num * sizeof(uint32_t), GFP_KERNEL);
@@ -410,10 +441,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		if ((data.num <= 0) || (data.addr == 0)) {
-			ret = -EINVAL;
+		ret = check_bar_data(pf_dev->pci, &data);
+		if (ret)
 			goto done;
-		}
 
 		/* Allocate memory for payload buffer. */
 		buf = kvzalloc(data.num * sizeof(uint32_t), GFP_KERNEL);

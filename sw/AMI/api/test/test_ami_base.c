@@ -67,6 +67,9 @@ static void test_constants(void **state)
 	(void)state;
 	assert_int_equal(aved()->gcq_major, 1);
 	assert_int_equal(aved()->gcq_minor, 1);
+	assert_int_equal(aved()->amc_major, 2);
+	assert_int_equal(aved()->amc_minor, 4);
+	assert_int_equal(aved()->pdi_buffer_bytes, 0);
 	assert_int_equal(aved()->pdi_chunk_bytes, 32768);
 	assert_int_equal(aved()->request_timeout_ms, 30000);
 	assert_int_equal(aved()->download_timeout_ms, 30000);
@@ -78,6 +81,9 @@ static void test_constants(void **state)
 
 	assert_int_equal(amr()->gcq_major, 1);
 	assert_int_equal(amr()->gcq_minor, 0);
+	assert_int_equal(amr()->amc_major, 3);
+	assert_int_equal(amr()->amc_minor, 1);
+	assert_int_equal(amr()->pdi_buffer_bytes, 100663296);
 	assert_int_equal(amr()->pdi_chunk_bytes, 6291456);
 	assert_int_equal(amr()->request_timeout_ms, 150000);
 	assert_int_equal(amr()->download_timeout_ms, 150000);
@@ -86,6 +92,23 @@ static void test_constants(void **state)
 	assert_false(amr()->has_gpio_reset);
 	assert_true(amr()->has_live_pdi);
 	assert_true(amr()->has_set_fpt);
+}
+
+/* A version is only good for one of the base designs, apart from 2.0 */
+static void test_amc_version(void **state)
+{
+	uint16_t major;
+	uint16_t minor;
+
+	(void)state;
+	for (major = 0; major < 300; major++) {
+		for (minor = 0; minor < 300; minor++) {
+			assert_int_equal(ami_base_amc_is_supported(aved(), major, minor),
+				(major == 2) && (minor < 5));
+			assert_int_equal(ami_base_amc_is_supported(amr(), major, minor),
+				((major == 3) && (minor < 2)) || ((major == 2) && (minor == 0)));
+		}
+	}
 }
 
 /*****************************************************************************/
@@ -448,6 +471,7 @@ int main(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_detect),
 		cmocka_unit_test(test_constants),
+		cmocka_unit_test(test_amc_version),
 		cmocka_unit_test(test_payload_bits),
 		cmocka_unit_test(test_payload_live_pdi),
 		cmocka_unit_test(test_payload_all_fields),

@@ -29,8 +29,6 @@
 #define GCQ_ATTACH_RETRY_TIMEOUT_MS     (1000)
 
 #define GCQ_VER_MAJOR                   (1)
-#define GCQ_VER_MINOR                   (0)
-#define GCQ_VER_PATCH                   (0)
 
 #define GET_GCQ_MAJOR(version)          (version >> 16)
 #define GET_GCQ_MINOR(version)          (version & 0xFFFF)
@@ -958,25 +956,4 @@ uint32_t gcq_init(void)
 		GCQ_DEBUG("gcq_init\r\n");
 	}
 	return xRet;
-}
-
-/**
- * @brief    Sets this modules version information
- */
-int gcq_get_version(GCQVersion *pxVersion)
-{
-	int iStatus = GCQ_ERRORS_INVALID_ARG;
-
-	if ((GCQ_INSTANCE_UPPER_FIREWALL == pxThis->ulUpperFirewall) &&
-		(GCQ_INSTANCE_LOWER_FIREWALL == pxThis->ulLowerFirewall) &&
-		(NULL != pxVersion)) {
-
-		pxVersion->ucVerMajor   = GCQ_VER_MAJOR;
-		pxVersion->ucVerMinor   = GCQ_VER_MINOR;
-		pxVersion->ucVerPatch   = GCQ_VER_PATCH;
-
-		iStatus = GCQ_ERRORS_NONE;
-	}
-
-	return iStatus;
 }

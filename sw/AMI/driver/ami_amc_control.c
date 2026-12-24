@@ -33,12 +33,6 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 
 #define DEVICE_READY_SLEEP_INTERVAL     (100)
 #define DEVICE_READY_RETRY_COUNT        (5)
-#define REQUEST_MSQ_TIMEOUT             (msecs_to_jiffies(150000))   /* 150 seconds */
-/*
- * Timeout for the PDI download can be small as we are packetising the
- * image and sending across one chunk at a time.
- */
-#define REQUEST_DOWNLOAD_TIMEOUT        (msecs_to_jiffies(150000))  /* 150 seconds */
 #define REQUEST_COPY_TIMEOUT            (msecs_to_jiffies(3600000)) /* 60 minutes - based on example max parition size of 64MB */
 #define REQUEST_HEARTBEAT_TIMEOUT       (msecs_to_jiffies(500))     /* 0.5 seconds */
 #define REQUEST_IDENTIFY_TIMEOUT        (msecs_to_jiffies(3000))    /* 3 seconds */
@@ -89,7 +83,7 @@ void dump_amc_log(struct amc_control_ctxt *amc_ctrl_ctxt)
 		return;
 	}
 	msg_idx_addr = (uintptr_t)amc_ctrl_ctxt->gcq_payload_base_virt_addr +
-			offsetof(struct amc_shared_mem, log_msg.log_msg_index);
+			amc_ctrl_ctxt->base->log_index_offset;
 
 	current_log_idx = ioread32((void *)msg_idx_addr);
 
@@ -307,15 +301,19 @@ static bool gcq_device_is_ready(struct amc_control_ctxt *amc_ctrl_ctxt)
 	int i = 0;
 	int retry = DEVICE_READY_RETRY_COUNT;
 	int interval = DEVICE_READY_SLEEP_INTERVAL;
+	uint8_t table[sizeof(struct amc_shared_mem)] = { 0 };
 
 	if (!amc_ctrl_ctxt)
 		return -EINVAL;
 
 	for (i = 0; i < retry; i++) {
 		msleep(interval);
-		memcpy_fromio(&amc_ctrl_ctxt->amc_shared_mem,
+		memcpy_fromio(table,
 			      amc_ctrl_ctxt->gcq_payload_base_virt_addr,
-			      sizeof(amc_ctrl_ctxt->amc_shared_mem));
+			      amc_ctrl_ctxt->base->shared_mem_len);
+		if (ami_base_parse_shared_mem(amc_ctrl_ctxt->base, table, sizeof(table),
+					      &amc_ctrl_ctxt->amc_shared_mem))
+			return false;
 
 		AMI_VDBG(amc_ctrl_ctxt,
 			 "**** AMC Shared Memory virt_addr ****: %p",
@@ -862,68 +860,25 @@ static int check_gcq_supported_version(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				       const uint16_t		major,
 				       const uint16_t		minor)
 {
-	GCQVersion ver = { 0 };
+	const struct ami_base *base = NULL;
 
 	if (!amc_ctrl_ctxt)
 		return -EINVAL;
 
-	if (gcq_get_version(&ver) == SUCCESS) {
-		if ((ver.ucVerMajor == major) && (ver.ucVerMinor == minor)) {
-			AMI_INFO(amc_ctrl_ctxt, "sGCQ Supported Version: %d.%d", major, minor);
-			return SUCCESS;
-		}
+	base = amc_ctrl_ctxt->base;
+	if ((base->gcq_major == major) && (base->gcq_minor == minor)) {
+		AMI_INFO(amc_ctrl_ctxt, "sGCQ Supported Version: %d.%d", major, minor);
+		return SUCCESS;
 	}
 
 	AMI_ERR(amc_ctrl_ctxt,
-		"Unsupported sGCQ Version (expected %d.%d but got %d.%d)",
-		ver.ucVerMajor,
-		ver.ucVerMinor,
+		"Unsupported sGCQ Version (expected %d.%d for the %s base design but got %d.%d)",
+		base->gcq_major,
+		base->gcq_minor,
+		base->name,
 		major,
 		minor);
 	return -ENOTSUPP;
-}
-
-/**
- * struct amc_compat_entry - a single AMC version entry in the compatibility table.
- * @major: AMC major version.
- * @minor: AMC minor version.
- */
-struct amc_compat_entry {
-	uint16_t major;
-	uint16_t minor;
-};
-
-/*
- * Table of AMC firmware versions considered compatible with this AMI build
- * (AMI_VER_MAJOR.AMI_VER_MINOR, see ami_top.h). Patch version and dev-commit
- * count are intentionally not compared.
- *
- * NOTE: Keep this table in sync with the equivalent table in
- * api/vfio-driver/src/ami_device.c (amc_compat_table).
- */
-static const struct amc_compat_entry amc_compat_table[] = {
-	{ 3, 1 }, /* AMC 3.1.0 */
-	{ 3, 0 }, /* AMC 3.0.0 */
-	{ 2, 0 }, /* AMC 2.0.0 */
-};
-
-/**
- * amc_version_is_compatible() - look up an AMC version in the compatibility table.
- * @major: the AMC major version number
- * @minor: the AMC minor version number
- *
- * Return: true if the given AMC version is listed as compatible.
- */
-static bool amc_version_is_compatible(const uint16_t major, const uint16_t minor)
-{
-	size_t i;
-
-	for (i = 0; i < ARRAY_SIZE(amc_compat_table); i++) {
-		if ((amc_compat_table[i].major == major) && (amc_compat_table[i].minor == minor))
-			return true;
-	}
-
-	return false;
 }
 
 /**
@@ -944,7 +899,7 @@ static int check_amc_supported_version(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	if (!amc_ctrl_ctxt)
 		return -EINVAL;
 
-	if (amc_version_is_compatible(major, minor)) {
+	if (ami_base_amc_is_supported(amc_ctrl_ctxt->base, major, minor)) {
 		AMI_INFO(amc_ctrl_ctxt, "AMC Supported Version : %d.%d", major, minor);
 		return SUCCESS;
 	}
@@ -952,8 +907,8 @@ static int check_amc_supported_version(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	AMI_WARN(
 		amc_ctrl_ctxt,
 		"Potentially incompatible AMC version detected (expected %d.%d but got %d.%d)",
-		AMI_VER_MAJOR,
-		AMI_VER_MINOR,
+		amc_ctrl_ctxt->base->amc_major,
+		amc_ctrl_ctxt->base->amc_minor,
 		major,
 		minor
 	);
@@ -1293,7 +1248,7 @@ static int logging_thread(void *data)
 		memset_io((void __iomem *)log_buffer_addr, 0x0, amc_ctxt->amc_shared_mem.log_msg.log_msg_buf_len);
 
 		msg_idx_addr = (uintptr_t)amc_ctxt->gcq_payload_base_virt_addr +
-			       offsetof(struct amc_shared_mem, log_msg.log_msg_index);
+			       amc_ctxt->base->log_index_offset;
 
 		/* The index belongs to the AMC, so only read it and start from there */
 		log_idx = ioread32((void __iomem *)msg_idx_addr);
@@ -1541,14 +1496,27 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			* through this memory but through its PDI buffer, at the same
 			* offset. It compares the size of the source partition with the
 			* size we pass in, so pass in what is left of that buffer and
-			* not `data_size`.
+			* not `data_size`. An AMC without such a buffer does copy
+			* through this memory and gets the size of the partition.
 			*/
 			ret = acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length);
 			if (ret)
 				goto done;
 
 			amc_proxy_cmd->cmd_page = &amc_ctrl_ctxt->gcq_data_page;
-			payload_size = AMC_PDI_BUFFER_SIZE - (uint32_t)payload_address;
+			if (amc_ctrl_ctxt->base->pdi_buffer_bytes) {
+				payload_size = amc_ctrl_ctxt->base->pdi_buffer_bytes -
+					(uint32_t)payload_address;
+			} else if (data_size <= length) {
+				payload_size = data_size;
+			} else {
+				AMI_ERR(amc_ctrl_ctxt,
+					"Partition size is %d but allocated length is %d",
+					data_size,
+					length);
+				ret = -EMSGSIZE;
+				goto done;
+			}
 
 			AMI_VDBG(amc_ctrl_ctxt,
 				"Copy partition max data size = %d, actual size = %d",
@@ -1726,7 +1694,8 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	init_completion(req_complete);
 
 	/* Set timeout in ms */
-	amc_proxy_cmd->cmd_timeout_jiffies = jiffies + REQUEST_MSQ_TIMEOUT;
+	amc_proxy_cmd->cmd_timeout_jiffies = jiffies +
+		msecs_to_jiffies(amc_ctrl_ctxt->base->request_timeout_ms);
 	amc_proxy_cmd->cmd_gcq_cfg = &amc_ctrl_ctxt->gcq_consumer;
 	amc_proxy_cmd->cmd_rcode = 0;
 	amc_proxy_cmd->cmd_suppress_dbg = false;
@@ -1783,8 +1752,9 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			sizeof(pdi_download_request.pdi_md5));
 		pdi_download_request.pdi_size = amc_ctrl_ctxt->pdi_size;
 
-		/* Set longer timeout for the PDI download */
-		amc_proxy_cmd->cmd_timeout_jiffies = jiffies + REQUEST_DOWNLOAD_TIMEOUT;
+		/* The timeout is for a single chunk */
+		amc_proxy_cmd->cmd_timeout_jiffies = jiffies +
+			msecs_to_jiffies(amc_ctrl_ctxt->base->download_timeout_ms);
 		ret = amc_proxy_request_pdi_download(amc_proxy_cmd, &pdi_download_request);
 	}
 	break;
@@ -2227,8 +2197,8 @@ int setup_amc(struct pci_dev		*dev,
 			dev,
 			"Running in compatibility mode - most features will be unavailable!"
 			" Update your AMC to version %d.%d.",
-			AMI_VER_MAJOR,
-			AMI_VER_MINOR
+			base->amc_major,
+			base->amc_minor
 		);
 
 		/* Stop the logging thread if it's been created */

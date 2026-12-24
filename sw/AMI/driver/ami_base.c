@@ -105,18 +105,43 @@ _Static_assert(sizeof(struct amc_shared_mem) == 48, "wrong shared memory table s
 _Static_assert(offsetof(struct amc_shared_mem, uuid) == 20, "wrong shared memory table offset");
 _Static_assert(offsetof(struct amc_shared_mem, log_msg) == 28, "wrong shared memory table offset");
 
+/**
+ * struct amc_compat_entry - a single AMC version entry in the compatibility table.
+ * @major: AMC major version.
+ * @minor: AMC minor version.
+ */
+struct amc_compat_entry {
+	uint16_t major;
+	uint16_t minor;
+};
+
 /*****************************************************************************/
 /* Local Variables                                                           */
 /*****************************************************************************/
+
+/*
+ * AMC versions of the AMR base design which work with this driver.
+ *
+ * NOTE: Keep this table in sync with the equivalent table in
+ * api/vfio-driver/src/ami_device.c (amc_compat_table).
+ */
+static const struct amc_compat_entry amc_compat_table[] = {
+	{ 3, 1 }, /* AMC 3.1.0 */
+	{ 3, 0 }, /* AMC 3.0.0 */
+	{ 2, 0 }, /* AMC 2.0.0 */
+};
 
 static const struct ami_base aved_base = {
 	.name			= "aved",
 	.bar0_len		= 256 * 1024 * 1024,
 	.gcq_major		= 1,
 	.gcq_minor		= 1,
+	.amc_major		= 2,
+	.amc_minor		= 4,
 	.pdi_chunk_bytes	= 32 * 1024,
 	/* The table is padded to 32K */
 	.fpt_pdi_offset		= 0x8000,
+	.pdi_buffer_bytes	= 0,
 	.request_timeout_ms	= 30000,
 	.download_timeout_ms	= 30000,
 	.data_payload_len	= sizeof(struct aved_data_payload),
@@ -136,9 +161,13 @@ static const struct ami_base amr_base = {
 	.bar0_len		= 8 * 1024 * 1024,
 	.gcq_major		= 1,
 	.gcq_minor		= 0,
+	.amc_major		= 3,
+	.amc_minor		= 1,
 	.pdi_chunk_bytes	= 6144 * 1024,
 	/* The table is a header and 3 entries of 128K each */
 	.fpt_pdi_offset		= 0x80000,
+	/* HAL_RPU_MEMORY_BUFFER_BASE, 32 MiB to 128 MiB, not in the shared memory */
+	.pdi_buffer_bytes	= 96 * 1024 * 1024,
 	.request_timeout_ms	= 150000,
 	.download_timeout_ms	= 150000,
 	.data_payload_len	= sizeof(struct amr_data_payload),
@@ -168,6 +197,26 @@ const struct ami_base *ami_base_detect(uint64_t bar0_len)
 		return &amr_base;
 
 	return NULL;
+}
+
+/*
+ * Check if an AMC version works with this driver. Patch version and dev-commit
+ * count are intentionally not compared.
+ */
+bool ami_base_amc_is_supported(const struct ami_base *base, uint16_t major, uint16_t minor)
+{
+	size_t i;
+
+	/* Same rule as in the driver of the AVED releases */
+	if (base == &aved_base)
+		return (major == base->amc_major) && (minor <= base->amc_minor);
+
+	for (i = 0; i < sizeof(amc_compat_table) / sizeof(amc_compat_table[0]); i++) {
+		if ((amc_compat_table[i].major == major) && (amc_compat_table[i].minor == minor))
+			return true;
+	}
+
+	return false;
 }
 
 /*

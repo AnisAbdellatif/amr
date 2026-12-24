@@ -31,8 +31,11 @@
  * @bar0_len: Exact size of BAR0, identifies the base design
  * @gcq_major: sGCQ major version of the AMC
  * @gcq_minor: sGCQ minor version of the AMC
+ * @amc_major: Newest AMC major version which is supported
+ * @amc_minor: Newest AMC minor version which is supported
  * @pdi_chunk_bytes: Size of one PDI download chunk
  * @fpt_pdi_offset: Offset of the PDI in an FPT image
+ * @pdi_buffer_bytes: Size of the AMC memory for a partition copy, 0 if it uses the shared memory
  * @request_timeout_ms: Timeout of a normal request
  * @download_timeout_ms: Timeout of one PDI download chunk
  * @data_payload_len: Length of the data request payload, also the longest payload
@@ -50,8 +53,11 @@ struct ami_base {
 	uint64_t	bar0_len;
 	uint8_t		gcq_major;
 	uint8_t		gcq_minor;
+	uint8_t		amc_major;
+	uint8_t		amc_minor;
 	uint32_t	pdi_chunk_bytes;
 	uint32_t	fpt_pdi_offset;
+	uint32_t	pdi_buffer_bytes;
 	uint32_t	request_timeout_ms;
 	uint32_t	download_timeout_ms;
 	uint32_t	data_payload_len;
@@ -223,6 +229,16 @@ struct amc_shared_mem {
  * Return: the base design or NULL if the card is not known.
  */
 const struct ami_base *ami_base_detect(uint64_t bar0_len);
+
+/**
+ * ami_base_amc_is_supported() - Check if an AMC version works with this driver.
+ * @base: The base design.
+ * @major: The AMC major version.
+ * @minor: The AMC minor version.
+ *
+ * Return: true if the AMC version is supported.
+ */
+bool ami_base_amc_is_supported(const struct ami_base *base, uint16_t major, uint16_t minor);
 
 /**
  * ami_base_encode_payload() - Build the payload of a data request.

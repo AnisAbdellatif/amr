@@ -35,7 +35,7 @@ The following table lists available AMI commands. Use `--help` with any command 
 | 7  | EEPROM   | Mfg Info       | `ami_tool mfg_info -d <b:d.f>`                                            | Read manufacturing information    |
 | 8  | OSPI     | CfgMem Info    | `ami_tool cfgmem_info -d <b:d.f> -t primary`                              | Read config memory information    |
 | 9  | OSPI     | CfgMem Flags   | `ami_tool cfgmem_flags_rd -d <b:d.f> -t primary -p 2`                     | Read config memory information    |
-| 10 | OSPI     | CfgMem Flags   | `ami_tool cfgmem_flags_wr -d <b:d.f> -t primary -p 2 -i <on/off>`         | Write config memory information   |
+| 10 | OSPI     | CfgMem Flags   | `sudo ami_tool cfgmem_flags_wr -d <b:d.f> -t primary -p 2 -i <on/off>`         | Write config memory information   |
 | 11 | OSPI     | CfgMem Program | `sudo ami_tool cfgmem_program -d <b:d.f> -i <OSPI image> -p 1 -t primary` | Program PDI bitstream onto device |
 | 12 | OSPI     | CfgMem FPT     | `sudo ami_tool cfgmem_fpt -d <b:d.f> -t primary -i <fpt_file>`            | Program FPT onto OSPI             |
 | 13 | OSPI     | CfgMem Copy    | `sudo ami_tool cfgmem_copy -d 1 -i primary:0 -p primary:1`                | Copy partition to another         |
@@ -44,7 +44,7 @@ The following table lists available AMI commands. Use `--help` with any command 
 | 16 | APU      | PDI Program    | `sudo ami_tool pdi_program -d <b:d.f> -i <apu_linux.pdi> -a`              | Download APU image                |
 | 17 | RPU      | PDI Program    | `sudo ami_tool pdi_program -d <b:d.f> -i <rpu1.pdi> -r`                   | Download RPU1 image               |
 | 18 | Sensor   | Read Sensors   | `ami_tool sensors -d <b:d.f>`                                             | Get sensor values                 |
-| 19 | Debug    | Verbosity      | `ami_tool debug_verbosity -d <b:d.f> -l debug`                            | Set log level                     |
+| 19 | Debug    | Verbosity      | `sudo ami_tool debug_verbosity -d <b:d.f> -l debug`                            | Set log level                     |
 
 ### 3. Glossary
 

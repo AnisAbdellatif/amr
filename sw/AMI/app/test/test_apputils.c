@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
 #include <unistd.h>
 #include <cmocka.h>
 
@@ -130,6 +131,21 @@ static int uuid_from_json(const char *json, char uuid[AMI_LOGIC_UUID_SIZE])
 #define UUID_JSON(value)	"{\"design\": {\"logic_uuid\": " value "}}"
 #define UUID_32			"0123456789abcdef0123456789abcdef"
 
+static void test_read_file_too_large(void **state)
+{
+	char path[] = "/tmp/ami_test_XXXXXX";
+	uint8_t *buf = NULL;
+	uint32_t size = 0;
+	int fd = mkstemp(path);
+
+	/* A sparse file; its size does not fit into 32 bits. */
+	assert_true(fd >= 0);
+	assert_int_equal(ftruncate(fd, 0x100000014L), 0);
+	assert_int_equal(read_file(path, &buf, &size), EXIT_FAILURE);
+	close(fd);
+	unlink(path);
+}
+
 static void test_find_logic_uuid(void **state)
 {
 	char uuid[AMI_LOGIC_UUID_SIZE] = { 0 };
@@ -146,11 +162,16 @@ static void test_format_mfg_date(void **state)
 {
 	char str[64] = { 0 };
 
-	assert_int_equal(setenv("TZ", "Asia/Kolkata", 1), 0);
+	/* Local time skips 02:00 to 03:00 on 7 April 1996, UTC does not. */
+	assert_int_equal(setenv("TZ", "EST5EDT,M4.1.0,M10.5.0", 1), 0);
+	tzset();
 	assert_int_equal(format_mfg_date(1, str, sizeof(str)), EXIT_SUCCESS);
 	assert_string_equal(str, "Mon Jan  1 00:01:00 1996");
 	assert_int_equal(format_mfg_date(31 * 24 * 60, str, sizeof(str)), EXIT_SUCCESS);
 	assert_string_equal(str, "Thu Feb  1 00:00:00 1996");
+	assert_int_equal(format_mfg_date((97 * 24 + 2) * 60 + 30, str, sizeof(str)),
+		EXIT_SUCCESS);
+	assert_string_equal(str, "Sun Apr  7 02:30:00 1996");
 }
 
 int main(void)
@@ -159,6 +180,7 @@ int main(void)
 		cmocka_unit_test(test_parse_number),
 		cmocka_unit_test(test_read_hex_data),
 		cmocka_unit_test(test_snapshot_file),
+		cmocka_unit_test(test_read_file_too_large),
 		cmocka_unit_test(test_find_logic_uuid),
 		cmocka_unit_test(test_format_mfg_date),
 	};

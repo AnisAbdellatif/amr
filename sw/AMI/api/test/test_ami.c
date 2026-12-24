@@ -11,6 +11,13 @@
 #include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/resource.h>
+#include <sys/eventfd.h>
+#include <time.h>
+#include <pthread.h>
+#include <sys/utsname.h>
 
 /* Test includes */
 #include "test_harness.h"
@@ -20,6 +27,7 @@
 
 /* AMI API includes */
 #include "ami_internal.h"
+#include "ami_program.h"
 
 /*****************************************************************************/
 /* Defines                                                                   */
@@ -149,6 +157,13 @@ void test_happy_convert_num(void **state)
 		AMI_STATUS_OK
 	);
 	assert_int_equal(num, 16);
+
+	/* Happy path - no trailing newline */
+	assert_int_equal(
+		ami_convert_num("-123", 10, &num),
+		AMI_STATUS_OK
+	);
+	assert_int_equal(num, -123);
 }
 
 void test_fail_convert_num(void **state)
@@ -168,6 +183,21 @@ void test_fail_convert_num(void **state)
 		AMI_STATUS_ERROR
 	);
 	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+}
+
+void test_fail_convert_num_format(void **state)
+{
+	const char *bad[] = { "", "\n", "unknown\n", "123junk", "99999999999999999999\n" };
+	long num = 7;
+	int i = 0;
+
+	/* Failure path - not a number, or out of range */
+	for (i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++) {
+		ami_set_last_error(AMI_ERROR_NONE, NULL);
+		assert_int_equal(ami_convert_num(bad[i], 10, &num), AMI_STATUS_ERROR);
+		assert_int_equal(ami_last_error, AMI_ERROR_EFMT);
+		assert_int_equal(num, 7);
+	}
 }
 
 void test_happy_set_last_error(void **state)
@@ -285,6 +315,24 @@ void test_happy_ami_get_last_error(void **state)
 	);
 }
 
+static void *fail_in_thread(void *data)
+{
+	ami_set_last_error(AMI_ERROR_EIO, NULL);
+	return NULL;
+}
+
+void test_happy_last_error_per_thread(void **state)
+{
+	pthread_t thread;
+
+	/* Happy path - another thread's error does not replace ours */
+	ami_set_last_error(AMI_ERROR_EINVAL, "%s", "testing");
+	assert_int_equal(pthread_create(&thread, NULL, fail_in_thread, NULL), 0);
+	assert_int_equal(pthread_join(thread, NULL), 0);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	assert_string_equal(ami_get_last_error(), "EINVAL: Invalid arguments [testing].\r\n");
+}
+
 void test_happy_ami_parse_bdf(void **state)
 {
 	/* Happy path - bus only */
@@ -333,6 +381,109 @@ void test_fail_ami_parse_bdf(void **state)
 	);
 }
 
+/* Callback calls and counter total; only read after the watcher has been joined */
+static int event_calls = 0;
+static uint64_t event_total = 0;
+
+static void count_events(enum ami_event_status status, uint64_t ctr, void *data)
+{
+	event_calls++;
+
+	if (status == AMI_EVENT_STATUS_OK)
+		event_total += ctr;
+}
+
+void test_fail_ami_watch_driver_events(void **state)
+{
+	struct ami_event_data evt = { 0 };
+	struct rlimit old = { 0 };
+	struct rlimit none = { 0 };
+	int ret = AMI_STATUS_OK;
+
+	/* Failure path - no descriptor left for the eventfd */
+	assert_int_equal(getrlimit(RLIMIT_NOFILE, &old), 0);
+	none = old;
+	none.rlim_cur = 0;
+	assert_int_equal(setrlimit(RLIMIT_NOFILE, &none), 0);
+	ret = ami_watch_driver_events(&evt, count_events, NULL);
+	assert_int_equal(setrlimit(RLIMIT_NOFILE, &old), 0);
+
+	assert_int_equal(ret, AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EBADF);
+	assert_int_equal(evt.efd, AMI_INVALID_FD);
+
+	/* Stopping a watcher that never started must not close stdin */
+	ret = fcntl(STDIN_FILENO, F_GETFD);
+	assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
+	assert_int_equal(fcntl(STDIN_FILENO, F_GETFD), ret);
+}
+
+void test_happy_ami_stop_watching_events(void **state)
+{
+	struct ami_event_data evt = { 0 };
+	struct timespec start = { 0 };
+	struct timespec end = { 0 };
+
+	/* Happy path - stops at once and without a callback when nothing happened */
+	event_calls = 0;
+	event_total = 0;
+	assert_int_equal(ami_watch_driver_events(&evt, count_events, NULL), AMI_STATUS_OK);
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
+	clock_gettime(CLOCK_MONOTONIC, &end);
+	assert_in_range((end.tv_sec - start.tv_sec) * 1000 +
+		(end.tv_nsec - start.tv_nsec) / 1000000, 0, 500);
+	assert_int_equal(event_calls, 0);
+	assert_int_equal(evt.efd, AMI_INVALID_FD);
+
+	/* Happy path - events signalled just before the stop are still delivered */
+	assert_int_equal(ami_watch_driver_events(&evt, count_events, NULL), AMI_STATUS_OK);
+	assert_int_equal(eventfd_write(evt.efd, 3), 0);
+	assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
+	assert_int_equal(event_total, 3);
+}
+
+void test_happy_ami_watch_pdi_progress(void **state)
+{
+	/* One full chunk of the driver (6 MiB) and a short one */
+	const uint32_t chunk = 6144 * 1024;
+	struct ami_pdi_progress progress = { 0 };
+	struct ami_event_data evt = { 0 };
+	struct utsname uts = { 0 };
+	int major = 0, minor = 0;
+	bool counts_events = false;
+
+	assert_int_equal(uname(&uts), 0);
+	assert_int_equal(sscanf(uts.release, "%d.%d", &major, &minor), 2);
+	counts_events = (major > 6) || ((major == 6) && (minor >= 8));
+
+	/* Happy path - two events read in one go add up to the image size */
+	event_total = 0;
+	progress.bytes_to_write = chunk + 100;
+	assert_int_equal(ami_watch_driver_events(&evt, count_events, &progress), AMI_STATUS_OK);
+	assert_int_equal(eventfd_write(evt.efd, counts_events ? 2 : chunk + 100), 0);
+	assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
+	assert_int_equal(event_total, chunk + 100);
+
+	/* Happy path - one of two full chunks is half of the image */
+	event_total = 0;
+	progress.bytes_to_write = 2 * chunk;
+	assert_int_equal(ami_watch_driver_events(&evt, count_events, &progress), AMI_STATUS_OK);
+	assert_int_equal(eventfd_write(evt.efd, counts_events ? 1 : chunk), 0);
+	assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
+	assert_int_equal(event_total, chunk);
+
+	/* Happy path - the last chunk is not reported before it was written */
+	if (counts_events) {
+		event_total = 0;
+		progress.bytes_to_write = chunk + 100;
+		assert_int_equal(ami_watch_driver_events(&evt, count_events, &progress), AMI_STATUS_OK);
+		assert_int_equal(eventfd_write(evt.efd, 1), 0);
+		assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
+		assert_int_equal(event_total, (chunk + 100) / 2);
+	}
+}
+
 /*****************************************************************************/
 
 int main(void)
@@ -340,14 +491,19 @@ int main(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_happy_convert_num),
 		cmocka_unit_test(test_fail_convert_num),
+		cmocka_unit_test(test_fail_convert_num_format),
 		cmocka_unit_test(test_happy_set_last_error),
 		cmocka_unit_test(test_happy_ami_get_driver_version),
 		cmocka_unit_test(test_fail_ami_get_driver_version),
 		cmocka_unit_test(test_happy_ami_get_api_version),
 		cmocka_unit_test(test_fail_ami_get_api_version),
 		cmocka_unit_test(test_happy_ami_get_last_error),
+		cmocka_unit_test(test_happy_last_error_per_thread),
 		cmocka_unit_test(test_happy_ami_parse_bdf),
 		cmocka_unit_test(test_fail_ami_parse_bdf),
+		cmocka_unit_test(test_fail_ami_watch_driver_events),
+		cmocka_unit_test(test_happy_ami_stop_watching_events),
+		cmocka_unit_test(test_happy_ami_watch_pdi_progress),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

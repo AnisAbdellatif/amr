@@ -929,19 +929,20 @@ static DRIVER_ATTR_RO(version);
  * @buf: Input character buffer.
  * @count: Number of bytes in input buffer.
  *
- * Return: Number of bytes used from the buffer.
+ * Return: Number of bytes used from the buffer or negative error code.
  */
 static ssize_t ami_debug_enabled_store(struct device_driver *drv, const char *buf, size_t count)
 {
-	uint8_t set_output_status = 0;
+	int ret = 0;
 
 	if (!drv || !buf)
 		return 0;
 	if (count > AMI_DEBUG_INPUT_LIMIT)
 		return -EINVAL;
 
-	sscanf(buf, "%hhd", &set_output_status);
-	ami_debug_enabled = set_output_status;
+	ret = kstrtobool(buf, &ami_debug_enabled);
+	if (ret)
+		return ret;
 
 	return count;
 }
@@ -993,13 +994,13 @@ static int __init vmc_entry(void)
 	if (ret)
 		goto remove_device_attr;
 
-	/* Create 'ami_debug_enabled' attribute */
+	/* Create 'ami_debug_enabled' attribute - the user may write to it at once. */
+	ami_debug_enabled = false;
 	ret = driver_create_file(&pcie_driver_core.driver, &driver_attr_ami_debug_enabled);
 	if (ret)
 		goto remove_version_attr;
 
 	PR_INFO("Successfully loaded driver to the kernel");
-	ami_debug_enabled = false;
 	return SUCCESS;
 
 remove_version_attr:

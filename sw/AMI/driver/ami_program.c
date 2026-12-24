@@ -20,6 +20,8 @@
 /* For invalidating the first PDI chunk in case the download fails */
 #define INVALID_BOOT_TAG	(0xFFFFFFFF)
 #define BOOT_TAG_OFFSET		(0x14)  /* Same as HAL_APC_PDI_BIT_MASK in the AMC */
+/* An FPT image is the table (header + 3 entries, 128K each) followed by the PDI of partition 0 */
+#define FPT_BOOT_TAG_OFFSET	(0x80000 + BOOT_TAG_OFFSET)
 #define BOOT_TAG_CHUNK		(0)
 
 
@@ -91,10 +93,10 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 			bytes_to_write = (PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER);
 
 		/*
-		 * Don't invalidate the boot tag if we're updating the FPT
+		 * Don't invalidate the boot tag if we're loading a live PDI
 		 * or if there is only a single chunk.
 		 */
-		if ((part == FPT_UPDATE_FLAG) || (num_chunks == 1) || (part == PDI_PROGRAM_FLAG) ||
+		if ((num_chunks == 1) || (part == PDI_PROGRAM_FLAG) ||
 			(part == PDI_APU_PROGRAM_FLAG) || (part == PDI_RPU_PROGRAM_FLAG) ||
 			((num_chunks > 1) && (chunk != BOOT_TAG_CHUNK))) {
 			/*
@@ -116,7 +118,8 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 				#endif
 		} else {
 			/* The first chunk is a full chunk, so the tag is within `buf` */
-			uint32_t *boot_tag = (uint32_t*)&buf[BOOT_TAG_OFFSET];
+			uint32_t *boot_tag = (uint32_t*)&buf[
+				(part == FPT_UPDATE_FLAG) ? FPT_BOOT_TAG_OFFSET : BOOT_TAG_OFFSET];
 			uint32_t valid_boot_tag = *boot_tag;
 
 			AMI_VDBG(

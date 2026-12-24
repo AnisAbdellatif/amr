@@ -781,10 +781,14 @@ int ami_dev_read_uuid(ami_device *dev, char buf[AMI_LOGIC_UUID_SIZE])
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (ami_read_sysfs(dev, SYSFS_LOGIC_UUID, raw_buf) == AMI_STATUS_OK) {
-		/*
-		 * This will also strip the new line because we're specifying
-		 * the maximum size of the logic UUID.
-		 */
+		/* Strip newline */
+		raw_buf[strcspn(raw_buf, "\r\n")] = 0;
+
+		/* The driver has no UUID to show if the AMC is not running */
+		if (!raw_buf[0])
+			return AMI_API_ERROR_M(AMI_ERROR_ERET, "no logic uuid");
+
+		memset(buf, 0x00, AMI_LOGIC_UUID_SIZE);
 		strncpy(buf, raw_buf, AMI_LOGIC_UUID_SIZE - 1);
 		ret = AMI_STATUS_OK;
 	}

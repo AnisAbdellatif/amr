@@ -246,6 +246,8 @@ int ami_dev_set_amc_debug_level(ami_device *dev, enum ami_amc_debug_level level)
  * @dev: Device handle.
  * @buf: Buffer to hold output string.
  *
+ * A device whose AMC is not running has no logic uuid; this is an error.
+ *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
  */
 int ami_dev_read_uuid(ami_device *dev, char buf[AMI_LOGIC_UUID_SIZE]);

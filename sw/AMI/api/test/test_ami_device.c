@@ -537,6 +537,29 @@ void test_happy_ami_dev_read_uuid(void **state)
 		AMI_STATUS_OK
 	);
 	assert_string_equal(buf, "84b455ddf4566d48b0118c3f375e4cbc");
+
+	/* Happy path - the string ends at the newline, whatever was in the buffer */
+	memset(buf, 'x', sizeof(buf));
+	WRAPPER_ACTION(OK, read);
+	WRAPPER_ACTION(OK, open);
+	WRAPPER_ACTION(OK, close);
+	will_return(__wrap_read, "84b455dd\n");
+	assert_int_equal(
+		ami_dev_read_uuid(&dev, buf),
+		AMI_STATUS_OK
+	);
+	assert_string_equal(buf, "84b455dd");
+
+	memset(buf, 'x', sizeof(buf));
+	WRAPPER_ACTION(OK, read);
+	WRAPPER_ACTION(OK, open);
+	WRAPPER_ACTION(OK, close);
+	will_return(__wrap_read, "84b455ddf4566d48b0118c3f375e4cbc\n");
+	assert_int_equal(
+		ami_dev_read_uuid(&dev, buf),
+		AMI_STATUS_OK
+	);
+	assert_string_equal(buf, "84b455ddf4566d48b0118c3f375e4cbc");
 }
 
 void test_fail_ami_dev_read_uuid(void **state)
@@ -557,6 +580,18 @@ void test_fail_ami_dev_read_uuid(void **state)
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
 	assert_int_equal(
 		ami_dev_read_uuid(&dev, NULL),
+		AMI_STATUS_ERROR
+	);
+
+	/* Failure path - the driver has no uuid */
+	WRAPPER_ACTION(OK, read);
+	WRAPPER_ACTION(OK, open);
+	WRAPPER_ACTION(OK, close);
+	will_return(__wrap_read, "\n");
+	expect_function_call(__wrap_ami_set_last_error);
+	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_ERET);
+	assert_int_equal(
+		ami_dev_read_uuid(&dev, buf),
 		AMI_STATUS_ERROR
 	);
 }

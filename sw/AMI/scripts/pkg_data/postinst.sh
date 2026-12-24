@@ -28,6 +28,7 @@ if [ "${MOD_NAME}" = "ami" ]; then
     fi
 
     # Remove vfio-pci udev rules if they exist (from previous vfio driver installation)
+    rm -f /usr/local/sbin/ami-vfio-group
     if [ -f /etc/udev/rules.d/90-ami-vfio.rules ]; then
         echo "Removing vfio-pci udev rules from previous userspace driver installation"
         rm -f /etc/udev/rules.d/90-ami-vfio.rules
@@ -52,7 +53,12 @@ if [ "${MOD_NAME}" = "ami" ]; then
 
     # Clean up leftover VFIO symlinks from previous userspace driver installation
     echo "Removing VFIO device symlinks (if any)"
-    rm -f /dev/ami-bdf-* 2>/dev/null || true
+    for link in /dev/ami-bdf-*; do
+        [ -L "$link" ] || continue
+        case "$(readlink "$link")" in
+            /dev/vfio/[0-9]*|vfio/[0-9]*) rm -f "$link" ;;
+        esac
+    done
 
     # Unload vfio-pci modules to prevent conflicts with ami kernel driver
     # This ensures vfio-pci won't auto-bind devices after PCI rescan (during cfgmem operations)
@@ -283,6 +289,38 @@ else
         echo "Installing VFIO recovery tool: /usr/local/sbin/ami-vfio-recover"
         install -D -m 755 "${VFIO_SRC_DIR}/recover_vfio_device.sh" /usr/local/sbin/ami-vfio-recover
 
+        groupadd -r -f ami
+        echo "VFIO access requires membership in the ami group."
+
+        # udev PROGRAM returns the BDF only for a group dedicated to one card.
+        cat > /usr/local/sbin/ami-vfio-group <<'EOF'
+#!/bin/sh
+case "$1" in
+    ''|*[!0-9]*) exit 1 ;;
+esac
+slot=
+pf=
+for dev in /sys/kernel/iommu_groups/"$1"/devices/*; do
+    bdf=${dev##*/}
+    case "$bdf" in
+        ????:??:??.[0-7]) ;;
+        *) exit 1 ;;
+    esac
+    [ "$(cat "$dev/vendor")" = "0x10ee" ] || exit 1
+    [ -n "$slot" ] || slot=${bdf%.*}
+    [ "${bdf%.*}" = "$slot" ] || exit 1
+    if [ "${bdf##*.}" = 0 ]; then
+        case "$(cat "$dev/device")" in
+            0x50b4|0x50f4|0x5710) pf=${bdf#*:} ;;
+            *) exit 1 ;;
+        esac
+    fi
+done
+[ -n "$pf" ] || exit 1
+echo "$pf"
+EOF
+        chmod 755 /usr/local/sbin/ami-vfio-group
+
         echo "Installing udev rules: /etc/udev/rules.d/90-ami-vfio.rules"
         mkdir -p /etc/udev/rules.d
         cat > /etc/udev/rules.d/90-ami-vfio.rules <<'EOF'
@@ -299,20 +337,10 @@ ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x10ee", ATTR{device}=="0x5710",
   ATTR{driver_override}="vfio-pci", \
   RUN+="/bin/sh -c 'echo %k > /sys/bus/pci/drivers/vfio-pci/bind 2>/dev/null || true'"
 
-# For AMI VFIO groups: create BDF symlink and relax permissions
-SUBSYSTEM=="vfio", ACTION=="add", KERNEL=="[0-9]*", \
-  RUN+="/bin/sh -c 'g=\"$${DEVNAME##*/}\"; \
-    for p in /sys/bus/pci/devices/*; do \
-      [ \"$$(basename $$(readlink $$p/iommu_group 2>/dev/null))\" = \"$$g\" ] || continue; \
-      v=$$(cat $$p/vendor 2>/dev/null); d=$$(cat $$p/device 2>/dev/null); \
-      { [ \"$$v\" = \"0x10ee\" ] && { [ \"$$d\" = \"0x50b4\" ] || [ \"$$d\" = \"0x50f4\" ] || [ \"$$d\" = \"0x5710\" ]; }; } || continue; \
-      ln -sf \"$$DEVNAME\" /dev/ami-bdf-$$(basename $$p | cut -d: -f2-); \
-      chmod 0666 \"$$DEVNAME\"; \
-    done'"
-
-# Remove symlinks when VFIO group is removed
-SUBSYSTEM=="vfio", ACTION=="remove", KERNEL=="[0-9]*", \
-  RUN+="/bin/sh -c 'rm -f /dev/ami-bdf-*'"
+# Let udev own each link for the lifetime of its VFIO group.
+SUBSYSTEM=="vfio", ACTION=="add|change", KERNEL=="[0-9]*", \
+  PROGRAM=="/usr/local/sbin/ami-vfio-group $kernel", \
+  GROUP="ami", MODE="0660", SYMLINK+="ami-bdf-$result"
 EOF
         chmod 644 /etc/udev/rules.d/90-ami-vfio.rules
 

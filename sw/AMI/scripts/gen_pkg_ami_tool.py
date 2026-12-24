@@ -407,6 +407,7 @@ def main(args):
             SPEC_FILE += ['Buildroot: %{_topdir}' ]
             if opt.driver == 'vfio':
                 SPEC_FILE += ['Requires(pre): /usr/bin/pgrep']
+                SPEC_FILE += ['Requires(post): /usr/sbin/groupadd']
             for dep in config['pkg']['deps']['rpm']:
                 SPEC_FILE += ['Requires: ' + dep]
             SPEC_FILE += ['']
@@ -483,6 +484,7 @@ def main(args):
             CONTROL += ['Section: devel']
             if opt.driver == 'vfio':
                 CONTROL += ['Pre-Depends: procps']
+                config['pkg']['deps']['deb'].append('passwd')
             if len(config['pkg']['deps']['deb']) > 0:
                 CONTROL += ['Depends: ' + ', '.join(config['pkg']['deps']['deb'])]
             if len(config['pkg']['conflicts']['deb']) > 0:

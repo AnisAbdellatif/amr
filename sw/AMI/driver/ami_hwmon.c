@@ -1401,7 +1401,11 @@ int register_hwmon(struct device *dev, struct pf_dev_struct *pf_dev)
 			);
 	}
 
-	hwmon_dev = devm_hwmon_device_register_with_info(
+	/*
+	 * Not the managed version: the callbacks use pf_dev, so the hwmon device
+	 * must be gone before pf_dev is freed (see `remove_hwmon`).
+	 */
+	hwmon_dev = hwmon_device_register_with_info(
 		dev, "Alveo", pf_dev, &amc_hwmon_info, extra_groups);
 
 	if (IS_ERR(hwmon_dev))
@@ -1420,12 +1424,9 @@ int register_hwmon(struct device *dev, struct pf_dev_struct *pf_dev)
 
 /*
  * Unregister hwmon device.
- *
- * Note: Since we use devm_hwmon_device_register_with_info(), the hwmon
- * device is automatically unregistered when the parent device is removed.
- * This function is kept for API compatibility but is intentionally a no-op.
  */
 void remove_hwmon(struct device *dev)
 {
-	(void)dev; /* Unused - devm handles cleanup automatically */
+	if (dev)
+		hwmon_device_unregister(dev);
 }

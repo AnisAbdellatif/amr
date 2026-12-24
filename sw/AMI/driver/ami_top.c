@@ -326,8 +326,8 @@ static int create_pf_dev_data(struct pci_dev *dev)
 		/* We don't bail out if the sensor discover fails - the user
 		 * should still be able to access the device regardless. We do
 		 * bail out, however, if the hwmon init fails as this should not
-		 * happen. NOTE: Both, the sensor data and hwmon data use managed
-		 * memory so no cleanup is necessary.
+		 * happen. NOTE: The sensor data uses managed memory so no cleanup
+		 * is necessary, but the hwmon device must be unregistered.
 		 */
 		int discover_attempt = 0;
 		int discover_ret = 0;
@@ -397,6 +397,7 @@ delete_sysfs:
 	remove_sysfs(&dev->dev);
 
 remove_pf_dev:
+	remove_hwmon(pf_dev->hwmon_dev);
 	pf_dev->cdev.count = 0;
 
 	if (pf_dev->amc_ctrl_ctxt) {
@@ -483,7 +484,7 @@ void shutdown_pf_dev_services(struct pf_dev_struct *pf_dev)
 /**
  * delete_pf_dev_data() - Delete a pf_dev struct and remove all services.
  * @pf_dev: Device data struct.
- * @delete_managed: If true, also delete managed data (e.g., sensors, hwmon).
+ * @delete_managed: If true, also delete managed data (e.g., sensors).
  *
  * Return: None.
  */
@@ -493,6 +494,9 @@ static void delete_pf_dev_data(struct pf_dev_struct *pf_dev, bool delete_managed
 
 	if (!pf_dev)
 		return;
+
+	/* The hwmon callbacks use pf_dev and may take app_lock. */
+	remove_hwmon(pf_dev->hwmon_dev);
 
 	/* Prevent new app registrations */
 	mutex_lock(&pf_dev->app_lock);
@@ -521,10 +525,8 @@ static void delete_pf_dev_data(struct pf_dev_struct *pf_dev, bool delete_managed
 	remove_sysfs(&pf_dev->pci->dev);
 
 	/* Managed data does not need to be manually freed if a device has been removed. */
-	if (delete_managed) {
+	if (delete_managed)
 		delete_sensors(pf_dev);
-		remove_hwmon(pf_dev->hwmon_dev);
-	}
 
 	pci_set_drvdata(pf_dev->pci, NULL);
 	mutex_unlock(&pf_dev->app_lock);

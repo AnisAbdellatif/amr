@@ -811,8 +811,10 @@ int update_sdr(struct pf_dev_struct *pf_dev, enum gcq_sdr_repo_type repo_type)
 
 	ret = get_sdr(pf_dev->amc_ctrl_ctxt, repo_type, new_repo);
 
+	if (!ret)
+		ret = mutex_lock_killable(&pf_dev->sensor_lock);
+
 	if (!ret) {
-		mutex_lock(&pf_dev->sensor_lock);
 		delete_repo_records(pf_dev, repo);
 		memcpy(repo, new_repo, sizeof(struct sdr_repo));
 		mutex_unlock(&pf_dev->sensor_lock);
@@ -1244,7 +1246,9 @@ int read_fpt_hdr(struct pf_dev_struct *pf_dev, uint8_t boot_device, struct fpt_h
 	if (!repo)
 		return -EINVAL;
 
-	mutex_lock(&pf_dev->sensor_lock);
+	ret = mutex_lock_killable(&pf_dev->sensor_lock);
+	if (ret)
+		return ret;
 
 	if (!(repo->num_records)) {
 		ret = -ENODATA;
@@ -1298,7 +1302,9 @@ int read_fpt_partition(struct pf_dev_struct	*pf_dev,
 	if (!repo)
 		return -EINVAL;
 
-	mutex_lock(&pf_dev->sensor_lock);
+	ret = mutex_lock_killable(&pf_dev->sensor_lock);
+	if (ret)
+		return ret;
 
 	if (!repo->num_records) {
 		ret = -ENODATA;
@@ -1358,7 +1364,9 @@ int read_board_info(struct pf_dev_struct *pf_dev, struct bd_info_record *bd_info
 	if (!repo)
 		return -EINVAL;
 
-	mutex_lock(&pf_dev->sensor_lock);
+	ret = mutex_lock_killable(&pf_dev->sensor_lock);
+	if (ret)
+		return ret;
 
 	if (!(repo->num_records))
 		ret = -ENODATA;

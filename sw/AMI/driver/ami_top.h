@@ -101,7 +101,8 @@ enum pf_dev_cache_type {
  * @num_sensor_repos: Number of discovered sensor repos.
  * @sensor_repos: Discovered sensor repos.
  * @sensor_lock: Mutex protecting the data cached in @sensor_repos. It is held
- *   while a sGCQ command refreshes that data; nothing else may be locked and
+ *   while a sGCQ command refreshes that data, which may take minutes if the AMC
+ *   hangs, so take it with `mutex_lock_killable`. Nothing else may be locked and
  *   no signals may be sent while holding it.
  * @cdev: Character device data. The device in it is what counts the references to
  *   this struct: anybody who wishes to hold a pointer to it must call

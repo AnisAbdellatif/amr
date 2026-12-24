@@ -844,7 +844,12 @@ static ssize_t temp_average_show(struct device *dev, struct device_attribute *da
 	if (!pf_dev)
 		return -ENODEV;
 
-	mutex_lock(&pf_dev->sensor_lock);
+	ret = mutex_lock_killable(&pf_dev->sensor_lock);
+	if (ret) {
+		put_pf_dev_entry(pf_dev);
+		return ret;
+	}
+
 	ret = refresh_sensors(pf_dev, (enum ami_sensor_type)sensor_da->nr);
 	if (!ret)
 		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
@@ -933,7 +938,12 @@ static ssize_t sensor_status_show(struct device *dev, struct device_attribute *d
 	if (!pf_dev)
 		return -ENODEV;
 
-	mutex_lock(&pf_dev->sensor_lock);
+	ret = mutex_lock_killable(&pf_dev->sensor_lock);
+	if (ret) {
+		put_pf_dev_entry(pf_dev);
+		return ret;
+	}
+
 	ret = refresh_sensors(pf_dev, (enum ami_sensor_type)sensor_da->nr);
 	if (!ret)
 		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
@@ -1112,7 +1122,12 @@ static ssize_t sensor_label_show(struct device *dev, struct device_attribute *da
 		return -ENODEV;
 
 	/* The label points into the cache, so print it under the lock. */
-	mutex_lock(&pf_dev->sensor_lock);
+	ret = mutex_lock_killable(&pf_dev->sensor_lock);
+	if (ret) {
+		put_pf_dev_entry(pf_dev);
+		return ret;
+	}
+
 	ret = get_sensor_value(pf_dev,(enum ami_sensor_type)sensor_da->nr,
 		SENSOR_ATTR_LABEL, sensor_da->index, &label_addr);
 	if (!ret)
@@ -1456,7 +1471,10 @@ int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
 	if (!pf_dev || !val)
 		return -EINVAL;
 
-	mutex_lock(&pf_dev->sensor_lock);
+	ret = mutex_lock_killable(&pf_dev->sensor_lock);
+	if (ret)
+		return ret;
+
 	ret = read_sensor_val_locked(pf_dev, type, attr, channel, val, status,
 		fresh, &over_limit);
 	mutex_unlock(&pf_dev->sensor_lock);

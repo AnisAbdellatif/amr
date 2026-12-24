@@ -25,6 +25,14 @@
 #include "md5.h"
 
 /*****************************************************************************/
+/* Defines                                                                   */
+/*****************************************************************************/
+
+/* Bytes per progress event: the driver's PDI chunk size for each kind of card */
+#define PDI_EVENT_BYTES_AMR	(6144 * 1024)
+#define PDI_EVENT_BYTES_AVED	(32 * 1024)
+
+/*****************************************************************************/
 /* Private functions                                                         */
 /*****************************************************************************/
 
@@ -145,6 +153,8 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 
 		if (progress_handler) {
 			progress.bytes_to_write = img_size;
+			evt_data.chunk_bytes = (dev->base == AMI_BASE_AVED) ?
+				PDI_EVENT_BYTES_AVED : PDI_EVENT_BYTES_AMR;
 
 			if (ami_watch_driver_events(&evt_data, progress_handler, (void*)&progress) == AMI_STATUS_OK)
 				payload.efd = evt_data.efd;

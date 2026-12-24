@@ -31,6 +31,8 @@
 #include <ftw.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/eventfd.h>
+#include <sys/utsname.h>
 
 /* External includes */
 #include "cmocka.h"
@@ -82,6 +84,8 @@ static unsigned long    fail_ioctl;          /* this request fails */
 static int              n_cdev;              /* device files open */
 static bool             list_domains;        /* the driver lists domains other than 0 */
 static bool             interrupt;           /* the user wants to stop the first removal */
+static uint32_t         skip_events;         /* progress events not sent */
+static uint64_t         progress_total;      /* bytes reported to the caller */
 static long             slept;               /* ms */
 static int              other_lock = -1;     /* the PCI lock of another process */
 static long             other_lock_ms;       /* how long it is held */
@@ -223,6 +227,7 @@ static int setup(void **state)
 	n_cdev = 0;
 	list_domains = false;
 	interrupt = false;
+	skip_events = 0;
 	slept = 0;
 
 	make_dir("/run", "", "");
@@ -433,6 +438,27 @@ int __wrap_close(int fd)
 	return __real_close(fd);
 }
 
+/* Report progress as the driver does: once per chunk, whose size depends on the card. */
+static void send_progress(const struct ami_ioc_data_payload *payload)
+{
+	const char *base = get_func("0000:c1:00.0")->base;
+	uint32_t chunk = (base && !strcmp(base, "aved\n")) ? 32 * 1024 : 6144 * 1024;
+	struct utsname uts = { 0 };
+	int major = 0, minor = 0;
+	uint32_t n = 0;
+
+	assert_int_equal(uname(&uts), 0);
+	assert_int_equal(sscanf(uts.release, "%d.%d", &major, &minor), 2);
+
+	for (uint32_t done = 0; done < payload->size; done += chunk)
+		n++;
+
+	/* before 6.8 an event carries the byte count */
+	for (uint32_t i = skip_events; i < n; i++)
+		eventfd_write(payload->efd, (major > 6 || (major == 6 && minor >= 8)) ? 1 :
+			(i == n - 1) ? payload->size - i * chunk : chunk);
+}
+
 int __wrap_ioctl(int fd, unsigned long request, ...)
 {
 	void *arg = NULL;
@@ -466,6 +492,10 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 	if (request == AMI_IOC_DOWNLOAD_PDI || request == AMI_IOC_COPY_PARTITION ||
 	    request == AMI_IOC_SET_FPT_PARTITION)
 		event("flash", (is_locked(LOCK_EX) && !is_locked(LOCK_SH)) ? "" : "-unlocked");
+
+	if (request == AMI_IOC_DOWNLOAD_PDI &&
+	    ((struct ami_ioc_data_payload*)arg)->efd != AMI_INVALID_FD)
+		send_progress(arg);
 
 	return 0;
 }
@@ -1262,6 +1292,48 @@ void test_boot_errors(void **state)
 	assert_int_equal(n_cdev, 0);
 }
 
+static void on_progress(enum ami_event_status status, uint64_t ctr, void *data)
+{
+	if (status == AMI_EVENT_STATUS_OK)
+		progress_total += ctr;
+}
+
+/* Flash an image of this size, with some of the driver's events missing. */
+static uint64_t flash(ami_device *dev, off_t size, uint32_t skip)
+{
+	char image[PATH_MAX] = { 0 };
+
+	make_file("", 0, "/image");
+	make_path(image, "/image");
+	assert_int_equal(truncate(image, size), 0);
+
+	skip_events = skip;
+	progress_total = 0;
+	assert_int_equal(ami_prog_download_pdi(dev, image, 0, 1, on_progress), AMI_STATUS_OK);
+	return progress_total;
+}
+
+/* The progress adds up to the image size, whatever the driver's chunk size. */
+void test_progress(void **state)
+{
+	const uint32_t aved = 32 * 1024;
+	const uint32_t amr = 6144 * 1024;
+	ami_device *dev = find("c1:00.0");
+
+	assert_int_equal(flash(dev, 2 * amr + 1, 0), 2 * amr + 1);
+	assert_int_equal(flash(dev, 100, 0), 100);
+	assert_int_equal(flash(dev, 4 * amr, 2), 2 * amr);
+	ami_dev_delete(&dev);
+
+	set_base("aved\n");
+	dev = find("c1:00.0");
+	assert_int_equal(flash(dev, 300 * aved + 1, 0), 300 * aved + 1);
+	assert_int_equal(flash(dev, 100, 0), 100);
+	assert_int_equal(flash(dev, 4 * aved, 2), 2 * aved);
+	assert_int_equal(flash(dev, 4 * amr, 4 * amr / aved - 1), aved);
+	ami_dev_delete(&dev);
+}
+
 /* Another process holds the lock for a while. */
 static void hold_lock(int op, long msec)
 {
@@ -1429,6 +1501,7 @@ int main(void)
 		RESET_TEST(test_boot),
 		RESET_TEST(test_boot_aved),
 		RESET_TEST(test_boot_errors),
+		RESET_TEST(test_progress),
 		RESET_TEST(test_lock),
 		RESET_TEST(test_no_lock_file),
 		RESET_TEST(test_signals),

@@ -69,6 +69,7 @@ enum ami_error {
  * @stop_fd: event file descriptor which wakes the thread and tells it to stop
  * @thread_created: boolean indicating if the thread has been created
  * @event_thread: the thread reference
+ * @chunk_bytes: bytes per progress event, set by the caller (0: report raw events)
  * @callback_data: data to be passed into the user-provided callback
  * @callback: user-provided event callback
  */
@@ -77,6 +78,7 @@ struct ami_event_data {
 	int                  stop_fd;
 	bool                 thread_created;
 	pthread_t            event_thread;
+	uint32_t             chunk_bytes;
 	void                *callback_data;
 	ami_event_handler    callback;
 };

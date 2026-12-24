@@ -43,9 +43,6 @@
 #define EVENT_POLL_FDS		(2)  /* driver events, stop request */
 #define EVENT_POLL_TIMEOUT_MS	(1000)
 
-/* Bytes per PDI progress event: PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER in driver/ami_program.h */
-#define DRIVER_PDI_CHUNK_BYTES	(6144 * 1024)
-
 #define MSEC_TO_SEC(msec)	(msec / 1000)
 #define MSEC_TO_NSEC(msec)	((msec % 1000) * 1000000)
 
@@ -108,9 +105,8 @@ static void *ami_event_thread(void *data)
 	d = (struct ami_event_data*)data;
 	p = d->callback_data;
 
-	if (p)
-		chunks = ((uint64_t)p->bytes_to_write + DRIVER_PDI_CHUNK_BYTES - 1) /
-			DRIVER_PDI_CHUNK_BYTES;
+	if (p && d->chunk_bytes)
+		chunks = ((uint64_t)p->bytes_to_write + d->chunk_bytes - 1) / d->chunk_bytes;
 
 	/* callback is necessary */
 	if (!d->callback)

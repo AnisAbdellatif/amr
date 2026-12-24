@@ -448,7 +448,7 @@ void test_happy_ami_watch_pdi_progress(void **state)
 	/* One full chunk of the driver (6 MiB) and a short one */
 	const uint32_t chunk = 6144 * 1024;
 	struct ami_pdi_progress progress = { 0 };
-	struct ami_event_data evt = { 0 };
+	struct ami_event_data evt = { .chunk_bytes = chunk };
 	struct utsname uts = { 0 };
 	int major = 0, minor = 0;
 	bool counts_events = false;

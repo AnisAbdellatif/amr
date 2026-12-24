@@ -122,6 +122,31 @@ int ami_pci_find_card(struct ami_pci_addr *addr,
 int ami_pci_port(const struct ami_pci_addr *addr, char port[AMI_PCI_NAME_MAX]);
 
 /**
+ * ami_pci_lock() - Take the host-wide lock for resets and flashing.
+ * @exclusive: true to remove or reset a card, false to write its flash.
+ *
+ * A rescan covers the whole bus, so only one process may remove, reset or
+ * rescan at a time, and not while a card is being flashed. Several cards can be
+ * flashed at the same time. The exclusive lock must be held from the first
+ * removal until the functions are back and checked.
+ *
+ * If somebody else has the lock, this waits up to LOCK_WAIT_MS and then fails.
+ * If the lock file cannot be opened, the exclusive lock fails; the shared one
+ * is granted anyway, as flashing alone is no worse without it.
+ *
+ * Calls may be nested within a thread, but not exclusive inside shared.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR. Only on success, ami_pci_unlock()
+ * must be called.
+ */
+int ami_pci_lock(bool exclusive);
+
+/**
+ * ami_pci_unlock() - Release the lock taken by ami_pci_lock().
+ */
+void ami_pci_unlock(void);
+
+/**
  * ami_pci_remove() - Remove a device from the PCI tree.
  * @addr: Full address of the device.
  *

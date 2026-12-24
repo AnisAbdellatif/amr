@@ -14,6 +14,8 @@
 #include <errno.h>
 #include <libgen.h>
 #include <dirent.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 
 /* Private API includes */
 #include "ami_internal.h"
@@ -38,6 +40,14 @@
 #define RESCAN_POLL_MS			(1000)
 #define RESCAN_RETRY_MS			(5000)
 
+/* How long to wait for another process that resets or flashes a card */
+#define LOCK_WAIT_MS			(120000)
+#define LOCK_POLL_MS			(500)
+
+/* Only root can write to the directory, so nobody else can hold the lock */
+#define LOCK_DIR			"/run/ami"
+#define LOCK_FILE			LOCK_DIR "/pci.lock"
+
 #define PCI_PATH_MAX			(256)
 #define PCI_BRIDGE_CONTROL		(0x3e)
 #define PCI_BRIDGE_CTL_BUS_RESET	(0x40)
@@ -46,6 +56,17 @@
 #define SYSFS_PCI_DEVICES		"/sys/bus/pci/devices"
 #define SYSFS_PCI_DRIVERS		"/sys/bus/pci/drivers"
 #define SYSFS_PCI_RESCAN		"/sys/bus/pci/rescan"
+
+/*****************************************************************************/
+/* Local variables                                                           */
+/*****************************************************************************/
+
+/* The lock held by this thread; flock() already works between threads. */
+static __thread struct {
+	int  fd;         /* invalid if the shared lock goes without the file */
+	int  depth;
+	bool exclusive;
+} lock = { .fd = AMI_INVALID_FD };
 
 /*****************************************************************************/
 /* Local function definitions                                                */
@@ -245,6 +266,90 @@ int ami_pci_port(const struct ami_pci_addr *addr, char port[AMI_PCI_NAME_MAX])
 
 	snprintf(port, AMI_PCI_NAME_MAX, "%s", basename(dirname(link)));
 	return AMI_STATUS_OK;
+}
+
+/*
+ * Take the host-wide lock for resets and flashing.
+ */
+int ami_pci_lock(bool exclusive)
+{
+	int fd = AMI_INVALID_FD;
+	long waited = 0;
+
+	if (lock.depth > 0) {
+		if (exclusive && !lock.exclusive)
+			return AMI_API_ERROR_M(AMI_ERROR_EINVAL, "no reset while flashing");
+
+		lock.depth++;
+		return AMI_STATUS_OK;
+	}
+
+	/* it may exist already; if this fails, so does the open */
+	mkdir(LOCK_DIR, 0755);
+
+	errno = 0;
+	fd = open(LOCK_FILE, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+
+	if ((fd == AMI_INVALID_FD) && exclusive)
+		return AMI_API_ERROR_M(
+			AMI_ERROR_EBADF,
+			LOCK_FILE ": errno %d (%s)",
+			errno,
+			strerror(errno)
+		);
+
+	while ((fd != AMI_INVALID_FD) &&
+	       (flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == AMI_LINUX_STATUS_ERROR)) {
+		int err = errno;
+
+		if (err == EINTR)
+			continue;
+
+		if ((err == EWOULDBLOCK) && (waited < LOCK_WAIT_MS)) {
+			ami_msleep(LOCK_POLL_MS);
+			waited += LOCK_POLL_MS;
+			continue;
+		}
+
+		close(fd);
+
+		if (err == EWOULDBLOCK)
+			return AMI_API_ERROR_M(
+				AMI_ERROR_EIO,
+				"another process is still resetting or flashing a card"
+			);
+
+		if (exclusive)
+			return AMI_API_ERROR_M(
+				AMI_ERROR_EIO,
+				LOCK_FILE ": errno %d (%s)",
+				err,
+				strerror(err)
+			);
+
+		fd = AMI_INVALID_FD;
+	}
+
+	lock.fd = fd;
+	lock.depth = 1;
+	lock.exclusive = exclusive;
+
+	return AMI_STATUS_OK;
+}
+
+/*
+ * Release the lock.
+ */
+void ami_pci_unlock(void)
+{
+	if ((lock.depth == 0) || (--lock.depth > 0))
+		return;
+
+	/* the file stays: removing it would let two processes lock two files */
+	if (lock.fd != AMI_INVALID_FD)
+		close(lock.fd);
+
+	lock.fd = AMI_INVALID_FD;
 }
 
 /*

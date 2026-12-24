@@ -81,6 +81,7 @@ target_link_libraries(test_ami_reset
 	-Wl,--wrap=close
 	-Wl,--wrap=fopen
 	-Wl,--wrap=opendir
+	-Wl,--wrap=mkdir
 	-Wl,--wrap=readdir
 	-Wl,--wrap=access
 	-Wl,--wrap=readlink

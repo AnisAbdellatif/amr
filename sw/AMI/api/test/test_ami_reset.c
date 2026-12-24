@@ -28,6 +28,7 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <ftw.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 
 /* External includes */
@@ -76,6 +77,8 @@ static unsigned long    fail_ioctl;          /* this request fails */
 static int              n_cdev;              /* device files open */
 static bool             list_domains;        /* the driver lists domains other than 0 */
 static long             slept;               /* ms */
+static int              other_lock = -1;     /* the PCI lock of another process */
+static long             other_lock_ms;       /* how long it is held */
 
 static void event(const char *what, const char *name)
 {
@@ -207,6 +210,7 @@ static int setup(void **state)
 	list_domains = false;
 	slept = 0;
 
+	make_dir("/run", "", "");
 	make_dir("/sys/bus/pci/devices", "", "");
 	make_dir("/sys/bus/pci/drivers/ami", "", "");
 	make_file("", 0, "/sys/bus/pci/rescan");
@@ -241,6 +245,7 @@ static const char *redirect(const char *path, char buf[PATH_MAX])
 }
 
 extern int __real_open(const char *path, int flags, ...);
+extern int __real_close(int fd);
 
 int __wrap_open(const char *path, int flags, ...)
 {
@@ -312,6 +317,40 @@ ssize_t __wrap_readlink(const char *path, char *out, size_t size)
 	return __real_readlink(redirect(path, buf), out, size);
 }
 
+extern int __real_mkdir(const char *path, mode_t mode);
+
+int __wrap_mkdir(const char *path, mode_t mode)
+{
+	char buf[PATH_MAX] = { 0 };
+
+	return __real_mkdir(redirect(path, buf), mode);
+}
+
+/* Take the PCI lock as another process would, -1 if that is not possible. */
+static int try_lock(int op)
+{
+	char path[PATH_MAX] = { 0 };
+	int fd = -1;
+
+	make_path(path, "/run/ami/pci.lock");
+	fd = __real_open(path, O_RDWR);
+	if (fd >= 0 && flock(fd, op | LOCK_NB)) {
+		__real_close(fd);
+		fd = -1;
+	}
+
+	return fd;
+}
+
+static bool is_locked(int op)
+{
+	int fd = try_lock(op);
+
+	if (fd >= 0)
+		__real_close(fd);
+	return fd < 0;
+}
+
 extern ssize_t __real_write(int fd, const void *buf, size_t size);
 
 ssize_t __wrap_write(int fd, const void *buf, size_t size)
@@ -329,6 +368,9 @@ ssize_t __wrap_write(int fd, const void *buf, size_t size)
 		errno = EIO;
 		return -1;
 	}
+
+	/* nobody else may reset or flash meanwhile */
+	assert_true(is_locked(LOCK_SH));
 
 	file = strrchr(path, '/');
 	*file++ = '\0';
@@ -356,8 +398,6 @@ ssize_t __wrap_write(int fd, const void *buf, size_t size)
 	return size;
 }
 
-extern int __real_close(int fd);
-
 int __wrap_close(int fd)
 {
 	char link[64] = { 0 };
@@ -377,8 +417,14 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 		return -1;
 	}
 
-	if (request == AMI_IOC_DEVICE_BOOT)
+	if (request == AMI_IOC_DEVICE_BOOT) {
+		assert_true(is_locked(LOCK_SH));
 		event("boot", "");
+	}
+
+	if (request == AMI_IOC_DOWNLOAD_PDI || request == AMI_IOC_COPY_PARTITION ||
+	    request == AMI_IOC_SET_FPT_PARTITION)
+		event("flash", (is_locked(LOCK_EX) && !is_locked(LOCK_SH)) ? "" : "-unlocked");
 
 	return 0;
 }
@@ -386,6 +432,10 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 int __wrap_ami_msleep(long msec)
 {
 	slept += msec;
+	if (other_lock >= 0 && slept >= other_lock_ms) {
+		__real_close(other_lock);
+		other_lock = -1;
+	}
 	return AMI_STATUS_OK;
 }
 
@@ -889,6 +939,104 @@ void test_boot_errors(void **state)
 	assert_int_equal(n_cdev, 0);
 }
 
+/* Another process holds the lock for a while. */
+static void hold_lock(int op, long msec)
+{
+	slept = 0;
+	events[0] = '\0';
+	other_lock_ms = msec;
+	other_lock = try_lock(op);
+	assert_true(other_lock >= 0);
+}
+
+void test_lock(void **state)
+{
+	ami_device *dev = find("c1:00.0");
+	struct ami_fpt_partition part = { 0 };
+	char image[PATH_MAX] = { 0 };
+
+	make_file("pdi", 3, "/image");
+	make_path(image, "/image");
+
+	/* flashing: with the shared lock */
+	assert_int_equal(ami_prog_download_pdi(dev, image, 0, 1, NULL), AMI_STATUS_OK);
+	assert_int_equal(ami_prog_update_fpt(dev, image, 0, NULL), AMI_STATUS_OK);
+	assert_int_equal(ami_prog_copy_partition(dev, 0, 1, 0, 2, NULL), AMI_STATUS_OK);
+	assert_int_equal(ami_prog_set_fpt_partition(dev, 0, 1, &part), AMI_STATUS_OK);
+	assert_string_equal(events, "flash flash flash flash");
+	assert_false(is_locked(LOCK_EX));
+
+	/* a failed flash releases it too */
+	assert_int_equal(ami_prog_download_pdi(dev, "/nonexistent", 0, 1, NULL), AMI_STATUS_ERROR);
+	assert_false(is_locked(LOCK_EX));
+
+	/* two cards can be flashed at once */
+	hold_lock(LOCK_SH, LONG_MAX);
+	assert_int_equal(ami_prog_download_pdi(dev, image, 0, 1, NULL), AMI_STATUS_OK);
+	assert_int_equal(slept, 0);
+
+	/* a reset waits for the flashing, but not forever */
+	events[0] = '\0';
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_non_null(strstr(ami_get_last_error(), "another process"));
+	assert_int_equal(slept, 120000);
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_ERROR);
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_non_null(dev);
+	assert_string_equal(events, "");
+	__real_close(other_lock);
+
+	hold_lock(LOCK_SH, 3000);
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_OK);
+	assert_int_equal(slept, 3000);
+	assert_string_equal(events, REMOVED " rescan");
+	assert_false(is_locked(LOCK_EX));
+
+	/* flashing waits for a reset */
+	hold_lock(LOCK_EX, 3000);
+	assert_int_equal(ami_prog_download_pdi(dev, image, 0, 1, NULL), AMI_STATUS_OK);
+	assert_int_equal(slept, 3000);
+
+	/* nested */
+	assert_int_equal(ami_pci_lock(true), AMI_STATUS_OK);
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_OK);
+	assert_true(is_locked(LOCK_SH));
+	ami_pci_unlock();
+	assert_false(is_locked(LOCK_EX));
+
+	assert_int_equal(ami_pci_lock(false), AMI_STATUS_OK);
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	ami_pci_unlock();
+	assert_false(is_locked(LOCK_EX));
+	ami_dev_delete(&dev);
+}
+
+/* The lock file cannot be created: no reset, but flashing goes on. */
+void test_no_lock_file(void **state)
+{
+	ami_device *dev = find("c1:00.0");
+	char path[PATH_MAX] = { 0 };
+
+	make_file("pdi", 3, "/image");
+	make_path(path, "/run");
+	assert_int_equal(rmdir(path), 0);
+
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EBADF);
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_non_null(dev);
+	assert_string_equal(events, "");
+
+	make_path(path, "/image");
+	assert_int_equal(ami_prog_download_pdi(dev, path, 0, 1, NULL), AMI_STATUS_OK);
+	assert_string_equal(events, "flash-unlocked");
+	ami_dev_delete(&dev);
+}
+
 /*****************************************************************************/
 
 #define RESET_TEST(f)	cmocka_unit_test_setup_teardown(f, setup, teardown)
@@ -912,6 +1060,8 @@ int main(void)
 		RESET_TEST(test_hot_reset_errors),
 		RESET_TEST(test_boot),
 		RESET_TEST(test_boot_errors),
+		RESET_TEST(test_lock),
+		RESET_TEST(test_no_lock_file),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

@@ -614,27 +614,15 @@ int ami_dev_request_access(ami_device *dev)
 }
 
 /*
- * Remove a device from the PCI tree and rescan the bus.
+ * Remove a device from the PCI tree and rescan the bus, with the lock held.
  */
-int ami_dev_pci_reload(ami_device **dev, const char *bdf)
+static int pci_reload(ami_device **dev, struct ami_pci_addr addr)
 {
 	int ret = AMI_STATUS_ERROR;
-	struct ami_pci_addr addr = { 0 };
 	struct ami_pci_addr funcs[AMI_PCI_FUNCS_MAX] = { 0 };
 	int n_funcs = 0;
 	int n_removed = 0;
-	bool has_sensors = false;
-
-	/* Only `bdf` or `dev` may be specified (not both); *dev must be non-NULL */
-	if ((bdf && dev) || (!dev && !bdf) || (dev && (!(*dev))))
-		return AMI_API_ERROR(AMI_ERROR_EINVAL);
-
-	if (dev) {
-		addr = ami_dev_get_addr(*dev);
-		has_sensors = ((*dev)->sensors != NULL);
-	} else if (!ami_pci_parse(bdf, &addr)) {
-		return AMI_API_ERROR(AMI_ERROR_EINVAL);
-	}
+	bool has_sensors = dev && ((*dev)->sensors != NULL);
 
 	/* every function of the card, while it is still there */
 	ret = ami_pci_find_card(&addr, funcs, &n_funcs);
@@ -665,14 +653,40 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf)
 }
 
 /*
- * Perform a hot reset on a device.
+ * Remove a device from the PCI tree and rescan the bus.
+ */
+int ami_dev_pci_reload(ami_device **dev, const char *bdf)
+{
+	int ret = AMI_STATUS_ERROR;
+	struct ami_pci_addr addr = { 0 };
+
+	/* Only `bdf` or `dev` may be specified (not both); *dev must be non-NULL */
+	if ((bdf && dev) || (!dev && !bdf) || (dev && (!(*dev))))
+		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	if (dev)
+		addr = ami_dev_get_addr(*dev);
+	else if (!ami_pci_parse(bdf, &addr))
+		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	if (ami_pci_lock(true) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	ret = pci_reload(dev, addr);
+	ami_pci_unlock();
+
+	return ret;
+}
+
+/*
+ * Perform a hot reset on a device, with the lock held.
  *
  * Every function of the card is removed from the PCI tree before the reset
  * and comes back with the rescan after it. Any failure once something has
  * been removed still ends in a rescan (and a fresh handle when possible):
  * a function left out of the tree would otherwise stay gone until a reboot.
  */
-int ami_dev_hot_reset(ami_device **dev)
+static int hot_reset(ami_device **dev)
 {
 	int ret = AMI_STATUS_ERROR;
 	char config_path[AMI_SYSFS_PATH_MAX] = { 0 };
@@ -685,14 +699,8 @@ int ami_dev_hot_reset(ami_device **dev)
 	int n_removed = 0;
 
 	/* Store data so we can restore the handle later. */
-	struct ami_pci_addr addr = { 0 };
-	bool has_sensors = false;
-
-	if (!dev || !(*dev))
-		return AMI_API_ERROR(AMI_ERROR_EINVAL);
-
-	addr = ami_dev_get_addr(*dev);
-	has_sensors = ((*dev)->sensors != NULL);
+	struct ami_pci_addr addr = ami_dev_get_addr(*dev);
+	bool has_sensors = ((*dev)->sensors != NULL);
 
 	/* Need the port so we can write to PCI config space. */
 	ret = ami_pci_port(&addr, port);
@@ -741,6 +749,25 @@ int ami_dev_hot_reset(ami_device **dev)
 		return ret;
 
 	return bring_back(dev, &addr, funcs, n_funcs, has_sensors, ret);
+}
+
+/*
+ * Perform a hot reset on a device.
+ */
+int ami_dev_hot_reset(ami_device **dev)
+{
+	int ret = AMI_STATUS_ERROR;
+
+	if (!dev || !(*dev))
+		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	if (ami_pci_lock(true) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	ret = hot_reset(dev);
+	ami_pci_unlock();
+
+	return ret;
 }
 
 /*

@@ -129,6 +129,10 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;  /* last error is set by ami_open_cdev */
 
+	/* No reset of any card while this one is written */
+	if (ami_pci_lock(false) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
 	if (read_file(path, &img_data, &img_size) == AMI_STATUS_OK) {
 		calculate_md5(img_data, img_size, payload.pdi_md5);
 		payload.size = img_size;
@@ -162,6 +166,8 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 		if (progress_handler && (evt_data.efd != AMI_INVALID_FD))
 			ami_stop_watching_events(&evt_data);
 	}
+
+	ami_pci_unlock();
 
 	return ret;
 }
@@ -247,7 +253,7 @@ int ami_prog_update_fpt(ami_device *dev, const char *path, uint8_t boot_device,
 }
 
 /*
- * Set the device boot partition.
+ * Set the device boot partition, with the lock held.
  *
  * FW triggers a full system POR via XilPM after selecting the partition.
  * The POR brings down the PCIe link, so every PF on the slot must be
@@ -271,7 +277,7 @@ int ami_prog_update_fpt(ami_device *dev, const char *path, uint8_t boot_device,
 #define POR_REACQUIRE_RETRY_COUNT	(5)
 #define POR_REACQUIRE_RETRY_DELAY_MS	(2000)
 
-int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
+static int device_boot(struct ami_device **dev, uint32_t partition)
 {
 	int ret = AMI_STATUS_OK;
 	struct ami_ioc_data_payload payload = { 0 };
@@ -280,9 +286,6 @@ int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
 	struct ami_pci_addr funcs[AMI_PCI_FUNCS_MAX] = { 0 };
 	int n_funcs = 0;
 	int attempt = 0;
-
-	if (!dev || !(*dev))
-		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (ami_open_cdev(*dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;
@@ -360,6 +363,25 @@ int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
 }
 
 /*
+ * Set the device boot partition.
+ */
+int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
+{
+	int ret = AMI_STATUS_ERROR;
+
+	if (!dev || !(*dev))
+		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	if (ami_pci_lock(true) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	ret = device_boot(dev, partition);
+	ami_pci_unlock();
+
+	return ret;
+}
+
+/*
  * Copy a device partition.
  */
 int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_part,
@@ -376,6 +398,9 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
+
+	if (ami_pci_lock(false) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
 
 	payload.src_device = src_device;
 	payload.src_part = src_part;
@@ -402,6 +427,8 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 
 	if (progress_handler && (evt_data.efd != AMI_INVALID_FD))
 		ami_stop_watching_events(&evt_data);
+
+	ami_pci_unlock();
 
 	return ret;
 }
@@ -457,6 +484,9 @@ int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
 
+	if (ami_pci_lock(false) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
 	data.boot_device = boot_device;
 	data.partition = num;
 	data.type = partition->type;
@@ -478,6 +508,8 @@ int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 	} else {
 		ret = AMI_STATUS_OK;
 	}
+
+	ami_pci_unlock();
 
 	return ret;
 }

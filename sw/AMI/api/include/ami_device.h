@@ -208,6 +208,10 @@ int ami_dev_request_access(ami_device *dev);
  * After an error, `*dev` is either a valid handle (the old one or a new one),
  * which must still be deleted with `ami_dev_delete`, or NULL.
  *
+ * Only one reload, reset or device boot runs on a host at a time, and none
+ * while a card is being flashed. This function waits up to two minutes for the
+ * others and then fails, with the device untouched.
+ *
  * This function requires sudo/root permissions.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
@@ -225,6 +229,10 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf);
  *
  * After an error, `*dev` is either a valid handle (the old one or a new one),
  * which must still be deleted with `ami_dev_delete`, or NULL.
+ *
+ * Only one reload, reset or device boot runs on a host at a time, and none
+ * while a card is being flashed. This function waits up to two minutes for the
+ * others and then fails, with the device untouched.
  *
  * This function requires sudo/root permissions.
  *

@@ -17,6 +17,7 @@ PROFILE="rave"
 SDT=""
 XSA=""
 AMC_ONLY=
+ELF_ONLY=
 
 # Local variables - determine script location
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,6 +43,7 @@ function print_help() {
     echo "-profile <profile_name> : set the board profile to build (rave|v80)"
     echo "-xsa <abs_path_to_xsa>  : Path to the XSA file to generate BSP from"
     echo "-sdt                    : Path to SDT folder"
+    echo "-elf                    : stops after amc.elf, without the flash images"
     echo "-amc                    : only builds the AMC application (BSP untouched)"
     echo
     echo "Any additional arguments are passed directly into CMAKE"
@@ -71,6 +73,10 @@ while [ $# -gt 0 ]; do
         ### Build AMC application only, no BSP changes
         echo "Building AMC application only"
         AMC_ONLY=1
+        ;;
+    -elf)
+        ### The caller packs the flash images (hw .../scripts/build_pdi.sh)
+        ELF_ONLY=1
         ;;
     -xsa)
         shift  ### shift to next passed variable (-xsa *) ###
@@ -254,6 +260,10 @@ function build_amc() {
 
 # Build AMC elf
 build_amc
+
+if [ -n "$ELF_ONLY" ]; then
+    exit 0
+fi
 
 # Regenerate base PDI with subsystem overlay
 PROFILE_BIF=$(find ${SDT_DIR} -name "*.bif" | sort | sed -n '1p')

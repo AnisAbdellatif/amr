@@ -3063,10 +3063,6 @@ static int iPopulateAsdmGetAllSensorDataResponseV2(ASDM_REPOSITORY_TYPE xRepo,
 						pxThis->pxAsdmSdsInfo[xAsdmRepo].pxSensorRecord[i].xSensorValue.ucLength &
 						ASDM_RECORD_FIELD_LENGTH_MASK;
 
-					/* Size of sensor Value + Snsr Val + sensor status */
-					ucPayloadSize +=
-						sizeof(ucSensorValueLen) + ucSensorValueLen + ucSensorStatusLen;
-
 					/* Sensor Value Length */
 					pucRespBuff[usByteCount++] = ucSensorValueLen;
 
@@ -3089,6 +3085,12 @@ static int iPopulateAsdmGetAllSensorDataResponseV2(ASDM_REPOSITORY_TYPE xRepo,
 					ucSensorTagLen =
 						sizeof(pxThis->pxAsdmSdsInfo[xAsdmRepo].pxSensorRecord[i].ucSensorTag);
 					usByteCount += ucSensorTagLen;
+
+					/* Id + size of sensor Value + Snsr Val + sensor status + sensor tag */
+					ucPayloadSize +=
+						sizeof(pxThis->pxAsdmSdsInfo[xAsdmRepo].pxSensorRecord[i].ucId) +
+						sizeof(ucSensorValueLen) + ucSensorValueLen + ucSensorStatusLen +
+						ucSensorTagLen;
 				}
 
 				/* Payload size */

@@ -1130,8 +1130,7 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
         return -1;
     }
 
-    /* Check response code - accept both 0 and 1 as success */
-    if (resp.rcode != 0 && resp.rcode != 1) {
+    if (resp.rcode != AMC_PROXY_RESULT_SUCCESS) {
         if (resp.rcode == 4U)
             fprintf(stderr,
                     "[%s] AMC rejected request (GET_REQUEST_FAILED) — "

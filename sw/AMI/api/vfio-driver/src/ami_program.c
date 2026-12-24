@@ -1175,8 +1175,7 @@ int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 
 	ami_gcq_free_cid(cid);
 
-	/* Note: FPT flags operation returns rcode=1 for success (not 0) */
-	if (resp.rcode == 0 || resp.rcode == 1) {
+	if (resp.rcode == AMC_PROXY_RESULT_SUCCESS) {
 		return AMI_STATUS_OK;
 	} else {
 		fprintf(stderr, "[FPT_FLAGS_WR] ERROR: Firmware returned rcode=%u\n", resp.rcode);
@@ -1237,11 +1236,7 @@ int ami_prog_set_fpt_flags(ami_device *dev, uint8_t boot_device,
 
 	ami_gcq_free_cid(cid);
 
-	/* Check response code
-	 * rcode=0: SUCCESS
-	 * rcode=1: Alternative success code (some firmware versions)
-	 */
-	if (resp.rcode == 0 || resp.rcode == 1) {
+	if (resp.rcode == AMC_PROXY_RESULT_SUCCESS) {
 		return AMI_STATUS_OK;
 	} else {
 		fprintf(stderr, "[FPT_FLAGS_WR] ERROR: Firmware returned rcode=%u\n", resp.rcode);

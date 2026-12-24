@@ -8,14 +8,10 @@
 /* Standard includes */
 #include <fcntl.h>
 #include <unistd.h>
-#include <dirent.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <limits.h>
-#include <libgen.h>
-#include <endian.h>
 
 /* Public API includes */
 #include "ami_program.h"
@@ -458,454 +454,41 @@ int ami_prog_update_fpt(ami_device *dev, const char *path, uint8_t boot_device,
 }
 
 /*
- * Set the device boot partition.
+ * Set the device boot partition, with the lock held.
  *
  * FW triggers a full system POR via XilPM after selecting the partition.
  * The POR brings down the PCIe link, so every PF on the slot must be
  * removed from the PCI tree before the link goes down.  Sequence:
- *   1. Issue the ioctl (tells FW to select partition + trigger POR)
- *   2. Release our device handle (closes cdev fd)
- *   3. Remove all sibling PFs from the PCI tree via sysfs
+ *   1. Send BOOT_SEL (tells FW to select partition + trigger POR)
+ *   2. Release our device handle, which stops its threads
+ *   3. Remove all PFs from the PCI tree via sysfs
  *   4. Wait for POR to complete
- *   5. Rescan the PCI bus
- * VFIO userspace sequence (ami_vfio — kernel re-probes on rescan):
- *   BOOT_SEL → close → pci_remove → wait → rescan → find /dev/uio0
+ *   5. Rescan the PCI bus and bind the PFs to vfio-pci again
+ *   6. Re-acquire the device handle, which waits for the AMC
  *
- * VFIO userspace (ZeBu — recover_vfio_device.sh model, no pci_remove):
- *   BOOT_SEL → VFIO_DEVICE_RESET → close → unbind vfio-pci → wait link/POR →
- *   rescan → bind group → find + GCQ open
+ * If the card is not back and READY then, start again at step 3.
  */
 #define POR_AMC_DELAY_MS		(1200)   /* Wait after BOOT_SEL before recovery */
-#define POR_RESCAN_DELAY_MS		(15000)  /* Wait for OSPI boot after PCI remove (cold path) */
+#define POR_OSPI_WAIT_MS		(30000)  /* Wait for OSPI boot and firmware init */
 #define POR_POST_RESCAN_MS		(5000)   /* Wait after PCI rescan */
-#define POR_VFIO_OSPI_WAIT_MS		(30000)  /* Wait for OSPI boot and firmware init - increased for slower cards */
-#define POR_VFIO_LINK_POLL_MS		(5000)   /* Wait for link down - warm reboot may not drop link */
-#define POR_MAX_BOOT_RETRIES		(12)
-#define POR_VFIO_MAX_BOOT_RETRIES	(24)
-#define POR_RETRY_DELAY_MS		(15000)  /* Wait between retries - give firmware time to fully initialize */
-#define POR_MAX_IOMMU_GROUP_DEVS	(16)
+#define POR_REACQUIRE_RETRY_COUNT	(3)
+#define POR_REACQUIRE_RETRY_DELAY_MS	(2000)
 
-static void pci_bdf_sysfs_str(uint16_t bdf, char *buf, size_t buflen)
+static int device_boot(struct ami_device **dev, uint32_t partition)
 {
-	snprintf(buf, buflen, "0000:%02x:%02x.%x",
-		AMI_PCI_BUS(bdf), AMI_PCI_DEV(bdf), AMI_PCI_FUNC(bdf));
-}
+	int ret = AMI_STATUS_OK;
+	struct ami_error_state err = { 0 };
+	struct ami_pci_addr addr = ami_dev_get_addr(*dev);
+	struct ami_pci_addr funcs[AMI_PCI_FUNCS_MAX] = { 0 };
+	bool bound[AMI_PCI_FUNCS_MAX] = { false };
+	int n_funcs = 0;
 
-static bool pci_sysfs_present(uint8_t bus, uint8_t dev, uint8_t func)
-{
-	char path[64];
-
-	snprintf(path, sizeof(path),
-		"/sys/bus/pci/devices/0000:%02x:%02x.%x", bus, dev, func);
-	return access(path, F_OK) == 0;
-}
-
-static bool pci_sysfs_present_bdf(uint16_t bdf)
-{
-	return pci_sysfs_present(AMI_PCI_BUS(bdf), AMI_PCI_DEV(bdf),
-		AMI_PCI_FUNC(bdf));
-}
-
-/*
- * Config-space vendor 0x0000 / 0xffff while the sysfs node still exists
- * means the link is down (ZeBu may keep the node visible).
- */
-static bool pci_vendor_valid(uint16_t bdf)
-{
-	char path[128];
-	char bdf_str[32];
-	FILE *fp;
-	unsigned int ven = 0;
-
-	pci_bdf_sysfs_str(bdf, bdf_str, sizeof(bdf_str));
-	snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/vendor", bdf_str);
-	if (access(path, F_OK) != 0)
-		return false;
-
-	fp = fopen(path, "r");
-	if (!fp)
-		return false;
-	if (fscanf(fp, "0x%x", &ven) != 1) {
-		fclose(fp);
-		return false;
-	}
-	fclose(fp);
-
-	return ven != 0 && ven != 0xffff;
-}
-
-static bool pci_read_config16(uint16_t bdf, off_t offset, uint16_t *out)
-{
-	char bdf_str[32];
-	char path[128];
-	int fd;
-	uint16_t val;
-
-	if (!out)
-		return false;
-
-	pci_bdf_sysfs_str(bdf, bdf_str, sizeof(bdf_str));
-	snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/config", bdf_str);
-	fd = open(path, O_RDONLY);
-	if (fd < 0)
-		return false;
-
-	if (pread(fd, &val, sizeof(val), offset) != (ssize_t)sizeof(val)) {
-		close(fd);
-		return false;
-	}
-	close(fd);
-
-	*out = le16toh(val);
-	return true;
-}
-
-/*
- * Vendor ID alone is not enough on ZeBu: the endpoint can reappear in sysfs
- * with a valid vendor while PCI COMMAND is still 0xffff and AMC BAR is dead.
- */
-static bool __attribute__((unused)) pci_endpoint_config_ready(uint16_t bdf)
-{
-	char path[128];
-	char bdf_str[32];
-	FILE *fp;
-	unsigned int dev_id = 0;
-	uint16_t cmd = 0;
-
-	if (!pci_vendor_valid(bdf))
-		return false;
-
-	pci_bdf_sysfs_str(bdf, bdf_str, sizeof(bdf_str));
-	snprintf(path, sizeof(path), "/sys/bus/pci/devices/%s/device", bdf_str);
-	fp = fopen(path, "r");
-	if (!fp)
-		return false;
-	if (fscanf(fp, "0x%x", &dev_id) != 1) {
-		fclose(fp);
-		return false;
-	}
-	fclose(fp);
-
-	if (dev_id == 0 || dev_id == 0xffff)
-		return false;
-
-	if (!pci_read_config16(bdf, 4, &cmd))
-		return false;
-
-	return cmd != 0 && cmd != 0xffff;
-}
-
-static int __attribute__((unused)) pci_collect_iommu_group(uint16_t bdf, char group_devs[][16],
-	int max_devs)
-{
-	char bdf_str[32];
-	char link_path[256];
-	char group_link[256];
-	char group_dir[128];
-	char devices_dir[256];
-	ssize_t link_len;
-	DIR *dir = NULL;
-	struct dirent *entry = NULL;
-	int ndevs = 0;
-	const char *group_id = NULL;
-
-	if (max_devs <= 0)
-		return 0;
-
-	pci_bdf_sysfs_str(bdf, bdf_str, sizeof(bdf_str));
-	snprintf(link_path, sizeof(link_path),
-		"/sys/bus/pci/devices/%s/iommu_group", bdf_str);
-	link_len = readlink(link_path, group_link, sizeof(group_link) - 1);
-	if (link_len <= 0)
-		return 0;
-
-	group_link[link_len] = '\0';
-	group_id = strrchr(group_link, '/');
-	if (!group_id)
-		return 0;
-	group_id++;
-
-	snprintf(group_dir, sizeof(group_dir), "/sys/kernel/iommu_groups/%s",
-		group_id);
-	snprintf(devices_dir, sizeof(devices_dir), "%s/devices", group_dir);
-
-	dir = opendir(devices_dir);
-	if (!dir)
-		return 0;
-
-	while ((entry = readdir(dir)) != NULL && ndevs < max_devs) {
-		if (entry->d_name[0] == '.')
-			continue;
-		if (strlen(entry->d_name) >= 16)
-			continue;
-		memcpy(group_devs[ndevs], entry->d_name, strlen(entry->d_name) + 1);
-		ndevs++;
-	}
-
-	closedir(dir);
-	return ndevs;
-}
-
-static void pci_root_rescan(void)
-{
-	int fd = open("/sys/bus/pci/rescan", O_WRONLY);
-
-	if (fd >= 0) {
-		write(fd, "1", 1);
-		close(fd);
-	}
-}
-
-static bool pci_cache_parent_rescan_path(uint16_t bdf, char *out, size_t outlen)
-{
-	char bdf_str[32];
-	char dev_path[PATH_MAX];
-	char real_path[PATH_MAX];
-	char parent_buf[PATH_MAX];
-	size_t plen;
-
-	if (!out || outlen < 8)
-		return false;
-
-	out[0] = '\0';
-	pci_bdf_sysfs_str(bdf, bdf_str, sizeof(bdf_str));
-	snprintf(dev_path, sizeof(dev_path),
-		"/sys/bus/pci/devices/%s", bdf_str);
-	if (!realpath(dev_path, real_path))
-		return false;
-
-	snprintf(parent_buf, sizeof(parent_buf), "%s", real_path);
-	if (!dirname(parent_buf))
-		return false;
-
-	plen = strlen(parent_buf);
-	if (plen + 8 >= outlen)
-		return false;
-
-	memcpy(out, parent_buf, plen);
-	memcpy(out + plen, "/rescan", 8);
-	return true;
-}
-
-static void pci_trigger_rescan_path(const char *rescan_path)
-{
-	int fd;
-
-	if (!rescan_path || !rescan_path[0])
-		return;
-
-	fd = open(rescan_path, O_WRONLY);
-	if (fd >= 0) {
-		write(fd, "1", 1);
-		close(fd);
-		fprintf(stderr, "[DEVICE_BOOT] Bridge rescan: %s\n", rescan_path);
-	}
-}
-
-static int pci_bind_vfio_bdf_sysfs(const char *bdf)
-{
-	char dev_path[128];
-	char driver_link[256];
-	char driver_target[256];
-	char vendor_path[128];
-	char device_path[128];
-	char vendor[16] = { 0 };
-	char device_id[16] = { 0 };
-	char ven_hex[8] = { 0 };
-	char dev_hex[8] = { 0 };
-	FILE *fp = NULL;
-	ssize_t link_len;
-	int fd;
-
-	snprintf(dev_path, sizeof(dev_path), "/sys/bus/pci/devices/%s", bdf);
-	if (access(dev_path, F_OK) != 0)
+	/* before the POR, while an error can still stop it */
+	if (ami_pci_find_card(&addr, funcs, &n_funcs) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;
 
-	snprintf(driver_link, sizeof(driver_link),
-		"/sys/bus/pci/devices/%s/driver", bdf);
-	link_len = readlink(driver_link, driver_target,
-		sizeof(driver_target) - 1);
-	if (link_len > 0) {
-		driver_target[link_len] = '\0';
-		if (strstr(driver_target, "vfio-pci") != NULL)
-			return AMI_STATUS_OK;
-	}
-
-	snprintf(vendor_path, sizeof(vendor_path),
-		"/sys/bus/pci/devices/%s/vendor", bdf);
-	snprintf(device_path, sizeof(device_path),
-		"/sys/bus/pci/devices/%s/device", bdf);
-
-	fp = fopen(vendor_path, "r");
-	if (!fp)
-		return AMI_STATUS_ERROR;
-	if (!fgets(vendor, sizeof(vendor), fp)) {
-		fclose(fp);
-		return AMI_STATUS_ERROR;
-	}
-	fclose(fp);
-
-	fp = fopen(device_path, "r");
-	if (!fp)
-		return AMI_STATUS_ERROR;
-	if (!fgets(device_id, sizeof(device_id), fp)) {
-		fclose(fp);
-		return AMI_STATUS_ERROR;
-	}
-	fclose(fp);
-
-	snprintf(ven_hex, sizeof(ven_hex), "%s", vendor + 2);
-	snprintf(dev_hex, sizeof(dev_hex), "%s", device_id + 2);
-	ven_hex[strcspn(ven_hex, "\n")] = '\0';
-	dev_hex[strcspn(dev_hex, "\n")] = '\0';
-
-	fd = open("/sys/bus/pci/drivers/vfio-pci/new_id", O_WRONLY);
-	if (fd >= 0) {
-		char new_id[32];
-
-		snprintf(new_id, sizeof(new_id), "%s %s", ven_hex, dev_hex);
-		write(fd, new_id, strlen(new_id));
-		close(fd);
-	}
-
-	fd = open("/sys/bus/pci/drivers/vfio-pci/bind", O_WRONLY);
-	if (fd < 0)
-		return AMI_STATUS_ERROR;
-
-	if (write(fd, bdf, strlen(bdf)) < 0) {
-		close(fd);
-		link_len = readlink(driver_link, driver_target,
-			sizeof(driver_target) - 1);
-		if (link_len > 0) {
-			driver_target[link_len] = '\0';
-			if (strstr(driver_target, "vfio-pci") != NULL)
-				return AMI_STATUS_OK;
-		}
-		return AMI_STATUS_ERROR;
-	}
-
-	close(fd);
-	fprintf(stderr, "[DEVICE_BOOT] Bound %s to vfio-pci\n", bdf);
-	return AMI_STATUS_OK;
-}
-
-static int __attribute__((unused)) pci_bind_vfio_pf(uint8_t bus, uint8_t dev, uint8_t func)
-{
-	char bdf[32];
-
-	snprintf(bdf, sizeof(bdf), "0000:%02x:%02x.%x", bus, dev, func);
-	return pci_bind_vfio_bdf_sysfs(bdf);
-}
-
-static void __attribute__((unused)) pci_bind_vfio_group_list(char group_devs[][16], int ndevs)
-{
-	int i;
-
-	for (i = 0; i < ndevs; i++) {
-		if (pci_bind_vfio_bdf_sysfs(group_devs[i]) != AMI_STATUS_OK) {
-			fprintf(stderr,
-				"[DEVICE_BOOT] WARNING: could not bind %s to vfio-pci\n",
-				group_devs[i]);
-		}
-	}
-}
-
-static void pci_unbind_bdf_sysfs(const char *bdf)
-{
-	char driver_link[256];
-	char driver_target[256];
-	char driver_name[64];
-	char unbind_path[320];
-	const char *drv;
-	ssize_t link_len;
-	size_t dlen;
-	int fd;
-
-	snprintf(driver_link, sizeof(driver_link),
-		"/sys/bus/pci/devices/%s/driver", bdf);
-	link_len = readlink(driver_link, driver_target,
-		sizeof(driver_target) - 1);
-	if (link_len <= 0)
-		return;
-
-	driver_target[link_len] = '\0';
-	if (!strstr(driver_target, "vfio-pci"))
-		return;
-
-	drv = strrchr(driver_target, '/');
-	drv = drv ? drv + 1 : driver_target;
-	dlen = strlen(drv);
-	if (dlen >= sizeof(driver_name))
-		return;
-
-	memcpy(driver_name, drv, dlen + 1);
-	snprintf(unbind_path, sizeof(unbind_path),
-		"/sys/bus/pci/drivers/%s/unbind", driver_name);
-
-	fd = open(unbind_path, O_WRONLY);
-	if (fd >= 0) {
-		write(fd, bdf, strlen(bdf));
-		close(fd);
-		fprintf(stderr,
-			"[DEVICE_BOOT] Unbound %s from vfio-pci\n", bdf);
-	}
-}
-
-static void __attribute__((unused)) pci_unbind_vfio_group_list(char group_devs[][16], int ndevs)
-{
-	int i;
-
-	for (i = 0; i < ndevs; i++)
-		pci_unbind_bdf_sysfs(group_devs[i]);
-}
-
-static void pci_remove_all_pf(uint8_t bus, uint8_t dev_num)
-{
-	DIR *pci_dir = NULL;
-	struct dirent *entry = NULL;
-	unsigned int domain, bus_scan, dev_scan, fn_scan;
-	char path[256];
-	int fd;
-
-	pci_dir = opendir("/sys/bus/pci/devices");
-	if (!pci_dir)
-		return;
-
-	while ((entry = readdir(pci_dir)) != NULL) {
-		if (sscanf(entry->d_name, "%x:%x:%x.%x",
-				&domain, &bus_scan, &dev_scan, &fn_scan) != 4)
-			continue;
-
-		if (domain != 0 || bus_scan != bus || dev_scan != dev_num)
-			continue;
-
-		snprintf(path, sizeof(path),
-			"/sys/bus/pci/devices/%04x:%02x:%02x.%x/remove",
-			domain, bus_scan, dev_scan, fn_scan);
-
-		fd = open(path, O_WRONLY);
-		if (fd >= 0) {
-			write(fd, "1", 1);
-			close(fd);
-		}
-	}
-
-	closedir(pci_dir);
-}
-
-int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
-{
-	int ret = AMI_STATUS_ERROR;
-	uint16_t saved_bdf = 0;
-	struct ami_pci_addr addr = { 0 };
-	char parent_rescan[PATH_MAX];
-	bool vfio_backend;
-
-	if (!dev || !(*dev))
-		return AMI_API_ERROR(AMI_ERROR_EINVAL);
-
-	saved_bdf = (*dev)->bdf;
-	addr = ami_dev_get_addr(*dev);
+	for (int i = 0; i < n_funcs; i++)
+		bound[i] = ami_pci_bound(&funcs[i], "vfio-pci");
 
 	/*
 	 * BOOT_SEL must run on a full GCQ session (not quick_open enumeration).
@@ -920,109 +503,89 @@ int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
 		return AMI_STATUS_ERROR;
 	}
 
-	vfio_backend = (access("/dev/vfio/vfio", F_OK) == 0);
-
-	parent_rescan[0] = '\0';
-	(void)pci_cache_parent_rescan_path(saved_bdf, parent_rescan,
-		sizeof(parent_rescan));
-
 	/* Drop any orphaned responses from the PDI download before BOOT_SEL */
-	ami_msleep(100);  /* Final settle before BOOT_SEL */
+	ami_msleep(100);
 	ami_gcq_collect_replies((*dev)->gcq_ctx);
 
-	ret = ami_gcq_device_boot((*dev)->gcq_ctx, partition);
-	if (ret != 0) {
+	if (ami_gcq_device_boot((*dev)->gcq_ctx, partition) != 0)
 		return AMI_API_ERROR(AMI_ERROR_EIO);
-	}
 
-	/*
-	 * Close GCQ immediately to stop background threads before PCIe link drops.
-	 * TODO: This causes "[AMC] Boot logs sent OK" spam - root cause still unknown.
-	 */
-	if ((*dev)->gcq_ctx) {
-		gcq_userspace_close((*dev)->gcq_ctx);
-		gcq_userspace_destroy_context((*dev)->gcq_ctx);
-		(*dev)->gcq_ctx = NULL;
-	}
-	gcq_userspace_deinit();
-
-	/* Wait for firmware reboot */
+	/* POR is imminent. Stop background threads before the link drops. */
+	ami_dev_delete(dev);
 	ami_msleep(POR_AMC_DELAY_MS);
 
-	/* Free device struct */
-	free(*dev);
-	*dev = NULL;
+	for (int attempt = 0; attempt < POR_REACQUIRE_RETRY_COUNT; attempt++) {
+		int removed = AMI_STATUS_OK;
+		int step = AMI_STATUS_ERROR;
 
-	if (vfio_backend) {
-		unsigned int elapsed;
-		unsigned int i;
+		/* again after a failure: a rescan leaves a device alone that is there */
+		for (int i = 0; i < n_funcs; i++) {
+			if (!ami_pci_present(&funcs[i]))
+				continue;
 
-		/* Remove device from PCI tree to reset PCIe endpoint state */
-		pci_remove_all_pf(AMI_PCI_BUS(saved_bdf), AMI_PCI_DEV(saved_bdf));
+			step = ami_pci_remove(&funcs[i]);
+			ret = ami_keep_first(ret, step, &err);
 
-		elapsed = 0;
-		/* Wait for link down (may not happen on warm reboot) */
-		while (elapsed < POR_VFIO_LINK_POLL_MS) {
-			if (!pci_sysfs_present_bdf(saved_bdf) ||
-			    !pci_vendor_valid(saved_bdf)) {
-				break;
-			}
-			ami_msleep(500);
-			elapsed += 500;
+			if (step != AMI_STATUS_OK)
+				removed = step;
 		}
 
-		/* Wait for OSPI boot and firmware initialization */
-		fprintf(stderr, "Waiting for firmware to boot");
-		fflush(stderr);
-		for (i = 0; i < POR_VFIO_OSPI_WAIT_MS / 5000; i++) {
-			ami_msleep(5000);
-			fprintf(stderr, ".");
-			fflush(stderr);
+		if (attempt == 0) {
+			fprintf(stderr, "Waiting for firmware to boot...\n");
+			ami_msleep(POR_OSPI_WAIT_MS);
 		}
-		fprintf(stderr, "\n");
-	} else {
-		pci_remove_all_pf(AMI_PCI_BUS(saved_bdf), AMI_PCI_DEV(saved_bdf));
-		fprintf(stderr, "Waiting for firmware to boot");
-		fflush(stderr);
-		for (unsigned int i = 0; i < POR_RESCAN_DELAY_MS / 5000; i++) {
-			ami_msleep(5000);
-			fprintf(stderr, ".");
-			fflush(stderr);
+
+		step = ami_pci_rescan();
+		ret = ami_keep_first(ret, step, &err);
+
+		if (step != AMI_STATUS_OK)
+			break;
+
+		ami_msleep(POR_POST_RESCAN_MS);
+
+		/*
+		 * The other functions may differ, this can be another image. If one
+		 * that is there cannot be bound, opening the device shows whether
+		 * that matters.
+		 */
+		for (int i = 0; i < n_funcs; i++) {
+			if (bound[i] && ami_pci_present(&funcs[i]))
+				ami_dev_bind_vfio(&funcs[i]);
 		}
-		fprintf(stderr, "\n");
+
+		step = ami_dev_reopen(dev, &addr, true);
+
+		if ((step == AMI_STATUS_OK) && (removed == AMI_STATUS_OK))
+			return AMI_STATUS_OK;
+
+		ret = ami_keep_first(ret, step, &err);
+		ami_dev_delete(dev);
+
+		if (attempt < (POR_REACQUIRE_RETRY_COUNT - 1))
+			ami_msleep(POR_REACQUIRE_RETRY_DELAY_MS);
 	}
 
-	if (vfio_backend) {
-		(void)system("modprobe vfio-pci 2>/dev/null");
-		(void)system("modprobe vfio_iommu_type1 2>/dev/null");
-		pci_trigger_rescan_path(parent_rescan);
-	}
-	pci_root_rescan();
-	ami_msleep(POR_POST_RESCAN_MS);
+	ami_restore_error(&err);
+	return ret;
+}
 
-	/*
-	 * Device boot completed. Manually rebind to vfio-pci in case udev rules
-	 * didn't run in time and ami kernel driver claimed the device.
-	 */
-	if (vfio_backend) {
-		char bdf_str[32];
-		pci_bdf_sysfs_str(saved_bdf, bdf_str, sizeof(bdf_str));
-		pci_unbind_bdf_sysfs(bdf_str);
-		ami_msleep(500);  /* Give device time to unbind */
-		if (pci_bind_vfio_bdf_sysfs(bdf_str) != AMI_STATUS_OK) {
-			fprintf(stderr,
-				"[DEVICE_BOOT] WARNING: Failed to bind %s to vfio-pci after rescan. "
-				"Device may be bound to ami kernel driver. Manually rebind with:\n"
-				"  echo %s | sudo tee /sys/bus/pci/drivers/ami/unbind\n"
-				"  echo %s | sudo tee /sys/bus/pci/drivers/vfio-pci/bind\n",
-				bdf_str, bdf_str, bdf_str);
-		}
-	}
-	fprintf(stderr, "\nDevice boot command completed.\n");
-	fprintf(stderr, "Device successfully booted into partition %u.\n", partition);
-	fprintf(stderr, "Verify device health with: ami_tool overview\n");
+/*
+ * Set the device boot partition.
+ */
+int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
+{
+	int ret = AMI_STATUS_ERROR;
 
-	return AMI_STATUS_OK;
+	if (!dev || !(*dev))
+		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	if (ami_pci_lock(true) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	ret = device_boot(dev, partition);
+	ami_pci_unlock();
+
+	return ret;
 }
 
 /*

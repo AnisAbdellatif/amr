@@ -33,6 +33,7 @@
 
 #include "ami_internal.h"
 #include "ami_device.h"
+#include "ami_program.h"
 #include "ami_device_internal.h"
 #include "ami_sensor_internal.h"
 #include "ami_gcq_common.h"
@@ -83,6 +84,8 @@ static int n_open;             /* open contexts */
 static int n_init;             /* references to the GCQ driver */
 static bool dead;              /* the AMC does not answer */
 static bool dies;              /* the AMC does not survive a reset */
+static int late;               /* so many times, opening the device times out */
+static bool fail_boot;
 static bool fail_sensors;
 static long slept;
 
@@ -198,6 +201,8 @@ static int setup(void **state)
 	n_init = 0;
 	dead = false;
 	dies = false;
+	late = 0;
+	fail_boot = false;
 	fail_sensors = false;
 	slept = 0;
 
@@ -454,6 +459,12 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
 			return GCQ_ERRORS_INVALID_ARG;
 	}
 
+	if (ctx->wait && late > 0) {
+		late--;
+		event("late", "");
+		return GCQ_ERRORS_INVALID_ARG;
+	}
+
 	ctx->open = true;
 	n_open++;
 	return GCQ_ERRORS_NONE;
@@ -557,8 +568,15 @@ void ami_free_sdr_repo(struct sdr_repo *repo)
 
 int ami_gcq_device_boot(gcq_metal_ctx *ctx, uint32_t partition)
 {
-	(void)ctx;
-	(void)partition;
+	/* the handle from ami_dev_find() does not wait for the AMC */
+	assert_true(ctx->open && ctx->wait);
+	assert_true(is_locked(LOCK_SH));
+	if (fail_boot)
+		return -1;
+
+	assert_int_equal(partition, 1);
+	event("boot", "");
+	dead = dies;
 	return 0;
 }
 
@@ -801,6 +819,88 @@ static void test_card_lost(void **state)
 	assert_string_equal(get_func(QDMA_PF)->driver, VFIO);
 }
 
+/* All functions are removed in the order of the directory */
+static const char *any_order(char *str)
+{
+	for (char *c = str; (c = strchr(c, '-')) != NULL; c++)
+		memmove(c + 1, c + 2, strlen(c + 1));
+	return str;
+}
+
+static void test_device_boot(void **state)
+{
+	ami_device *dev = find();
+
+	/* the new image has one function less */
+	get_func(QDMA_PF)->lost = true;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
+	assert_string_equal(any_order(events), "boot - - rescan bind");
+	assert_non_null(dev);
+	assert_true(dev->gcq_ctx->open);
+	assert_true(slept >= 30000);
+	assert_false(is_locked(LOCK_EX));
+	ami_dev_delete(&dev);
+}
+
+static void test_device_boot_late(void **state)
+{
+	ami_device *dev = find();
+
+	late = 1;
+	/* the one before the boot */
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_string_equal(events, "late");
+	assert_null(dev);
+
+	/* a handle that is open already is used as it is */
+	events[0] = '\0';
+	dev = find();
+	dev->quick_open = false;
+	dev->gcq_ctx->wait = true;
+	late = 2;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
+	assert_string_equal(any_order(events), "boot - - rescan bind bind late "
+		"- - rescan bind bind late - - rescan bind bind");
+	assert_non_null(dev);
+	ami_dev_delete(&dev);
+}
+
+static void test_device_boot_fails(void **state)
+{
+	ami_device *dev = find();
+
+	/* refused: nothing is removed */
+	fail_boot = true;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "");
+	assert_non_null(dev);
+	fail_boot = false;
+
+	/* the card is back, but its AMC does not answer */
+	dies = true;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ERET);
+	assert_null(dev);
+	dead = false;
+	dies = false;
+
+	/* a function that cannot be removed: the first error is reported */
+	dev = find();
+	fail_write = QDMA_PF "/remove";
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_null(dev);
+	fail_write = NULL;
+
+	/* it does not come back at all */
+	dev = find();
+	get_func(AMI_PF)->lost = true;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ENODEV);
+	assert_null(dev);
+}
+
 /*****************************************************************************/
 
 int main(void)
@@ -814,6 +914,9 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_hot_reset_state, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_reload, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_card_lost, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_device_boot, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_device_boot_late, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_device_boot_fails, setup, teardown),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

@@ -200,14 +200,14 @@ for g in "${IOMMU_GROUPS[@]}"; do
     fi
     pf0="${dev%.*}.0"
     if [[ "${TARGET_GROUP[$pf0]:-}" != "$g" || "$(<"$path/vendor")" != "$ALVEO_VENDOR" ]]; then
-      if [[ $FORCE -ne 1 ]]; then
-        err "Unrelated device $dev in IOMMU group $g; use --force to proceed"
-        exit 1
-      fi
       # PCI bridges do not need to be detached for VFIO.
       if [[ "$(<"$path/class")" == 0x0604* ]]; then
         log "Leaving PCI bridge $dev alone"
         continue
+      fi
+      if [[ $FORCE -ne 1 ]]; then
+        err "Unrelated device $dev in IOMMU group $g; use --force to proceed"
+        exit 1
       fi
       warn "Detaching unrelated device $dev"
     fi

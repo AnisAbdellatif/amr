@@ -25,6 +25,7 @@
 #ifndef USE_LIBMETAL   /* whole file is a no-op when real libmetal is present */
 
 #include "metal_compat.h"
+#include "ami_device.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,10 +46,49 @@
 #define SYSFS_VFIO_PCI_NEW_ID   "/sys/bus/pci/drivers/vfio-pci/new_id"
 #define DEV_VFIO                "/dev/vfio/vfio"
 #define DEV_VFIO_GROUP          "/dev/vfio"
+#define PCI_VENDOR_ID_XILINX    0x10ee
+#define PCI_DEVICE_ID_50F4      0x50f4  /* also bound to vfio-pci by the package */
 
 /* --------------------------------------------------------------------------
  * Internal helpers
  * -------------------------------------------------------------------------- */
+
+/* Read a hexadecimal ID from sysfs, 0 on error. */
+static unsigned int read_pci_id(const char *bdf, const char *attr)
+{
+	char path[128];
+	unsigned int id = 0;
+	FILE *fp;
+
+	snprintf(path, sizeof(path), SYSFS_PCI_DEVICES "/%s/%s", bdf, attr);
+	fp = fopen(path, "r");
+	if (!fp)
+		return 0;
+
+	if (fscanf(fp, "%x", &id) != 1)
+		id = 0;
+
+	fclose(fp);
+	return id;
+}
+
+bool metal_vfio_is_supported(const char *bdf)
+{
+	if (read_pci_id(bdf, "vendor") != PCI_VENDOR_ID_XILINX)
+		return false;
+
+	switch (read_pci_id(bdf, "device")) {
+	case AMI_PCIE_DEVICE_ID_V70_PF0:
+	case AMI_PCIE_DEVICE_ID_VCK5000_PF0:
+	case AMI_PCIE_DEVICE_ID_V80:
+	case AMI_PCIE_DEVICE_ID_V80P:
+	case AMI_PCIE_DEVICE_ID_RAVE:
+	case PCI_DEVICE_ID_50F4:
+		return true;
+	default:
+		return false;
+	}
+}
 
 /**
  * vfio_find_group() - Resolve the VFIO IOMMU group number for a PCI BDF.
@@ -130,6 +170,11 @@ int metal_vfio_device_open(const char *bdf,
 	/* ------------------------------------------------------------------ */
 	/* Step 1: Resolve IOMMU group                                        */
 	/* ------------------------------------------------------------------ */
+	if (!metal_vfio_is_supported(bdf)) {
+		fprintf(stderr, "[VFIO] %s is not a supported card\n", bdf);
+		return -1;
+	}
+
 	group_id = vfio_find_group(bdf);
 	if (group_id < 0)
 		return -1;

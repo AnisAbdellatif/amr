@@ -111,6 +111,17 @@ static inline void *metal_io_virt(struct metal_io_region *io,
 }
 
 /**
+ * metal_vfio_is_supported() - Check the PCI IDs of a device.
+ * @bdf: PCI BDF string, e.g. "0000:e2:00.0".
+ *
+ * Any device can be bound to vfio-pci (e.g. a GPU given to a VM), so look at
+ * the vendor and device ID in sysfs before touching it.
+ *
+ * Return: true if it is a card with an AMC.
+ */
+bool metal_vfio_is_supported(const char *bdf);
+
+/**
  * metal_vfio_device_open() - Open a PCIe device via VFIO and map BAR0.
  * @bdf:              PCI BDF string, e.g. "0000:e2:00.0".
  * @bar0_out:         Populated with virtual address and size of BAR0.

@@ -27,6 +27,7 @@
 #include <pthread.h>
 #include <time.h>
 #include <errno.h>
+#include <limits.h>
 #include <stddef.h>
 #include <signal.h>
 #include <setjmp.h>
@@ -74,6 +75,7 @@
  * to re-enable the old behaviour for debugging. Firmware logs are still sent
  * to the standard userspace logging path (syslog/journald). */
 #define AMI_FW_LOG_STDERR_ENV           "AMI_FW_LOG_STDERR"
+#define AMI_FW_LOG_STATE_DIR_ENV        "AMI_FW_LOG_STATE_DIR"
 #define AMI_SYSLOG_IDENT                 "ami_tool"
 
 /* Debug */
@@ -213,9 +215,8 @@ struct gcq_metal_ctx_internal
     uint32_t        amc_wait_sec;    /* Max seconds to wait for AMC ready */
 
     /* Per-context GCQ session state (isolates devices for concurrent probing).
-     * next_cid: command-ID allocator for this device.
-     * pending:  out-of-order completions read from this device's CQ. */
-    uint16_t                 next_cid;
+     * pending: command IDs in use and out-of-order completions read from this
+     * device's CQ. */
     struct gcq_pending_queue pending;
 
     uint32_t        ulLowerFirewall;
@@ -226,11 +227,6 @@ struct gcq_metal_ctx_internal
 struct gcq_pending_queue *gcq_userspace_pending(gcq_metal_ctx *ctx)
 {
     return ctx ? &ctx->pending : NULL;
-}
-
-uint16_t *gcq_userspace_cid_counter(gcq_metal_ctx *ctx)
-{
-    return ctx ? &ctx->next_cid : NULL;
 }
 
 static bool gcq_amc_magic_valid(uint32_t magic)
@@ -302,7 +298,7 @@ static void dump_amc_log(gcq_metal_ctx *ctx)
     current_log_idx = lm->log_msg_index;
     __sync_synchronize();
 
-    if (current_log_idx > AMC_LOG_MAX_RECS) {
+    if (current_log_idx >= AMC_LOG_MAX_RECS) {
         if (!ctx->log_idx_warned) {
             fprintf(stderr,
                     "[GCQ] Logging thread error - invalid PCI data read!\n");
@@ -322,8 +318,11 @@ static void dump_amc_log(gcq_metal_ctx *ctx)
         if (buf_off == 0)
             break;
 
-        rec_src = (volatile uint8_t *)ctx->gcq_payload_base_virt_addr +
-                  buf_off + (i * AMC_LOG_ENTRY_SIZE);
+        rec_src = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET +
+                                        (uint64_t)buf_off + (i * AMC_LOG_ENTRY_SIZE),
+                                        AMC_LOG_ENTRY_SIZE);
+        if (!rec_src)
+            break;
 
         __sync_synchronize();
         for (j = 0; j < AMC_LOG_ENTRY_SIZE; j++)
@@ -339,93 +338,63 @@ static void dump_amc_log(gcq_metal_ctx *ctx)
     pthread_mutex_unlock(&ctx->log_drain_lock);
 }
 
-static void gcq_log_index_path(gcq_metal_ctx *ctx, char *path, size_t path_len)
+/*
+ * File with the log index of a device, in the directory the user names with
+ * AMI_FW_LOG_STATE_DIR. Return: false if there is none.
+ */
+static bool gcq_log_index_path(const char *bdf, char *path, size_t path_len)
 {
-    char tag[40];
-    size_t i;
+    const char *dir = getenv(AMI_FW_LOG_STATE_DIR_ENV);
+    int len;
 
-    if (!ctx || !path || path_len == 0)
-        return;
+    if (!dir || dir[0] == '\0' || !bdf || bdf[0] == '\0')
+        return false;
 
-    if (ctx->bdf_str[0] != '\0') {
-        snprintf(tag, sizeof(tag), "%s", ctx->bdf_str);
-        for (i = 0; tag[i] != '\0'; i++) {
-            if (tag[i] == ':')
-                tag[i] = '_';
-        }
-    } else {
-        snprintf(tag, sizeof(tag), "uio%d", ctx->uio_num);
-    }
-
-    snprintf(path, path_len, "/tmp/ami_log_idx_%s", tag);
+    len = snprintf(path, path_len, "%s/ami_log_idx_%s", dir, bdf);
+    return (len > 0) && ((size_t)len < path_len);
 }
 
+/* Continue after the last forwarded record, without a saved index after the newest one. */
 static void gcq_log_load_index(gcq_metal_ctx *ctx)
 {
-    char path[128];
+    char path[PATH_MAX];
     FILE *fp;
-    uint32_t saved = 0;
+    uint32_t saved = ctx->amc_shared_mem.log_msg.log_msg_index;
 
-    if (!ctx)
-        return;
+    if (gcq_log_index_path(ctx->bdf_str, path, sizeof(path))) {
+        fp = fopen(path, "r");
+        if (fp) {
+            if (fscanf(fp, "%u", &saved) != 1)
+                saved = 0;
+            fclose(fp);
+        }
+    }
 
-    gcq_log_index_path(ctx, path, sizeof(path));
-    fp = fopen(path, "r");
-    if (!fp)
-        return;
-
-    if (fscanf(fp, "%u", &saved) == 1 && saved <= AMC_LOG_MAX_RECS)
-        ctx->last_log_index = saved;
-
-    fclose(fp);
+    ctx->last_log_index = (saved < AMC_LOG_MAX_RECS) ? saved : 0;
 }
 
 static void gcq_log_save_index(gcq_metal_ctx *ctx)
 {
-    char path[128];
+    char path[PATH_MAX];
     FILE *fp;
 
-    if (!ctx)
+    if (!gcq_log_index_path(ctx->bdf_str, path, sizeof(path)))
         return;
 
-    gcq_log_index_path(ctx, path, sizeof(path));
     fp = fopen(path, "w");
     if (!fp)
         return;
 
     fprintf(fp, "%u\n", ctx->last_log_index);
-    fflush(fp);
     fclose(fp);
-}
-
-static void gcq_log_clear_saved_index(gcq_metal_ctx *ctx)
-{
-    char path[128];
-
-    if (!ctx)
-        return;
-
-    gcq_log_index_path(ctx, path, sizeof(path));
-    unlink(path);
 }
 
 void gcq_userspace_clear_log_index_for_bdf(const char *bdf)
 {
-    char tag[40];
-    char path[128];
-    size_t i;
+    char path[PATH_MAX];
 
-    if (!bdf || bdf[0] == '\0')
-        return;
-
-    snprintf(tag, sizeof(tag), "%s", bdf);
-    for (i = 0; tag[i] != '\0'; i++) {
-        if (tag[i] == ':')
-            tag[i] = '_';
-    }
-
-    snprintf(path, sizeof(path), "/tmp/ami_log_idx_%s", tag);
-    unlink(path);
+    if (gcq_log_index_path(bdf, path, sizeof(path)))
+        unlink(path);
 }
 
 static bool gcq_log_flush_ring_enabled(void)
@@ -826,7 +795,7 @@ static void *gcq_heartbeat_thread(void *arg)
                 if (wr != GCQ_ERRORS_NONE) {
                     syslog(LOG_ERR, "Failed to get the heartbeat msg!");
                     gcq_heartbeat_raise_event(GCQ_HEARTBEAT_EVENT_EXPIRED, ctx);
-                    ami_gcq_free_cid(cid);
+                    ami_gcq_free_cid(ctx, cid);
                     fail_count++;
                 } else {
                     wait_rc = ami_gcq_wait_response(ctx, cid, &resp,
@@ -835,7 +804,7 @@ static void *gcq_heartbeat_thread(void *arg)
                         syslog(LOG_ERR, "Failed to get the heartbeat msg!");
                         gcq_heartbeat_raise_event(GCQ_HEARTBEAT_EVENT_EXPIRED,
                                                   ctx);
-                        ami_gcq_free_cid(cid);
+                        ami_gcq_free_cid(ctx, cid);
                         fail_count++;
                     } else {
                         response_id = resp.payload[0];
@@ -848,7 +817,7 @@ static void *gcq_heartbeat_thread(void *arg)
                         } else {
                             fail_count = 0;
                         }
-                        ami_gcq_free_cid(cid);
+                        ami_gcq_free_cid(ctx, cid);
                     }
                 }
 
@@ -874,8 +843,9 @@ static void *gcq_heartbeat_thread(void *arg)
  * gcq_log_thread() - Background thread: forward AMC firmware log messages.
  *
  * Legacy ami.ko kept last_printed_msg_index for the lifetime of the driver.
- * Short-lived ami_tool sessions persist that offset per BDF under /tmp so each
- * command only forwards records not already emitted.  AMI_FW_LOG_FLUSH_RING=1
+ * Here a session forwards the records written while it is open; with
+ * AMI_FW_LOG_STATE_DIR set the offset is kept per BDF in that directory, so
+ * nothing written between two ami_tool commands is missed.  AMI_FW_LOG_FLUSH_RING=1
  * clears the ring and saved offset (legacy first-probe flush).
  */
 static void *gcq_log_thread(void *arg)
@@ -892,14 +862,14 @@ static void *gcq_log_thread(void *arg)
              offsetof(struct amc_shared_mem, log_msg));
         __sync_synchronize();
         buf_len = lm->log_msg_buf_len;
-        if (lm->log_msg_buf_off != 0 && buf_len != 0) {
-            log_buffer_addr = (uint8_t *)ctx->gcq_payload_base_virt_addr +
-                              lm->log_msg_buf_off;
+        log_buffer_addr = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET +
+                                                (uint64_t)lm->log_msg_buf_off, buf_len);
+        if (log_buffer_addr && lm->log_msg_buf_off != 0 && buf_len != 0) {
             memset(log_buffer_addr, 0, buf_len);
             lm->log_msg_index = 0;
             __sync_synchronize();
             ctx->last_log_index = 0;
-            gcq_log_clear_saved_index(ctx);
+            gcq_userspace_clear_log_index_for_bdf(ctx->bdf_str);
         }
     }
 
@@ -1001,7 +971,6 @@ uint32_t gcq_userspace_create_context(gcq_metal_ctx **ctx_out, int uio_num, bool
     ctx->log_running       = false;
     ctx->last_log_index    = 0;
     ctx->amc_wait_sec      = AMC_READY_MAX_WAIT_SEC;
-    ctx->next_cid          = 1;    /* pending.count is 0 via calloc */
 
     /* Initialize mutex */
     if (pthread_mutex_init(&ctx->lock, NULL) != 0) {
@@ -1009,6 +978,13 @@ uint32_t gcq_userspace_create_context(gcq_metal_ctx **ctx_out, int uio_num, bool
         return GCQ_ERRORS_INVALID_INSTANCE;
     }
     if (pthread_mutex_init(&ctx->log_drain_lock, NULL) != 0) {
+        pthread_mutex_destroy(&ctx->lock);
+        free(ctx);
+        return GCQ_ERRORS_INVALID_INSTANCE;
+    }
+
+    if (pthread_mutex_init(&ctx->pending.lock, NULL) != 0) {
+        pthread_mutex_destroy(&ctx->log_drain_lock);
         pthread_mutex_destroy(&ctx->lock);
         free(ctx);
         return GCQ_ERRORS_INVALID_INSTANCE;
@@ -1127,6 +1103,7 @@ static void gcq_close_bar0(gcq_metal_ctx *ctx)
  */
 uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
 {
+    void *status_addr;
     uint32_t amc_status;
     uint32_t waited;
     bool magic_ok;
@@ -1138,7 +1115,6 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     volatile uint8_t *preview_src;
     uint8_t *preview_dest;
     size_t i;
-    int log_fd;
     uint32_t drained_count;
     uint8_t dummy_resp[512];
 
@@ -1239,6 +1215,14 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     ctx->bar_size = ctx->bar0_io.size;
     GCQ_DEBUG("BAR0 mapped at %p (size=0x%zx)\n", ctx->bar_base, ctx->bar_size);
 
+    /* The registers and the shared memory table must be there */
+    if (!gcq_userspace_bar0_at(ctx, 0, AMC_GCQ_RING_OFFSET)) {
+        gcq_log_open_failed(GCQ_ERRORS_VFIO_OPEN_FAILED, "BAR0 is too small");
+        gcq_close_bar0(ctx);
+        pthread_mutex_unlock(&ctx->lock);
+        return GCQ_ERRORS_VFIO_OPEN_FAILED;
+    }
+
     /* Step 4: Calculate addresses (from ami_amc_control.c:915, 942) */
     ctx->gcq_base_virt_addr = ctx->bar_base;
     ctx->gcq_payload_base_virt_addr = (char *)ctx->gcq_base_virt_addr + XILINX_SGCQ_SIZE_BYTES;
@@ -1318,8 +1302,10 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     GCQ_DEBUG("✓ AMC Magic Number found (0x%08x)\n", ctx->amc_shared_mem.amc_magic_no);
 
     /* Step 7: Read AMC device status (from ami_amc_control.c:326-327) */
-    amc_status = gcq_read32((char *)ctx->gcq_payload_base_virt_addr +
-                            ctx->amc_shared_mem.status.amc_status_off);
+    status_addr = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET +
+                                        (uint64_t)ctx->amc_shared_mem.status.amc_status_off,
+                                        sizeof(uint32_t));
+    amc_status = status_addr ? gcq_read32(status_addr) : 0;
     GCQ_DEBUG("AMC device status: 0x%x\n", amc_status);
 
     if (!amc_status) {
@@ -1359,7 +1345,8 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     {
         uint32_t fw_ring_off = ctx->amc_shared_mem.ring_buf.ring_buf_off;
         bool fw_ring_off_valid = (fw_ring_off != 0) &&
-            ((uint64_t)fw_ring_off + sizeof(GCQHeader) < ctx->bar_size);
+            gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + (uint64_t)fw_ring_off,
+                                  sizeof(GCQHeader));
 
         if (fw_ring_off_valid) {
             ctx->gcq_ring_buf_base_virt_addr =
@@ -1396,6 +1383,18 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
         return GCQ_ERRORS_INVALID_NUM_SLOTS;
     }
 
+    /* The slot index is masked, and all slots must be inside BAR0 */
+    if ((num_slots & (num_slots - 1)) != 0 ||
+        !gcq_userspace_bar0_at(ctx, (uint64_t)((char *)ctx->gcq_ring_buf_base_virt_addr -
+                                               (char *)ctx->bar_base),
+                               sizeof(GCQHeader) + (uint64_t)num_slots *
+                               (AMC_PROXY_REQUEST_SIZE + AMC_PROXY_RESPONSE_SIZE))) {
+        gcq_log_open_failed(GCQ_ERRORS_INVALID_NUM_SLOTS, "invalid number of ring slots");
+        gcq_close_bar0(ctx);
+        pthread_mutex_unlock(&ctx->lock);
+        return GCQ_ERRORS_INVALID_NUM_SLOTS;
+    }
+
     /* Step 10: Initialize SQ and CQ rings (from ami_gcq.c:454-473)
      *
      * CRITICAL: We are the HOST (producer), firmware is consumer
@@ -1420,22 +1419,6 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
 
     GCQ_DEBUG("SQ Ring:\n");
 
-    /* Log addresses to file for analysis */
-    log_fd = open("/tmp/gcq_addresses.txt", O_WRONLY | O_CREAT | O_APPEND, 0666);
-    if (log_fd >= 0) {
-        char logbuf[512];
-        int len = snprintf(logbuf, sizeof(logbuf),
-            "[INIT] BAR0=%p gcq_ring_buf_base=%p\n"
-            "[INIT] SQ produced_addr=0x%lx\n"
-            "[INIT] SQ slot_array=0x%lx\n"
-            "[INIT] Expected slot at BAR0+0x202C, calculated offset=0x%lx\n",
-            ctx->bar_base, ctx->gcq_ring_buf_base_virt_addr,
-            ullSQProduced,
-            (uint64_t)ctx->gcq_ring_buf_base_virt_addr + sizeof(GCQHeader),
-            ((uint64_t)ctx->gcq_ring_buf_base_virt_addr + sizeof(GCQHeader)) - (uint64_t)ctx->bar_base);
-        write(log_fd, logbuf, len);
-        close(log_fd);
-    }
     gcq_init_ring(&ctx->sq,
                   ullSQProduced,  /* Header[9] - where WE write our produced pointer */
                   (uint64_t)ctx->gcq_ring_buf_base_virt_addr + offsetof(GCQHeader, ulHdrSQConsumed),  /* Header[6] - where firmware writes */
@@ -1522,9 +1505,9 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     /* Resume log drain offset (legacy last_printed_msg_index). */
     if (gcq_log_flush_ring_enabled()) {
         ctx->last_log_index = 0;
-        gcq_log_clear_saved_index(ctx);
+        gcq_userspace_clear_log_index_for_bdf(ctx->bdf_str);
     } else if (amc_boot_waited > 0) {
-        gcq_log_clear_saved_index(ctx);
+        gcq_userspace_clear_log_index_for_bdf(ctx->bdf_str);
         ctx->last_log_index = 0;
     } else {
         gcq_log_load_index(ctx);
@@ -1540,7 +1523,10 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
      */
     if (ctx->amc_wait_sec != 0) {
         ctx->log_running = true;
-        pthread_create(&ctx->log_thread, NULL, gcq_log_thread, ctx);
+        if (pthread_create(&ctx->log_thread, NULL, gcq_log_thread, ctx) != 0) {
+            ctx->log_running = false;
+            syslog(LOG_ERR, "Failed to start the AMC logging thread");
+        }
     }
 
     GCQ_DEBUG("=== GCQ Opened Successfully ===\n");
@@ -1594,8 +1580,7 @@ uint32_t gcq_userspace_close(gcq_metal_ctx *ctx)
         pthread_join(ctx->hb_thread, NULL);
     }
     if (ctx->log_running) {
-        ctx->log_running = false;
-        pthread_join(ctx->log_thread, NULL);
+        (void)gcq_userspace_stop_logging(ctx);
         dump_amc_log(ctx);
         gcq_log_save_index(ctx);
     }
@@ -1656,6 +1641,7 @@ uint32_t gcq_userspace_destroy_context(gcq_metal_ctx *ctx)
     /* Destroy mutex */
     pthread_mutex_destroy(&ctx->lock);
     pthread_mutex_destroy(&ctx->log_drain_lock);
+    pthread_mutex_destroy(&ctx->pending.lock);
 
     /* Free context */
     free(ctx);
@@ -1858,84 +1844,6 @@ uint32_t gcq_userspace_pause_heartbeat(gcq_metal_ctx *ctx, bool pause)
     return GCQ_ERRORS_NONE;
 }
 
-/**
- * Discard all completions currently in the hardware CQ (non-blocking).
- */
-/**
- * Read and discard completions visible in the CQ (non-blocking, no index snap).
- *
- * Unlike cq_purge(), this only consumes entries where produced != consumed.
- * Snapping consumed to the producer register can drop a valid completion
- * that was already in the ring (host then hangs; FW CQ fills -> proxy ERROR).
- */
-uint32_t gcq_userspace_cq_drain(gcq_metal_ctx *ctx, uint32_t *drained_count)
-{
-    GCQRing *ring;
-    uint32_t drained = 0;
-    uint8_t dummy[AMC_PROXY_RESPONSE_SIZE];
-
-    if (!ctx) {
-        return GCQ_ERRORS_INVALID_ARG;
-    }
-
-    if (!ctx->is_initialized || ctx->state != GCQ_STATE_ATTACHED) {
-        return GCQ_ERRORS_CONSUMER_NOT_ATTACHED;
-    }
-
-    pthread_mutex_lock(&ctx->lock);
-
-    ring = ctx->consumer;
-
-    while (drained < ring->ulRingNumSlots &&
-           gcq_cq_pending(ring) > 0) {
-        uint32_t slot_index = ring->ulRingConsumed & (ring->ulRingNumSlots - 1);
-        uint64_t slot_addr = ring->ullRingSlotAddr +
-                             (uint64_t)ring->ulRingSlotSize * slot_index;
-
-        memcpy(dummy, (void *)slot_addr, sizeof(dummy));
-        __sync_synchronize();
-        ring->ulRingConsumed++;
-        drained++;
-    }
-
-    if (drained > 0)
-        gcq_write32((void *)ring->ullRingConsumedAddr, ring->ulRingConsumed);
-
-    pthread_mutex_unlock(&ctx->lock);
-
-    if (drained_count)
-        *drained_count = drained;
-
-    return GCQ_ERRORS_NONE;
-}
-
-uint32_t gcq_userspace_cq_purge(gcq_metal_ctx *ctx, uint32_t *purged_count)
-{
-    GCQRing *ring;
-    uint32_t before;
-
-    if (!ctx) {
-        return GCQ_ERRORS_INVALID_ARG;
-    }
-
-    if (!ctx->is_initialized || ctx->state != GCQ_STATE_ATTACHED) {
-        return GCQ_ERRORS_CONSUMER_NOT_ATTACHED;
-    }
-
-    pthread_mutex_lock(&ctx->lock);
-
-    ring = ctx->consumer;
-    before = ring->ulRingConsumed;
-    gcq_cq_sync_consumer(ctx, ring);
-
-    pthread_mutex_unlock(&ctx->lock);
-
-    if (purged_count)
-        *purged_count = ring->ulRingConsumed - before;
-
-    return GCQ_ERRORS_NONE;
-}
-
 uint32_t gcq_userspace_wait_idle(gcq_metal_ctx *ctx, uint32_t timeout_ms)
 {
     struct timespec start, now;
@@ -1996,19 +1904,20 @@ uint32_t gcq_userspace_get_version(GCQVersion *version)
 }
 
 /**
- * gcq_userspace_get_bar0() - Get BAR0 base address from context
+ * gcq_userspace_bar0_at() - Get a pointer into BAR0
  *
- * Returns the BAR0 mmap base pointer for direct memory access
+ * The offsets come from the card or from the user, so nothing may access BAR0
+ * at an offset without this check.
  */
-void *gcq_userspace_get_bar0(gcq_metal_ctx *ctx)
+void *gcq_userspace_bar0_at(gcq_metal_ctx *ctx, uint64_t offset, uint64_t len)
 {
-    struct gcq_metal_ctx_internal *pxGCQInstance = (struct gcq_metal_ctx_internal *)ctx;
-
-    if (!pxGCQInstance || pxGCQInstance->ulUpperFirewall != GCQ_INSTANCE_UPPER_FIREWALL) {
+    if (!ctx || ctx->ulUpperFirewall != GCQ_INSTANCE_UPPER_FIREWALL || !ctx->bar_base)
         return NULL;
-    }
 
-    return pxGCQInstance->bar_base;
+    if (offset > ctx->bar_size || len > ctx->bar_size - offset)
+        return NULL;
+
+    return (uint8_t *)ctx->bar_base + offset;
 }
 
 /**
@@ -2071,8 +1980,11 @@ uint32_t gcq_userspace_get_amc_version_from_log(gcq_metal_ctx *ctx,
         int j;
         unsigned int maj_u, min_u, pat_u;
 
-        rec_src = (volatile uint8_t *)pxCtx->gcq_payload_base_virt_addr +
-                  buf_off + ((i - 1) * AMC_LOG_ENTRY_SIZE);
+        rec_src = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET +
+                                        (uint64_t)buf_off + ((i - 1) * AMC_LOG_ENTRY_SIZE),
+                                        AMC_LOG_ENTRY_SIZE);
+        if (!rec_src)
+            return GCQ_ERRORS_CONSUMER_NOT_AVAILABLE;
 
         __sync_synchronize();
         for (j = 0; j < AMC_LOG_ENTRY_SIZE; j++)
@@ -2113,35 +2025,20 @@ uint32_t gcq_userspace_get_amc_version_from_log(gcq_metal_ctx *ctx,
 }
 
 /**
- * gcq_userspace_pause_logging() - Pause the logging thread to avoid errors during resets
+ * gcq_userspace_stop_logging() - Stop the logging thread and wait for its end
  * @ctx: GCQ context
  *
  * Return: GCQ_ERRORS_NONE on success
  */
-uint32_t gcq_userspace_pause_logging(gcq_metal_ctx *ctx)
+uint32_t gcq_userspace_stop_logging(gcq_metal_ctx *ctx)
 {
-    struct gcq_metal_ctx_internal *pxCtx = (struct gcq_metal_ctx_internal *)ctx;
-
-    if (!pxCtx)
+    if (!ctx)
         return GCQ_ERRORS_INVALID_ARG;
 
-    pxCtx->log_running = false;
-    return GCQ_ERRORS_NONE;
-}
+    if (ctx->log_running) {
+        ctx->log_running = false;
+        pthread_join(ctx->log_thread, NULL);
+    }
 
-/**
- * gcq_userspace_resume_logging() - Resume the logging thread after reset
- * @ctx: GCQ context
- *
- * Return: GCQ_ERRORS_NONE on success
- */
-uint32_t gcq_userspace_resume_logging(gcq_metal_ctx *ctx)
-{
-    struct gcq_metal_ctx_internal *pxCtx = (struct gcq_metal_ctx_internal *)ctx;
-
-    if (!pxCtx)
-        return GCQ_ERRORS_INVALID_ARG;
-
-    pxCtx->log_running = true;
     return GCQ_ERRORS_NONE;
 }

@@ -16,6 +16,7 @@
 /* Private API includes */
 #include "ami_internal.h"
 #include "ami_device_internal.h"
+#include "gcq_userspace.h"
 
 /*****************************************************************************/
 /* Local function declarations                                               */
@@ -45,10 +46,8 @@ static int do_bar_transaction(ami_device *dev, uint8_t idx, uint64_t offset,
 static int do_bar_transaction(ami_device *dev, uint8_t idx, uint64_t offset,
 	uint32_t num, uint32_t *val, bool is_write)
 {
-	void *bar0;
 	uint32_t i;
 	volatile uint32_t *ptr;
-	extern void *gcq_userspace_get_bar0(gcq_metal_ctx *ctx);
 
 	if (!dev || !val || (num == 0))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
@@ -60,13 +59,13 @@ static int do_bar_transaction(ami_device *dev, uint8_t idx, uint64_t offset,
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;  /* ami_open_cdev sets the last error */
 
-	/* Get BAR0 base address from GCQ context */
-	bar0 = gcq_userspace_get_bar0(dev->gcq_ctx);
-	if (!bar0)
-		return AMI_API_ERROR(AMI_ERROR_EIO);
+	if (offset % sizeof(uint32_t))
+		return AMI_API_ERROR_M(AMI_ERROR_EINVAL, "BAR offset must be a multiple of 4");
 
-	/* Calculate address */
-	ptr = (volatile uint32_t *)((char *)bar0 + offset);
+	/* Get the registers, NULL if not all of them are inside the BAR */
+	ptr = gcq_userspace_bar0_at(dev->gcq_ctx, offset, (uint64_t)num * sizeof(uint32_t));
+	if (!ptr)
+		return AMI_API_ERROR_M(AMI_ERROR_EINVAL, "Offset outside of BAR0");
 
 	/* Perform read or write with memory barriers */
 	__sync_synchronize();

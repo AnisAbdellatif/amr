@@ -26,19 +26,6 @@ extern "C" {
 
 #define GCQ_UDID_LEN        16
 
-/**
- * GCQ_HEARTBEAT_CID - Reserved Command ID for background heartbeat packets.
- *
- * This CID is used exclusively by the heartbeat background thread.  It is
- * never returned by ami_gcq_allocate_cid() (which starts at 1 and wraps
- * well below this value in practice) so it will never collide with a
- * normal in-flight command.
- *
- * Callers of ami_gcq_wait_response() automatically discard any completion
- * carrying this CID so heartbeat responses never stall command processing.
- */
-#define GCQ_HEARTBEAT_CID   0x8000u
-
 /*****************************************************************************/
 /* Enums                                                                     */
 /*****************************************************************************/
@@ -273,30 +260,18 @@ uint32_t gcq_userspace_read(gcq_metal_ctx *ctx,
 uint32_t gcq_userspace_get_version(GCQVersion *version);
 
 /**
- * @brief Get BAR0 base address
+ * @brief Get a pointer into BAR0
  *
- * Returns the BAR0 mmap base pointer for direct memory access.
- * Used internally for SDR and other operations that need to read
- * firmware-written data from shared memory.
+ * Used for SDR and other operations that need to read firmware-written data
+ * from shared memory.
  *
  * @param ctx    Context handle
+ * @param offset Offset in BAR0
+ * @param len    Number of bytes that will be accessed there
  *
- * @return BAR0 base pointer or NULL on error
+ * @return Pointer, or NULL if the range is not inside BAR0 or it is not mapped
  */
-void *gcq_userspace_get_bar0(gcq_metal_ctx *ctx);
-
-/**
- * @brief Discard every completion currently visible in the hardware CQ
- *
- * Advances the host CQ consumer until it matches the firmware producer
- * register. Used before/after PDI chunks so the 4-slot ring cannot fill.
- *
- * @param ctx           Context handle
- * @param purged_count  Optional count of slots discarded (may be NULL)
- *
- * @return GCQ_ERRORS_NONE on success
- */
-uint32_t gcq_userspace_cq_drain(gcq_metal_ctx *ctx, uint32_t *drained_count);
+void *gcq_userspace_bar0_at(gcq_metal_ctx *ctx, uint64_t offset, uint64_t len);
 
 /**
  * @brief Start the background heartbeat thread (after IDENTIFY/version OK)
@@ -318,8 +293,8 @@ void gcq_userspace_clear_log_index_for_bdf(const char *bdf);
  *
  * While paused, the heartbeat thread stops issuing HEARTBEAT commands so the
  * 4-slot CQ is not polluted with heartbeat completions during a multi-chunk
- * PDI/flash transfer. Pause before starting the transfer and resume (and drain
- * the CQ) once it completes.
+ * PDI/flash transfer. Pause before starting the transfer and resume once it
+ * completes.
  *
  * @param ctx    Context handle
  * @param pause  true to suspend heartbeats, false to resume
@@ -332,14 +307,6 @@ uint32_t gcq_userspace_pause_heartbeat(gcq_metal_ctx *ctx, bool pause);
  * @brief Wait until CQ is empty and firmware has consumed all SQ entries
  */
 uint32_t gcq_userspace_wait_idle(gcq_metal_ctx *ctx, uint32_t timeout_ms);
-
-/**
- * @brief Force-sync CQ consumer to firmware producer (attach/recovery only)
- *
- * Do not call between PDI chunks while waiting for a specific CID — use
- * gcq_userspace_cq_drain() instead.
- */
-uint32_t gcq_userspace_cq_purge(gcq_metal_ctx *ctx, uint32_t *purged_count);
 
 /**
  * @brief Parse AMC firmware version from the log ring buffer
@@ -361,24 +328,14 @@ uint32_t gcq_userspace_get_amc_version_from_log(gcq_metal_ctx *ctx,
                                                   uint8_t *patch);
 
 /**
- * gcq_userspace_pause_logging() - Pause the logging thread
+ * gcq_userspace_stop_logging() - Stop the logging thread and wait for its end
  * @ctx: GCQ context
  *
- * Pauses the logging thread to avoid errors during device resets.
+ * Call this before the card goes away; gcq_userspace_close() does it as well.
  *
  * @return GCQ_ERRORS_NONE on success, GCQ_ERRORS_INVALID_ARG if ctx is NULL
  */
-uint32_t gcq_userspace_pause_logging(gcq_metal_ctx *ctx);
-
-/**
- * gcq_userspace_resume_logging() - Resume the logging thread
- * @ctx: GCQ context
- *
- * Resumes the logging thread after device reset.
- *
- * @return GCQ_ERRORS_NONE on success, GCQ_ERRORS_INVALID_ARG if ctx is NULL
- */
-uint32_t gcq_userspace_resume_logging(gcq_metal_ctx *ctx);
+uint32_t gcq_userspace_stop_logging(gcq_metal_ctx *ctx);
 
 #ifdef __cplusplus
 }

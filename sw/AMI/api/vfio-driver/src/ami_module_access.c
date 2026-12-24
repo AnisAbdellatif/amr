@@ -32,7 +32,7 @@ int ami_module_read(ami_device *dev, uint8_t device_id, uint8_t page,
 	if (!dev || !val || (num == 0))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	if (ami_open_cdev(dev) != AMI_STATUS_OK)
+	if (ami_dev_open_ready(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;
 
 	ret = ami_gcq_module_read(dev->gcq_ctx, device_id, page, offset, num, val);
@@ -50,7 +50,7 @@ int ami_module_write(ami_device *dev, uint8_t device_id, uint8_t page,
 	if (!dev || !val || (num == 0))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	if (ami_open_cdev(dev) != AMI_STATUS_OK)
+	if (ami_dev_open_ready(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;
 
 	ret = ami_gcq_module_write(dev->gcq_ctx, device_id, page, offset, num, val);

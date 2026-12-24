@@ -17,19 +17,17 @@
 /* Private API includes */
 #include "ami_internal.h"
 #include "ami_sensor_internal.h"
+#include "ami_pci.h"
 #include "gcq_userspace.h"
 
 /*****************************************************************************/
 /* Defines                                                                   */
 /*****************************************************************************/
 
-#define AMI_DEV_SYSFS_DIR	"/sys/bus/pci/drivers/ami/0000:%02x:%02x.%1x"
+#define AMI_DEV_SYSFS_DIR	"/sys/bus/pci/devices/%s"
 #define AMI_DEV_SYSFS_NODE	AMI_DEV_SYSFS_DIR "/%s"
 #define AMI_SYSFS_PATH_MAX	(256)
 #define AMI_SYSFS_STR_MAX	(256)
-
-/* PCIe BAR size */
-#define XILINX_ENDPOINT_BAR_SGCQ_LEN	0x800000  /* 8MB */
 
 /* Upper bound on cached SDR repositories (temp, voltage, current, power,
  * total_power, fpt). Sized with headroom so repo indices used by sensor
@@ -43,6 +41,7 @@
 /**
  * struct ami_device - represents a single PCI device
  * @bdf: device BDF
+ * @domain: PCI domain of the device
  * @cap_override: bypass permission checks when communicating with the driver
  * @cdev_num: character device number
  * @cdev: character device file handle (may be invalid)
@@ -57,6 +56,7 @@
  */
 struct ami_device {
 	uint16_t            bdf;
+	uint32_t            domain;
 	bool                cap_override;
 	int                 cdev_num;
 	int                 cdev;
@@ -177,13 +177,54 @@ int ami_dev_register(ami_device *dev);
 int ami_dev_deregister(ami_device *dev);
 
 /**
- * ami_dev_open_bdf() - Open a VFIO device by numeric BDF.
+ * ami_dev_get_addr() - Get the full PCI address of a device.
+ * @dev: Device handle.
+ *
+ * Return: The address.
+ */
+struct ami_pci_addr ami_dev_get_addr(const ami_device *dev);
+
+/**
+ * ami_dev_open_addr() - Open a VFIO device.
  * @dev: Pointer to store new device handle (must be NULL on entry).
- * @bdf: Numeric BDF.
+ * @addr: Full PCI address of the device.
  * @wait_for_amc: If true, block up to AMC_READY_MAX_WAIT_SEC for VMR0 magic.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
  */
-int ami_dev_open_bdf(ami_device **dev, uint16_t bdf, bool wait_for_amc);
+int ami_dev_open_addr(ami_device **dev, const struct ami_pci_addr *addr, bool wait_for_amc);
+
+/**
+ * ami_dev_open_ready() - Open a device for a command that needs a compatible AMC.
+ * @dev: Device handle.
+ *
+ * With an AMC version that is not in the compatibility table (state COMPAT),
+ * the kernel driver only allows flashing, booting and BAR accesses. All other
+ * commands use this function instead of ami_open_cdev() to do the same here.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
+ */
+int ami_dev_open_ready(ami_device *dev);
+
+/**
+ * ami_dev_bind_vfio() - Bind a device to vfio-pci again after a rescan.
+ * @addr: Full PCI address of the device.
+ *
+ * Another driver that took the device first is unbound from it.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
+ */
+int ami_dev_bind_vfio(const struct ami_pci_addr *addr);
+
+/**
+ * ami_dev_reopen() - Get a handle for a card that was reset.
+ * @dev: Pointer to store new device handle (must be NULL on entry).
+ * @addr: Full PCI address of the device.
+ * @ready: Must the device be READY? This waits for the AMC. If not, a handle
+ *   to a device bound to vfio-pci will do.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
+ */
+int ami_dev_reopen(ami_device **dev, const struct ami_pci_addr *addr, bool ready);
 
 #endif  /* AMI_DEVICE_INTERNAL_H */

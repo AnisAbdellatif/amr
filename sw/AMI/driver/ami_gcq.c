@@ -222,7 +222,7 @@ static inline void gcq_init_ring(const GCQInstance *pxGCQInstance,
 	gcq_assert(pxGCQInstance);
 	gcq_assert(pxRing);
 
-	pxRing->pxGCQInstance = (GCQInstance*)&pxGCQInstance;
+	pxRing->pxGCQInstance = (GCQInstance*)pxGCQInstance;
 	pxRing->ullRingProducedAddr = ullProducedAddr;
 	pxRing->ullRingConsumedAddr = ullConsumedAddr;
 	pxRing->ullRingSlotAddr = ullSlotAddr;

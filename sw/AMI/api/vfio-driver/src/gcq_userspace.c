@@ -318,8 +318,11 @@ static void dump_amc_log(gcq_metal_ctx *ctx)
         if (buf_off == 0)
             break;
 
-        rec_src = (volatile uint8_t *)ctx->gcq_payload_base_virt_addr +
-                  buf_off + (i * AMC_LOG_ENTRY_SIZE);
+        rec_src = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET +
+                                        (uint64_t)buf_off + (i * AMC_LOG_ENTRY_SIZE),
+                                        AMC_LOG_ENTRY_SIZE);
+        if (!rec_src)
+            break;
 
         __sync_synchronize();
         for (j = 0; j < AMC_LOG_ENTRY_SIZE; j++)
@@ -859,9 +862,9 @@ static void *gcq_log_thread(void *arg)
              offsetof(struct amc_shared_mem, log_msg));
         __sync_synchronize();
         buf_len = lm->log_msg_buf_len;
-        if (lm->log_msg_buf_off != 0 && buf_len != 0) {
-            log_buffer_addr = (uint8_t *)ctx->gcq_payload_base_virt_addr +
-                              lm->log_msg_buf_off;
+        log_buffer_addr = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET +
+                                                (uint64_t)lm->log_msg_buf_off, buf_len);
+        if (log_buffer_addr && lm->log_msg_buf_off != 0 && buf_len != 0) {
             memset(log_buffer_addr, 0, buf_len);
             lm->log_msg_index = 0;
             __sync_synchronize();
@@ -1100,6 +1103,7 @@ static void gcq_close_bar0(gcq_metal_ctx *ctx)
  */
 uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
 {
+    void *status_addr;
     uint32_t amc_status;
     uint32_t waited;
     bool magic_ok;
@@ -1211,6 +1215,14 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     ctx->bar_size = ctx->bar0_io.size;
     GCQ_DEBUG("BAR0 mapped at %p (size=0x%zx)\n", ctx->bar_base, ctx->bar_size);
 
+    /* The registers and the shared memory table must be there */
+    if (!gcq_userspace_bar0_at(ctx, 0, AMC_GCQ_RING_OFFSET)) {
+        gcq_log_open_failed(GCQ_ERRORS_VFIO_OPEN_FAILED, "BAR0 is too small");
+        gcq_close_bar0(ctx);
+        pthread_mutex_unlock(&ctx->lock);
+        return GCQ_ERRORS_VFIO_OPEN_FAILED;
+    }
+
     /* Step 4: Calculate addresses (from ami_amc_control.c:915, 942) */
     ctx->gcq_base_virt_addr = ctx->bar_base;
     ctx->gcq_payload_base_virt_addr = (char *)ctx->gcq_base_virt_addr + XILINX_SGCQ_SIZE_BYTES;
@@ -1290,8 +1302,10 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     GCQ_DEBUG("✓ AMC Magic Number found (0x%08x)\n", ctx->amc_shared_mem.amc_magic_no);
 
     /* Step 7: Read AMC device status (from ami_amc_control.c:326-327) */
-    amc_status = gcq_read32((char *)ctx->gcq_payload_base_virt_addr +
-                            ctx->amc_shared_mem.status.amc_status_off);
+    status_addr = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET +
+                                        (uint64_t)ctx->amc_shared_mem.status.amc_status_off,
+                                        sizeof(uint32_t));
+    amc_status = status_addr ? gcq_read32(status_addr) : 0;
     GCQ_DEBUG("AMC device status: 0x%x\n", amc_status);
 
     if (!amc_status) {
@@ -1331,7 +1345,8 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     {
         uint32_t fw_ring_off = ctx->amc_shared_mem.ring_buf.ring_buf_off;
         bool fw_ring_off_valid = (fw_ring_off != 0) &&
-            ((uint64_t)fw_ring_off + sizeof(GCQHeader) < ctx->bar_size);
+            gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + (uint64_t)fw_ring_off,
+                                  sizeof(GCQHeader));
 
         if (fw_ring_off_valid) {
             ctx->gcq_ring_buf_base_virt_addr =
@@ -1363,6 +1378,18 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
 
     if (num_slots < GCQ_MIN_NUM_SLOTS) {
         GCQ_DEBUG("ERROR: Too few slots: %u\n", num_slots);
+        gcq_close_bar0(ctx);
+        pthread_mutex_unlock(&ctx->lock);
+        return GCQ_ERRORS_INVALID_NUM_SLOTS;
+    }
+
+    /* The slot index is masked, and all slots must be inside BAR0 */
+    if ((num_slots & (num_slots - 1)) != 0 ||
+        !gcq_userspace_bar0_at(ctx, (uint64_t)((char *)ctx->gcq_ring_buf_base_virt_addr -
+                                               (char *)ctx->bar_base),
+                               sizeof(GCQHeader) + (uint64_t)num_slots *
+                               (AMC_PROXY_REQUEST_SIZE + AMC_PROXY_RESPONSE_SIZE))) {
+        gcq_log_open_failed(GCQ_ERRORS_INVALID_NUM_SLOTS, "invalid number of ring slots");
         gcq_close_bar0(ctx);
         pthread_mutex_unlock(&ctx->lock);
         return GCQ_ERRORS_INVALID_NUM_SLOTS;
@@ -1877,19 +1904,20 @@ uint32_t gcq_userspace_get_version(GCQVersion *version)
 }
 
 /**
- * gcq_userspace_get_bar0() - Get BAR0 base address from context
+ * gcq_userspace_bar0_at() - Get a pointer into BAR0
  *
- * Returns the BAR0 mmap base pointer for direct memory access
+ * The offsets come from the card or from the user, so nothing may access BAR0
+ * at an offset without this check.
  */
-void *gcq_userspace_get_bar0(gcq_metal_ctx *ctx)
+void *gcq_userspace_bar0_at(gcq_metal_ctx *ctx, uint64_t offset, uint64_t len)
 {
-    struct gcq_metal_ctx_internal *pxGCQInstance = (struct gcq_metal_ctx_internal *)ctx;
-
-    if (!pxGCQInstance || pxGCQInstance->ulUpperFirewall != GCQ_INSTANCE_UPPER_FIREWALL) {
+    if (!ctx || ctx->ulUpperFirewall != GCQ_INSTANCE_UPPER_FIREWALL || !ctx->bar_base)
         return NULL;
-    }
 
-    return pxGCQInstance->bar_base;
+    if (offset > ctx->bar_size || len > ctx->bar_size - offset)
+        return NULL;
+
+    return (uint8_t *)ctx->bar_base + offset;
 }
 
 /**
@@ -1952,8 +1980,11 @@ uint32_t gcq_userspace_get_amc_version_from_log(gcq_metal_ctx *ctx,
         int j;
         unsigned int maj_u, min_u, pat_u;
 
-        rec_src = (volatile uint8_t *)pxCtx->gcq_payload_base_virt_addr +
-                  buf_off + ((i - 1) * AMC_LOG_ENTRY_SIZE);
+        rec_src = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET +
+                                        (uint64_t)buf_off + ((i - 1) * AMC_LOG_ENTRY_SIZE),
+                                        AMC_LOG_ENTRY_SIZE);
+        if (!rec_src)
+            return GCQ_ERRORS_CONSUMER_NOT_AVAILABLE;
 
         __sync_synchronize();
         for (j = 0; j < AMC_LOG_ENTRY_SIZE; j++)

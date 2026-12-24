@@ -260,17 +260,18 @@ uint32_t gcq_userspace_read(gcq_metal_ctx *ctx,
 uint32_t gcq_userspace_get_version(GCQVersion *version);
 
 /**
- * @brief Get BAR0 base address
+ * @brief Get a pointer into BAR0
  *
- * Returns the BAR0 mmap base pointer for direct memory access.
- * Used internally for SDR and other operations that need to read
- * firmware-written data from shared memory.
+ * Used for SDR and other operations that need to read firmware-written data
+ * from shared memory.
  *
  * @param ctx    Context handle
+ * @param offset Offset in BAR0
+ * @param len    Number of bytes that will be accessed there
  *
- * @return BAR0 base pointer or NULL on error
+ * @return Pointer, or NULL if the range is not inside BAR0 or it is not mapped
  */
-void *gcq_userspace_get_bar0(gcq_metal_ctx *ctx);
+void *gcq_userspace_bar0_at(gcq_metal_ctx *ctx, uint64_t offset, uint64_t len);
 
 /**
  * @brief Start the background heartbeat thread (after IDENTIFY/version OK)

@@ -86,9 +86,8 @@
 /*****************************************************************************/
 
 static uint64_t ami_monotonic_ms(void);
-static bool vfio_amc_magic_valid(uint32_t magic);
 static void ami_format_logic_uuid(const uint8_t uuid[16], char out[33]);
-static void vfio_try_cache_info_from_bar(ami_device *dev);
+static void cache_shared_mem_info(ami_device *dev);
 static bool amc_version_is_compatible(uint8_t major, uint8_t minor);
 
 /**
@@ -157,11 +156,6 @@ static int pci_rescan(void);
 /*****************************************************************************/
 /* Local function definitions                                                */
 /*****************************************************************************/
-
-static bool vfio_amc_magic_valid(uint32_t magic)
-{
-	return (magic == AMC_MAGIC_NUMBER);
-}
 
 /**
  * struct amc_compat_entry - a single AMC version entry in the compatibility table.
@@ -241,57 +235,37 @@ static void ami_format_logic_uuid(const uint8_t uuid[16], char out[33])
 }
 
 /*
- * If AMC shared memory is valid, refresh UUID/state/name cache without opening GCQ.
+ * Read the logic UUID and the AMC status from shared memory. The UUID stays
+ * empty if it is not known.
  */
-static void vfio_try_cache_info_from_bar(ami_device *dev)
+static void cache_shared_mem_info(ami_device *dev)
 {
-	int fd;
-	void *bar0;
 	volatile struct amc_shared_mem *shm;
-	volatile uint32_t *status;
-	uint32_t magic;
+	volatile uint32_t *status = NULL;
+	const uint8_t *uuid = NULL;
 
-	if (!dev)
+	dev->cached_uuid[0] = '\0';
+	snprintf(dev->cached_state, sizeof(dev->cached_state), "UNKNOWN");
+
+	shm = gcq_userspace_bar0_at(dev->gcq_ctx, AMC_SHARED_MEM_OFFSET, sizeof(*shm));
+	if (!shm)
 		return;
 
-	fd = open("/dev/vfio/vfio", O_RDONLY);
-	if (fd < 0)
-		return;
-
-	bar0 = mmap(NULL, XILINX_ENDPOINT_BAR_SGCQ_LEN, PROT_READ, MAP_SHARED, fd, 0);
-	close(fd);
-	if (bar0 == MAP_FAILED)
-		return;
-
-	__sync_synchronize();
-	shm = (volatile struct amc_shared_mem *)((uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET);
-	magic = shm->amc_magic_no;
-	__sync_synchronize();
-
-	if (!vfio_amc_magic_valid(magic)) {
-		munmap(bar0, XILINX_ENDPOINT_BAR_SGCQ_LEN);
-		return;
-	}
-
-	if (shm->uuid.amc_uuid_len == 16) {
-		const uint8_t *uuid = (const uint8_t *)((uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET +
-							shm->uuid.amc_uuid_off);
-
+	if (shm->uuid.amc_uuid_len == 16)
+		uuid = gcq_userspace_bar0_at(dev->gcq_ctx,
+			AMC_SHARED_MEM_OFFSET + (uint64_t)shm->uuid.amc_uuid_off, 16);
+	if (uuid)
 		ami_format_logic_uuid(uuid, dev->cached_uuid);
-	}
 
-	status = (volatile uint32_t *)((uint8_t *)bar0 +
-		AMC_SHARED_MEM_OFFSET + shm->status.amc_status_off);
+	status = gcq_userspace_bar0_at(dev->gcq_ctx,
+		AMC_SHARED_MEM_OFFSET + (uint64_t)shm->status.amc_status_off, sizeof(*status));
+	if (!status)
+		return;
 
 	if (*status == AMC_STATUS_READY)
-		strncpy(dev->cached_state, "READY", sizeof(dev->cached_state) - 1);
+		snprintf(dev->cached_state, sizeof(dev->cached_state), "READY");
 	else
-		snprintf(dev->cached_state, sizeof(dev->cached_state),
-			 "0x%x", *status);
-
-	snprintf(dev->cached_name, sizeof(dev->cached_name), "ALVEO V80");
-	dev->info_cached = true;
-	munmap(bar0, XILINX_ENDPOINT_BAR_SGCQ_LEN);
+		snprintf(dev->cached_state, sizeof(dev->cached_state), "0x%x", *status);
 }
 
 /*
@@ -502,7 +476,6 @@ int ami_open_cdev(ami_device *dev)
 	int fd = AMI_INVALID_FD;
 	char path[AMI_DEV_NAME_MAX] = { 0 };
 	GCQCfg gcq_cfg;
-	void *bar0;
 	char product_name_buf[AMI_MFG_INFO_MAX_STR] = {0};
 
 	if (!dev)
@@ -625,44 +598,8 @@ int ami_open_cdev(ami_device *dev)
 
 			/* ----------------------------------------------------------
 			 * Cache device info from BAR0 shared memory.
-			 * Use the already-mapped BAR0 from gcq_userspace_get_bar0()
-			 * instead of opening the device again.
 			 * ---------------------------------------------------------- */
-			bar0 = gcq_userspace_get_bar0(dev->gcq_ctx);
-			if (bar0) {
-				volatile struct amc_shared_mem *shm =
-					(volatile struct amc_shared_mem *)
-					((uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET);
-				volatile uint32_t *status;
-
-				if (shm->uuid.amc_uuid_len == 16) {
-					uint8_t *uuid = (uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET +
-							shm->uuid.amc_uuid_off;
-
-					ami_format_logic_uuid(uuid, dev->cached_uuid);
-				} else {
-					strncpy(dev->cached_uuid,
-						"0000000000000000",
-						sizeof(dev->cached_uuid) - 1);
-				}
-
-				status = (volatile uint32_t *)
-					 ((uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET +
-					  shm->status.amc_status_off);
-				if (*status == AMC_STATUS_READY)
-					strncpy(dev->cached_state, "READY",
-						sizeof(dev->cached_state) - 1);
-				else
-					snprintf(dev->cached_state,
-						 sizeof(dev->cached_state),
-						 "0x%x", *status);
-			} else {
-				strncpy(dev->cached_state, "UNKNOWN",
-					sizeof(dev->cached_state) - 1);
-				strncpy(dev->cached_uuid, "0000000000000000",
-					sizeof(dev->cached_uuid) - 1);
-			}
-
+			cache_shared_mem_info(dev);
 			dev->info_cached = true;
 
 			/* Mark as opened (fake FD for legacy compat) */
@@ -1353,15 +1290,13 @@ int ami_dev_read_uuid(ami_device *dev, char buf[AMI_LOGIC_UUID_SIZE])
 	if (!dev || !buf)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	/* If using VFIO driver, return cached UUID (from BAR peek or GCQ open) */
+	/* If using VFIO driver, return cached UUID (from GCQ open) */
 	if (dev->use_userspace_gcq) {
-		if (!dev->info_cached)
-			vfio_try_cache_info_from_bar(dev);
-		if (dev->info_cached) {
-			strncpy(buf, dev->cached_uuid, AMI_LOGIC_UUID_SIZE - 1);
-			return AMI_STATUS_OK;
-		}
-		return AMI_STATUS_ERROR;
+		if (!dev->info_cached || !dev->cached_uuid[0])
+			return AMI_API_ERROR(AMI_ERROR_EIO);
+
+		snprintf(buf, AMI_LOGIC_UUID_SIZE, "%s", dev->cached_uuid);
+		return AMI_STATUS_OK;
 	}
 
 	/* Legacy sysfs path */
@@ -1371,6 +1306,7 @@ int ami_dev_read_uuid(ami_device *dev, char buf[AMI_LOGIC_UUID_SIZE])
 		 * the maximum size of the logic UUID.
 		 */
 		strncpy(buf, raw_buf, AMI_LOGIC_UUID_SIZE - 1);
+		buf[AMI_LOGIC_UUID_SIZE - 1] = '\0';
 		ret = AMI_STATUS_OK;
 	}
 

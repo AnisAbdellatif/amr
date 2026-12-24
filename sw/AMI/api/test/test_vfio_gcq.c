@@ -270,10 +270,12 @@ uint32_t gcq_userspace_write(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t s
 	return GCQ_ERRORS_NONE;
 }
 
-void *gcq_userspace_get_bar0(gcq_metal_ctx *ctx)
+void *gcq_userspace_bar0_at(gcq_metal_ctx *ctx, uint64_t offset, uint64_t len)
 {
 	(void)ctx;
-	return bar0;
+	if ((offset > BAR0_SIZE) || (len > BAR0_SIZE - offset))
+		return NULL;
+	return &bar0[offset];
 }
 
 bool gcq_userspace_is_quick_open(gcq_metal_ctx *ctx)
@@ -422,6 +424,13 @@ static void test_chunk_result(void **state)
 			md5, sizeof(chunk), NULL, NULL);
 		assert_int_equal(ret, rcode ? -1 : 0);
 	}
+
+	/* A buffer outside of the BAR is refused before anything is written. */
+	((struct amc_shared_mem *)&bar0[AMC_SHARED_MEM_OFFSET])->data.amc_data_end = 0xFFFFFFFF;
+	((struct amc_shared_mem *)&bar0[AMC_SHARED_MEM_OFFSET])->data.amc_data_start = 0xFFFFF000;
+	auto_rcode = AMC_PROXY_RESULT_SUCCESS;
+	assert_int_equal(ami_gcq_pdi_download_chunk(CTX, chunk, sizeof(chunk), 0, 1, true, 0, 0,
+		md5, sizeof(chunk), NULL, NULL), -1);
 
 	assert_int_equal(last_request.hdr.opcode, AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD);
 	assert_memory_equal(&bar0[AMC_SHARED_MEM_OFFSET + 0x1000], chunk, sizeof(chunk));

@@ -28,9 +28,6 @@
 #define AMI_SYSFS_PATH_MAX	(256)
 #define AMI_SYSFS_STR_MAX	(256)
 
-/* PCIe BAR size */
-#define XILINX_ENDPOINT_BAR_SGCQ_LEN	0x800000  /* 8MB */
-
 /* Upper bound on cached SDR repositories (temp, voltage, current, power,
  * total_power, fpt). Sized with headroom so repo indices used by sensor
  * reads always fit. */

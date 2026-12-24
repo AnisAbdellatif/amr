@@ -408,8 +408,9 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
      * So we read from: BAR0 + AMC_SHARED_MEM_OFFSET + 0x32D4
      * Must use volatile reads like memcpy_fromio() to get fresh data!
      */
-    void *bar0 = gcq_userspace_get_bar0(ctx);
-    if (!bar0) {
+    volatile uint8_t *src = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + response_offset,
+                                                  SDR_RESP_LEN);
+    if (!src) {
         fprintf(stderr, "[GET_SDR] ERROR: Cannot get BAR0 pointer\n");
         free(sdr_buffer);
         ami_gcq_free_cid(ctx, cid);
@@ -420,7 +421,6 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
      * Read from the SAME offset we told firmware to write to
      */
     __sync_synchronize();
-    volatile uint8_t *src = (volatile uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET + response_offset;
     for (int i = 0; i < SDR_RESP_LEN; i++) {
         sdr_buffer[i] = src[i];
     }
@@ -500,15 +500,14 @@ int ami_gcq_eeprom_read(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_t
     }
 
     /* Read EEPROM data from shared memory */
-    void *bar0 = gcq_userspace_get_bar0(ctx);
-    if (!bar0) {
+    volatile uint8_t *src = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + response_offset, len);
+    if (!src) {
         ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Use volatile reads */
     __sync_synchronize();
-    volatile uint8_t *src = (volatile uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET + response_offset;
     for (int i = 0; i < len; i++) {
         data_out[i] = src[i];
     }
@@ -535,14 +534,13 @@ int ami_gcq_eeprom_write(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_
     }
 
     /* First, write data to shared memory */
-    void *bar0 = gcq_userspace_get_bar0(ctx);
-    if (!bar0) {
+    volatile uint8_t *dest = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + data_offset, len);
+    if (!dest) {
         return -1;
     }
 
     /* Write data to shared memory (volatile writes) */
     __sync_synchronize();
-    volatile uint8_t *dest = (volatile uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET + data_offset;
     for (int i = 0; i < len; i++) {
         dest[i] = data_in[i];
     }
@@ -630,15 +628,14 @@ int ami_gcq_module_read(gcq_metal_ctx *ctx, uint8_t device_id, uint8_t page,
     }
 
     /* Read module data from shared memory */
-    void *bar0 = gcq_userspace_get_bar0(ctx);
-    if (!bar0) {
+    volatile uint8_t *src = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + response_offset, len);
+    if (!src) {
         ami_gcq_free_cid(ctx, cid);
         return -1;
     }
 
     /* Use volatile reads */
     __sync_synchronize();
-    volatile uint8_t *src = (volatile uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET + response_offset;
     for (int i = 0; i < len; i++) {
         data_out[i] = src[i];
     }
@@ -665,14 +662,13 @@ int ami_gcq_module_write(gcq_metal_ctx *ctx, uint8_t device_id, uint8_t page,
     }
 
     /* First, write data to shared memory */
-    void *bar0 = gcq_userspace_get_bar0(ctx);
-    if (!bar0) {
+    volatile uint8_t *dest = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + data_offset, len);
+    if (!dest) {
         return -1;
     }
 
     /* Write data to shared memory (volatile writes) */
     __sync_synchronize();
-    volatile uint8_t *dest = (volatile uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET + data_offset;
     for (int i = 0; i < len; i++) {
         dest[i] = data_in[i];
     }
@@ -803,11 +799,10 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
     }
 
     /* Get shared memory data buffer info */
-    void *bar0 = gcq_userspace_get_bar0(ctx);
-    if (!bar0) {
+    struct amc_shared_mem *shm = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET, sizeof(*shm));
+    if (!shm) {
         return -1;
     }
-    struct amc_shared_mem *shm = (struct amc_shared_mem *)((uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET);
     uint32_t data_buffer_start = shm->data.amc_data_start;
     buffer_size = shm->data.amc_data_end - shm->data.amc_data_start;
 
@@ -838,7 +833,14 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
 
     /* Write chunk data to shared memory data buffer */
     {
-        void *dest = (void *)((uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET + data_buffer_start);
+        void *dest = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + (uint64_t)data_buffer_start,
+                                           xfer_len);
+
+        if (!dest || xfer_len > buffer_size) {
+            fprintf(stderr, "[%s] ERROR: No room for %u bytes at 0x%X\n",
+                    op_name, xfer_len, data_buffer_start);
+            return -1;
+        }
 
         memcpy(dest, chunk_data, chunk_len);
         if (xfer_len > chunk_len)
@@ -1058,12 +1060,11 @@ int ami_gcq_partition_copy(gcq_metal_ctx *ctx, uint32_t src_device, uint32_t src
     }
 
     /* Get shared data memory region from AMC shared memory structure */
-    void *bar0 = gcq_userspace_get_bar0(ctx);
-    if (!bar0) {
+    struct amc_shared_mem *shm = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET, sizeof(*shm));
+    if (!shm) {
         return -1;
     }
 
-    struct amc_shared_mem *shm = (struct amc_shared_mem *)((uint8_t *)bar0 + AMC_SHARED_MEM_OFFSET);
     data_addr = shm->data.amc_data_start;
     buffer_size = shm->data.amc_data_end - shm->data.amc_data_start;
 

@@ -69,6 +69,21 @@ static int bridge_ctl_access(int config, uint16_t *bridge_ctl, bool write_it)
 	return AMI_STATUS_OK;
 }
 
+/*
+ * Get the next entry of a directory. At the end, `e` is NULL.
+ */
+static int next_entry(DIR *dir, struct dirent **e)
+{
+	/* NULL means both the end and an error, only errno tells them apart */
+	errno = 0;
+	*e = readdir(dir);
+
+	if (!*e && errno)
+		return AMI_API_ERROR_M(AMI_ERROR_EIO, "errno %d (%s)", errno, strerror(errno));
+
+	return AMI_STATUS_OK;
+}
+
 /*****************************************************************************/
 /* Private API function definitions                                          */
 /*****************************************************************************/
@@ -78,6 +93,7 @@ static int bridge_ctl_access(int config, uint16_t *bridge_ctl, bool write_it)
  */
 int ami_pci_dev_name(uint16_t bdf, char name[AMI_PCI_NAME_MAX])
 {
+	int ret = AMI_STATUS_OK;
 	DIR *dir = NULL;
 	struct dirent *e = NULL;
 	unsigned int d = 0, b = 0, s = 0, f = 0;
@@ -87,7 +103,7 @@ int ami_pci_dev_name(uint16_t bdf, char name[AMI_PCI_NAME_MAX])
 	if (!(dir = opendir(AMI_PCI_DEVICES)))
 		return AMI_API_ERROR(AMI_ERROR_EBADF);
 
-	while ((e = readdir(dir))) {
+	while ((ret = next_entry(dir, &e)) == AMI_STATUS_OK && e) {
 		char link[PCI_PATH_MAX] = { 0 };
 		char path[sizeof(AMI_PCI_DEVICES) + sizeof(e->d_name) + 8] = { 0 };
 		size_t len = strlen(e->d_name);
@@ -117,6 +133,9 @@ int ami_pci_dev_name(uint16_t bdf, char name[AMI_PCI_NAME_MAX])
 	}
 
 	closedir(dir);
+
+	if (ret)
+		return ret;
 
 	if (found != 1)
 		return AMI_API_ERROR(found ? AMI_ERROR_EINVAL : AMI_ERROR_ENODEV);
@@ -174,7 +193,7 @@ int ami_pci_remove_siblings(uint16_t bdf,
 	if (!(dir = opendir(AMI_PCI_DEVICES)))
 		return AMI_API_ERROR(AMI_ERROR_EBADF);
 
-	while ((e = readdir(dir))) {
+	while ((ret = next_entry(dir, &e)) == AMI_STATUS_OK && e) {
 		size_t len = strlen(e->d_name);
 
 		if (len >= AMI_PCI_NAME_MAX ||

@@ -65,6 +65,7 @@ static char             root[PATH_MAX];      /* the fake tree is below this */
 static char             events[1024];        /* what the "kernel" was told to do */
 static char             cdev_path[PATH_MAX]; /* last device file opened */
 static const char      *fail_write;          /* writes to paths containing this fail */
+static int              fail_readdir;        /* directory reads until one fails, -1: none */
 static bool             fail_sensors;
 static long             slept;               /* ms */
 
@@ -189,6 +190,7 @@ static int setup(void **state)
 	events[0] = '\0';
 	cdev_path[0] = '\0';
 	fail_write = NULL;
+	fail_readdir = -1;
 	fail_sensors = false;
 	slept = 0;
 
@@ -264,6 +266,18 @@ DIR *__wrap_opendir(const char *path)
 	char buf[PATH_MAX] = { 0 };
 
 	return __real_opendir(redirect(path, buf));
+}
+
+extern struct dirent *__real_readdir(DIR *dir);
+
+struct dirent *__wrap_readdir(DIR *dir)
+{
+	if (fail_readdir >= 0 && fail_readdir-- == 0) {
+		errno = EIO;
+		return NULL;
+	}
+
+	return __real_readdir(dir);
 }
 
 extern int __real_access(const char *path, int mode);
@@ -449,6 +463,25 @@ void test_reload(void **state)
 	assert_string_equal(events, "-0000:c1:00.1 rescan");
 }
 
+/* A scan cut short may have missed a function, so nothing may be removed. */
+void test_scan_error(void **state)
+{
+	for (int n = 0; ; n++) {
+		fail_readdir = n;
+		events[0] = '\0';
+
+		if (ami_dev_pci_reload(NULL, "c1:00.0") == AMI_STATUS_OK) {
+			/* every read has failed once */
+			assert_true(fail_readdir >= 0);
+			assert_true(n > 0);
+			break;
+		}
+
+		assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+		assert_null(strstr(events, "-"));
+	}
+}
+
 void test_hot_reset(void **state)
 {
 	ami_device *dev = NULL;
@@ -509,6 +542,7 @@ int main(void)
 		RESET_TEST(test_find),
 		RESET_TEST(test_get_pci_port),
 		RESET_TEST(test_reload),
+		RESET_TEST(test_scan_error),
 		RESET_TEST(test_hot_reset),
 		RESET_TEST(test_hot_reset_errors),
 	};

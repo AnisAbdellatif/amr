@@ -26,6 +26,7 @@
 #include "ami_mem_access.h"
 #include "ami_amc_shared_mem.h"
 #include "ami_gcq_common.h"
+#include "metal_compat.h"
 #include "ami_mfg_info.h"
 #include "ami_sdr.h"
 
@@ -833,6 +834,9 @@ int ami_dev_find_next(ami_device **dev, int b, int d, int f, ami_device *prev)
 				   &domain, &bus_num, &dev_num, &func_num) != 4)
 				continue;
 
+			if (!metal_vfio_is_supported(entry->d_name))
+				continue;
+
 			/* Skip until we have passed the previously returned device */
 			if (!prev_found) {
 				uint16_t entry_bdf = (uint16_t)
@@ -1398,7 +1402,8 @@ int ami_dev_get_num_devices(uint16_t *num)
 
 			while ((entry = readdir(vfio_dir)) != NULL) {
 				if (sscanf(entry->d_name, "%x:%x:%x.%x",
-					   &dom, &b2, &d2, &f2) == 4 && f2 == 0)
+					   &dom, &b2, &d2, &f2) == 4 && f2 == 0 &&
+				    metal_vfio_is_supported(entry->d_name))
 					count++;
 			}
 			closedir(vfio_dir);

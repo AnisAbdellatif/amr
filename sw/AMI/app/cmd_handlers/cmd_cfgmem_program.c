@@ -213,6 +213,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	/* Find device */
 	if (ami_dev_find(device->arg, &dev) != AMI_STATUS_OK) {
 		APP_API_ERROR("could not find the requested device");
+		close(snapshot_fd);
 		return AMI_STATUS_ERROR;
 	}
 
@@ -234,6 +235,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 			partition_number, &fpt_partition) != AMI_STATUS_OK) {
 		APP_API_ERROR("could not read partition information");
 		ami_dev_delete(&dev);
+		close(snapshot_fd);
 		return EXIT_FAILURE;
 	}
 
@@ -241,6 +243,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 		if (NULL == find_app_option('y', options)) {
 			APP_ERROR("could not identify the PDI type (-y programs it anyway)");
 			ami_dev_delete(&dev);
+			close(snapshot_fd);
 			return EXIT_FAILURE;
 		}
 		APP_WARN("could not identify the PDI type, programming it anyway");
@@ -251,12 +254,14 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	     fpt_partition.type == AMI_FPT_TYPE_PDI_BOOT_BACKUP)) {
 		APP_ERROR("cannot program a user PDI to a boot partition");
 		ami_dev_delete(&dev);
+		close(snapshot_fd);
 		return EXIT_FAILURE;
 	}
 	if ((pdi_type == PDI_IMAGE_TYPE_BOOT) &&
 	    (fpt_partition.type == AMI_FPT_TYPE_PDI_USER)) {
 		APP_ERROR("cannot program a boot PDI to a user partition");
 		ami_dev_delete(&dev);
+		close(snapshot_fd);
 		return EXIT_FAILURE;
 	}
 

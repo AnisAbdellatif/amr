@@ -828,6 +828,66 @@ void test_reload(void **state)
 	assert_string_equal(events, "-0000:c1:00.1 rescan");
 }
 
+/* Only the AMI function of an AVED card is removed. */
+void test_reload_aved(void **state)
+{
+	struct fake_func *f = get_func("0000:c1:00.0");
+	ami_device *dev = NULL;
+
+	set_base("aved\n");
+	dev = find("c1:00.0");
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_OK);
+	assert_string_equal(events, "-0000:c1:00.0 rescan");
+	assert_non_null(dev);
+	assert_int_equal(dev->base, AMI_BASE_AVED);
+	ami_dev_delete(&dev);
+
+	events[0] = '\0';
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+	assert_string_equal(events, "-0000:c1:00.0 rescan");
+
+	/* it does not wait for a function it did not remove */
+	events[0] = '\0';
+	slept = 0;
+	get_func("0000:c1:00.1")->present = false;
+	get_func("0000:c1:00.1")->lost = true;
+	update_tree();
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+	assert_string_equal(events, "-0000:c1:00.0 rescan");
+	get_func("0000:c1:00.1")->lost = false;
+	get_func("0000:c1:00.1")->present = true;
+	update_tree();
+
+	/* the function cannot be removed */
+	events[0] = '\0';
+	fail_write = "c1:00.0/remove";
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "rescan");
+	fail_write = NULL;
+
+	/* nothing is touched as long as the base is not clear */
+	events[0] = '\0';
+	set_base("junk\n");
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EFMT);
+	assert_string_equal(events, "");
+
+	/* without the driver nobody knows the base: remove everything */
+	set_base("aved\n");
+	f->state = NULL;
+	update_tree();
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+	assert_string_equal(events, REMOVED " rescan");
+
+	/* a driver which reports AMR is the same as one without the attribute */
+	events[0] = '\0';
+	f->state = "READY\n";
+	set_base("amr\n");
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+	assert_string_equal(events, REMOVED " rescan");
+}
+
 /* The device is missing from the tree, with or without the other function. */
 void test_reload_missing(void **state)
 {
@@ -1318,6 +1378,7 @@ int main(void)
 		RESET_TEST(test_domain),
 		RESET_TEST(test_two_domains),
 		RESET_TEST(test_reload),
+		RESET_TEST(test_reload_aved),
 		RESET_TEST(test_reload_missing),
 		RESET_TEST(test_state_after_reset),
 		RESET_TEST(test_rescan_error),

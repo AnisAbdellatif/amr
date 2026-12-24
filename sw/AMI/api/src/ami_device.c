@@ -669,6 +669,7 @@ static int pci_reload(ami_device **dev, struct ami_pci_addr addr)
 	bool has_sensors = dev && ((*dev)->sensors != NULL);
 	bool bound = false;
 	bool ready = false;
+	enum ami_base base = AMI_BASE_AMR;
 
 	/* every function of the card, while it is still there */
 	ret = ami_pci_find_card(&addr, funcs, &n_funcs);
@@ -690,6 +691,16 @@ static int pci_reload(ami_device **dev, struct ami_pci_addr addr)
 	 */
 	bound = ami_pci_bound(&addr, "ami");
 	ready = bound && (ami_dev_check_state(&addr, true) == AMI_STATUS_OK);
+
+	/* only the driver knows the base; without it, remove everything */
+	if (bound && (ami_pci_base(&addr, &base) != AMI_STATUS_OK))
+		return AMI_STATUS_ERROR;
+
+	/* the other functions of an AVED card stay as they are */
+	if (base == AMI_BASE_AVED) {
+		funcs[0] = addr;
+		n_funcs = 1;
+	}
 
 	/* siblings first (e.g. QDMA at .1), so none keeps a stale binding */
 	ret = ami_pci_remove_siblings(&addr, funcs, n_funcs, &n_removed);

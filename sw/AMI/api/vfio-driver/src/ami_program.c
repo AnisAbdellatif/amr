@@ -619,8 +619,8 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 	    (dest_device > MAX_DEVICE) || (dest_part > MAX_PARTITION))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	if (ami_open_cdev(dev) != AMI_STATUS_OK)
-		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
+	if (ami_dev_open_ready(dev) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR; /* last error is set by ami_dev_open_ready */
 
 	/* Check that the source partition exists */
 	ret = ami_prog_get_fpt_partition(dev, src_device, src_part, &src_partition_info);
@@ -646,8 +646,8 @@ int ami_prog_get_fpt_header(ami_device *dev, uint8_t boot_device,
 	if (!dev || !header || (boot_device > MAX_DEVICE))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	if (ami_open_cdev(dev) != AMI_STATUS_OK)
-		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
+	if (ami_dev_open_ready(dev) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR; /* last error is set by ami_dev_open_ready */
 
 	struct sdr_repo fpt_repo = {0};
 	int ret_sdr;
@@ -681,8 +681,8 @@ int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 	if (!dev || !partition || (boot_device > MAX_DEVICE) || (num > MAX_PARTITION))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	if (ami_open_cdev(dev) != AMI_STATUS_OK)
-		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
+	if (ami_dev_open_ready(dev) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR; /* last error is set by ami_dev_open_ready */
 
 	struct amc_proxy_cmd_request req = {0};
 
@@ -714,8 +714,8 @@ int ami_prog_set_fpt_flags(ami_device *dev, uint8_t boot_device,
 	if (!dev || (boot_device > MAX_DEVICE) || (num > MAX_PARTITION))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	if (ami_open_cdev(dev) != AMI_STATUS_OK)
-		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
+	if (ami_dev_open_ready(dev) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR; /* last error is set by ami_dev_open_ready */
 
 	struct amc_proxy_cmd_request req = {0};
 
@@ -751,8 +751,8 @@ int ami_prog_get_fpt_partition(ami_device *dev, uint8_t boot_device,
 	if (!dev || !partition || (boot_device > MAX_DEVICE))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	if (ami_open_cdev(dev) != AMI_STATUS_OK)
-		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
+	if (ami_dev_open_ready(dev) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR; /* last error is set by ami_dev_open_ready */
 
 	struct sdr_repo fpt_repo = {0};
 	int ret_sdr;

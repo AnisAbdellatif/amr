@@ -195,6 +195,18 @@ struct ami_pci_addr ami_dev_get_addr(const ami_device *dev);
 int ami_dev_open_addr(ami_device **dev, const struct ami_pci_addr *addr, bool wait_for_amc);
 
 /**
+ * ami_dev_open_ready() - Open a device for a command that needs a compatible AMC.
+ * @dev: Device handle.
+ *
+ * With an AMC version that is not in the compatibility table (state COMPAT),
+ * the kernel driver only allows flashing, booting and BAR accesses. All other
+ * commands use this function instead of ami_open_cdev() to do the same here.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
+ */
+int ami_dev_open_ready(ami_device *dev);
+
+/**
  * ami_dev_bind_vfio() - Bind a device to vfio-pci again after a rescan.
  * @addr: Full PCI address of the device.
  *

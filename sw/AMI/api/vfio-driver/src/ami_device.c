@@ -1257,7 +1257,7 @@ int ami_dev_set_amc_debug_level(ami_device *dev, enum ami_amc_debug_level level)
 	if (!dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	if (ami_open_cdev(dev) != AMI_STATUS_OK)
+	if (ami_dev_open_ready(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;
 
 	cid = ami_gcq_allocate_cid(dev->gcq_ctx);
@@ -1716,6 +1716,34 @@ bool ami_dev_is_amc_responsive(ami_device *dev)
 	dev->amc_probe_failed = true;
 	dev->amc_probe_fail_ms = ami_monotonic_ms();
 	return false;
+}
+
+/*
+ * Open a device for a command that needs a compatible AMC.
+ */
+int ami_dev_open_ready(ami_device *dev)
+{
+	if (ami_open_cdev(dev) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
+
+	/* the kernel driver does this check itself */
+	if (!dev->use_userspace_gcq)
+		return AMI_STATUS_OK;
+
+	/* The version stays the same as long as the device is open. */
+	if (!dev->amc_version_cached && !ami_dev_is_amc_responsive(dev))
+		return AMI_API_ERROR_M(AMI_ERROR_EIO, "the AMC does not answer");
+
+	if (!amc_version_is_compatible(dev->amc_ver_major, dev->amc_ver_minor))
+		return AMI_API_ERROR_M(
+			AMI_ERROR_EVER,
+			"not possible with AMC version %d.%d.%d",
+			dev->amc_ver_major,
+			dev->amc_ver_minor,
+			dev->amc_ver_patch
+		);
+
+	return AMI_STATUS_OK;
 }
 
 /*

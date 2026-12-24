@@ -471,7 +471,7 @@ static int get_single_sensor_val(ami_device *dev, int sid,
 	if (!dev || !attr || !status_attr || !fresh)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	if (ami_open_cdev(dev) != AMI_STATUS_OK) {
+	if (ami_dev_open_ready(dev) != AMI_STATUS_OK) {
 		return AMI_STATUS_ERROR;
 	}
 
@@ -918,7 +918,7 @@ int ami_sensor_discover(ami_device *dev)
 		 * (similar to device enumeration in ami_dev_find_next). */
 		bool saved_quick_open = dev->quick_open;
 		dev->quick_open = true;
-		int open_ret = ami_open_cdev(dev);
+		int open_ret = ami_dev_open_ready(dev);
 		dev->quick_open = saved_quick_open;
 
 		if (open_ret != AMI_STATUS_OK) {

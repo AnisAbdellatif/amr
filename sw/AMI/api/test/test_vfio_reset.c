@@ -1087,6 +1087,53 @@ static void test_heartbeat(void **state)
 	ami_dev_delete(&dev);
 }
 
+/* An AMC of another version: flashing and booting only, as with the kernel driver */
+static void test_compat(void **state)
+{
+	const struct ami_pci_addr addr = { 0, 0xc1, 0, 0 };
+	struct ami_fpt_partition part = { 0 };
+	struct ami_fpt_header hdr = { 0 };
+	uint8_t buf[1] = { 0 };
+	char image[PATH_MAX] = { 0 };
+	ami_device *dev = NULL;
+
+	assert_int_equal(ami_dev_open_addr(&dev, &addr, true), AMI_STATUS_OK);
+	assert_true(dev->gcq_ctx->heartbeat);
+	assert_int_equal(ami_eeprom_read(dev, 0, 1, buf), AMI_STATUS_OK);
+	assert_int_equal(n_commands, 1);
+	ami_dev_delete(&dev);
+
+	amc_major = 1;
+	assert_int_equal(ami_dev_open_addr(&dev, &addr, true), AMI_STATUS_OK);
+	assert_false(dev->gcq_ctx->heartbeat);
+	n_commands = 0;
+	assert_int_equal(ami_eeprom_read(dev, 0, 1, buf), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EVER);
+	assert_int_equal(ami_eeprom_write(dev, 0, 1, buf), AMI_STATUS_ERROR);
+	assert_int_equal(ami_prog_copy_partition(dev, 0, 0, 0, 1, NULL), AMI_STATUS_ERROR);
+	assert_int_equal(ami_prog_get_fpt_header(dev, 0, &hdr), AMI_STATUS_ERROR);
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 0, &part), AMI_STATUS_ERROR);
+	assert_int_equal(ami_prog_set_fpt_partition(dev, 0, 0, &part), AMI_STATUS_ERROR);
+	assert_int_equal(ami_dev_set_amc_debug_level(dev, 0), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EVER);
+	assert_int_equal(n_commands, 0);
+	assert_string_equal(events, "");
+
+	make_file("/run", "image", 256);
+	make_path(image, "/run/image");
+	assert_int_equal(ami_prog_download_pdi(dev, image, 0, 1, NULL), AMI_STATUS_OK);
+	assert_string_equal(events, "0-tag-last");
+	ami_dev_delete(&dev);
+
+	/* no answer at all: the command is not sent */
+	dead = true;
+	dev = find();
+	assert_int_equal(ami_eeprom_read(dev, 0, 1, buf), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_int_equal(n_commands, 0);
+	ami_dev_delete(&dev);
+}
+
 /*****************************************************************************/
 
 int main(void)
@@ -1108,6 +1155,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_eeprom_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_flash_order, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_heartbeat, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_compat, setup, teardown),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

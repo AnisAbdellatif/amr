@@ -464,6 +464,24 @@ void test_happy_ami_watch_pdi_progress(void **state)
 	assert_int_equal(eventfd_write(evt.efd, counts_events ? 2 : chunk + 100), 0);
 	assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
 	assert_int_equal(event_total, chunk + 100);
+
+	/* Happy path - one of two full chunks is half of the image */
+	event_total = 0;
+	progress.bytes_to_write = 2 * chunk;
+	assert_int_equal(ami_watch_driver_events(&evt, count_events, &progress), AMI_STATUS_OK);
+	assert_int_equal(eventfd_write(evt.efd, counts_events ? 1 : chunk), 0);
+	assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
+	assert_int_equal(event_total, chunk);
+
+	/* Happy path - the last chunk is not reported before it was written */
+	if (counts_events) {
+		event_total = 0;
+		progress.bytes_to_write = chunk + 100;
+		assert_int_equal(ami_watch_driver_events(&evt, count_events, &progress), AMI_STATUS_OK);
+		assert_int_equal(eventfd_write(evt.efd, 1), 0);
+		assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
+		assert_int_equal(event_total, (chunk + 100) / 2);
+	}
 }
 
 /*****************************************************************************/

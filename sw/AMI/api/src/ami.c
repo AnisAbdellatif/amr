@@ -97,7 +97,9 @@ static void *ami_event_thread(void *data)
 	uint64_t efd_ctr = 0;
 	bool stop = false;
 	int ready = 0;
-	uint64_t remaining = 0;
+	uint64_t chunks = 0;
+	uint64_t chunks_done = 0;
+	uint64_t reported = 0;
 	enum ami_event_status status = AMI_EVENT_STATUS_TIMEOUT;
 
 	if (!data)
@@ -107,7 +109,8 @@ static void *ami_event_thread(void *data)
 	p = d->callback_data;
 
 	if (p)
-		remaining = p->bytes_to_write;
+		chunks = ((uint64_t)p->bytes_to_write + DRIVER_PDI_CHUNK_BYTES - 1) /
+			DRIVER_PDI_CHUNK_BYTES;
 
 	/* callback is necessary */
 	if (!d->callback)
@@ -145,16 +148,19 @@ static void *ami_event_thread(void *data)
 
 		/*
 		 * Since 6.8 the driver can only add 1 per chunk, older kernels add
-		 * the byte count. The short chunk is not the last one sent (the first
-		 * chunk is), so cap the running total at the image size.
+		 * the byte count. An event does not tell which chunk was sent and the
+		 * short one is usually not the last, so count all chunks as equal.
 		 */
-		if (p && (kernel_version_cmp("6.8.0") >= 0)) {
-			efd_ctr *= DRIVER_PDI_CHUNK_BYTES;
+		if (chunks && (kernel_version_cmp("6.8.0") >= 0)) {
+			uint64_t total = 0;
 
-			if (efd_ctr > remaining)
-				efd_ctr = remaining;
+			chunks_done += efd_ctr;
+			if (chunks_done > chunks)
+				chunks_done = chunks;
 
-			remaining -= efd_ctr;
+			total = p->bytes_to_write * chunks_done / chunks;
+			efd_ctr = total - reported;
+			reported = total;
 		}
 
 		d->callback(status, efd_ctr, d->callback_data);
@@ -462,10 +468,10 @@ int ami_watch_driver_events(struct ami_event_data *event_data,
 	event_data->thread_created = false;
 
 	/* Setup eventfd */
-	if ((efd = eventfd(0, EFD_NONBLOCK)) == AMI_INVALID_FD)
+	if ((efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) == AMI_INVALID_FD)
 		return AMI_API_ERROR(AMI_ERROR_EBADF);
 
-	if ((stop_fd = eventfd(0, 0)) == AMI_INVALID_FD) {
+	if ((stop_fd = eventfd(0, EFD_CLOEXEC)) == AMI_INVALID_FD) {
 		close(efd);
 		return AMI_API_ERROR(AMI_ERROR_EBADF);
 	}

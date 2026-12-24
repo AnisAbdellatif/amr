@@ -15,6 +15,7 @@
 #include <linux/hwmon.h>
 #include <linux/eventfd.h>
 #include <linux/version.h>
+#include <linux/capability.h>
 
 #include "ami.h"
 #include "ami_hwmon.h"
@@ -23,11 +24,18 @@
 #include "ami_pcie.h"
 #include "ami_program.h"
 
-#define ROOT_USER		(0)
 #define READ_WRITE		(0666)
-#define IS_ROOT_USER(uid, euid)	(capable(CAP_DAC_OVERRIDE) || \
-					(uid == ROOT_USER) || \
-					(euid == ROOT_USER))
+
+/*
+ * Largest PDI image accepted for download. This is the size of the largest OSPI
+ * flash supported by the AMC (see FLASH_DEVICE_SIZE_2G in the AMC OSPI driver
+ * and HAL_OSPI_RPU_LENGTH in the V80 profile).
+ */
+#define PDI_MAX_SIZE		(0x10000000)  /* 256MB */
+
+/* The AMC takes 8-bit offsets for both the EEPROM and a module page. */
+#define EEPROM_SIZE		(256)
+#define MODULE_PAGE_SIZE	(256)
 
 
 static int dev_major = 0;  /* This will be overriden. */
@@ -85,6 +93,57 @@ int dev_close(struct inode *inode, struct file *filp)
 	return 0;
 }
 
+/**
+ * ioctl_needs_admin() - Check if a command is restricted to administrators.
+ * @cmd: IOCTL command.
+ *
+ * The device node is accessible to everyone, so any command which can modify
+ * the card or access its registers must be restricted here. Commands are
+ * restricted unless they are listed below.
+ *
+ * Return: true if the caller must have CAP_SYS_ADMIN.
+ */
+static bool ioctl_needs_admin(unsigned int cmd)
+{
+	switch (cmd) {
+	case AMI_IOC_GET_SENSOR_VALUE:
+	case AMI_IOC_GET_FPT_HDR:
+	case AMI_IOC_GET_FPT_PARTITION:
+	case AMI_IOC_READ_EEPROM:
+	case AMI_IOC_READ_MODULE:
+	case AMI_IOC_APP_SETUP:
+		return false;
+
+	default:
+		return true;
+	}
+}
+
+/**
+ * check_bar_data() - Check a BAR request before allocating a buffer for it.
+ * @dev: PCI device struct.
+ * @data: Request passed in from userspace.
+ *
+ * Return: 0 if the request is valid, negative error code otherwise.
+ */
+static int check_bar_data(struct pci_dev *dev, const struct ami_ioc_bar_data *data)
+{
+	uint64_t size = (uint64_t)data->num * sizeof(uint32_t);
+	uint64_t bar_len = 0;
+
+	/* The kernel does not support buffers larger than INT_MAX. */
+	if ((size == 0) || (size > INT_MAX) || (data->addr == 0) ||
+	    (data->bar_idx >= NUM_PCIE_BAR))
+		return -EINVAL;
+
+	bar_len = pci_resource_len(dev, data->bar_idx);
+
+	if ((size > bar_len) || (data->offset > bar_len - size))
+		return -EFAULT;  /* Bad address */
+
+	return 0;
+}
+
 /*
  * This function will be called when we use IOCTL with command on the Device file
  */
@@ -101,16 +160,18 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 	/*
 	 * Extract the type and number bitfields, and don't decode
-	 * wrong cmds: return ENOTTY (inappropriate ioctl) before access_ok(  )
+	 * wrong cmds: return ENOTTY (inappropriate ioctl). Pointer arguments
+	 * are checked by copy_from_user() and copy_to_user().
 	 */
 	if (_IOC_TYPE(cmd) != AMI_IOC_MAGIC)
 		return -ENOTTY;
 
-	if (_IOC_NR(cmd) > AMI_IOC_MAX)
+	if (_IOC_NR(cmd) >= AMI_IOC_MAX)
 		return -ENOTTY;
 
-	if (!access_ok((void __user*)arg, _IOC_SIZE(cmd)))
-		return -ENOTTY;
+	/* Check permissions. */
+	if (ioctl_needs_admin(cmd) && !capable(CAP_SYS_ADMIN))
+		return -EPERM;
 
 	/* This is is already reference counted  */
 	pf_dev = filp->private_data;
@@ -121,7 +182,20 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		return -ENODEV;
 	}
 
-	/* Check device state */
+	/* Acquire semaphore */
+	if (down_interruptible(&(pf_dev->ioctl_sema)))
+		return -ERESTARTSYS;
+
+	/*
+	 * Check device state. This must be done with the semaphore held because
+	 * the state may change while we wait for another command to finish.
+	 */
+	if ((pf_dev->state == PF_DEV_STATE_INIT) ||
+	    (pf_dev->state == PF_DEV_STATE_SHUTDOWN)) {
+		ret = -EPERM;
+		goto done;
+	}
+
 	switch (cmd) {
 		/* READY, MISSING_INFO or COMPAT only */
 		case AMI_IOC_DOWNLOAD_PDI:
@@ -133,21 +207,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 					break;
 
 				default:
-					return -EPERM;
-			}
-			break;
-
-		/* Any state except INIT and SHUTDOWN */
-		case AMI_IOC_READ_BAR:
-		case AMI_IOC_WRITE_BAR:
-		case AMI_IOC_APP_SETUP:
-			switch (pf_dev->state) {
-				case PF_DEV_STATE_INIT:
-				case PF_DEV_STATE_SHUTDOWN:
-					return -EPERM;
-
-				default:
-					break;
+					ret = -EPERM;
+					goto done;
 			}
 			break;
 
@@ -169,17 +230,15 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 					break;
 
 				default:
-					return -EPERM;
+					ret = -EPERM;
+					goto done;
 			}
 			break;
 
+		/* Any state except INIT and SHUTDOWN */
 		default:
 			break;
 	}
-
-	/* Acquire semaphore */
-	if (down_interruptible(&(pf_dev->ioctl_sema)))
-		return -ERESTARTSYS;
 
 	if (pf_dev->state == PF_DEV_STATE_COMPAT)
 		PR_WARN("Performing IOCTL request in compatibility mode - "
@@ -191,8 +250,13 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	{
 		/*
 		 * This does the same thing as writing to the `update_interval`
-		 * hwmon file, but we do not require any sudo permissions here.
+		 * hwmon file.
 		 */
+		if (arg > U16_MAX) {
+			ret = -EINVAL;
+			goto done;
+		}
+
 		pf_dev->sensor_refresh = (uint16_t)arg;
 		break;
 	}
@@ -218,16 +282,20 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		/* Check permissions. */
-		if (!(data.cap_override ||
-			IS_ROOT_USER(current_uid().val, current_euid().val))) {
-			ret = -EPERM;
+		if ((data.size <= 0) || (data.size > PDI_MAX_SIZE) || (data.addr == 0) ||
+		    (data.boot_device > MAX_DEVICE)) {
+			ret = -EINVAL;
 			goto done;
 		}
 
-		if ((data.size <= 0) || (data.addr == 0)) {
-			ret = -EINVAL;
-			goto done;
+		if (data.efd >= 0) {
+			efd_ctx = eventfd_ctx_fdget(data.efd);
+
+			if (IS_ERR(efd_ctx)) {
+				ret = PTR_ERR(efd_ctx);
+				efd_ctx = NULL;
+				goto done;
+			}
 		}
 
 		/*
@@ -240,9 +308,6 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			ret = -ENOMEM;
 			goto done;
 		}
-
-		if (data.efd >= 0)
-			efd_ctx = eventfd_ctx_fdget(data.efd);
 
 		/* Read actual data buffer. `addr` is a pointer to uint8_t */
 		if (!copy_from_user(buf, (uint8_t*)data.addr, data.size)) {
@@ -295,10 +360,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		/* Check permissions. */
-		if (!(data.cap_override ||
-			IS_ROOT_USER(current_uid().val, current_euid().val))) {
-			ret = -EPERM;
+		if (data.partition > MAX_PARTITION) {
+			ret = -EINVAL;
 			goto done;
 		}
 
@@ -327,13 +390,6 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		/* Check permissions. */
-		if (!(data.cap_override ||
-			IS_ROOT_USER(current_uid().val, current_euid().val))) {
-			ret = -EPERM;
-			goto done;
-		}
-
 		ret = copy_partition(
 			pf_dev,
 			data.src_device,
@@ -358,17 +414,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		/* Check permissions. */
-		if (!(data.cap_override ||
-			IS_ROOT_USER(current_uid().val, current_euid().val))) {
-			ret = -EPERM;
+		ret = check_bar_data(pf_dev->pci, &data);
+		if (ret)
 			goto done;
-		}
-
-		if ((data.num <= 0) || (data.addr == 0)) {
-			ret = -EINVAL;
-			goto done;
-		}
 
 		/* Allocate memory for response buffer. */
 		buf = kvzalloc(data.num * sizeof(uint32_t), GFP_KERNEL);
@@ -382,9 +430,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		ret = read_pcie_bar(pf_dev->pci, data.bar_idx,
 			data.offset, data.num, buf);
 
-		if (!ret)
-			ret = copy_to_user((uint32_t*)data.addr, buf,
-				data.num * sizeof(uint32_t));
+		if (!ret && copy_to_user((uint32_t*)data.addr, buf,
+				data.num * sizeof(uint32_t)))
+			ret = -EFAULT;
 
 		kvfree(buf);
 		break;
@@ -404,17 +452,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		/* Check permissions. */
-		if (!(data.cap_override ||
-			IS_ROOT_USER(current_uid().val, current_euid().val))) {
-			ret = -EPERM;
+		ret = check_bar_data(pf_dev->pci, &data);
+		if (ret)
 			goto done;
-		}
-
-		if ((data.num <= 0) || (data.addr == 0)) {
-			ret = -EINVAL;
-			goto done;
-		}
 
 		/* Allocate memory for payload buffer. */
 		buf = kvzalloc(data.num * sizeof(uint32_t), GFP_KERNEL);
@@ -487,9 +527,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			&data.fresh
 		);
 
-		if (!ret)
-			ret = copy_to_user((struct ami_ioc_sensor_value*)arg,
-				&data, sizeof(data));
+		if (!ret && copy_to_user((struct ami_ioc_sensor_value*)arg,
+				&data, sizeof(data)))
+			ret = -EFAULT;
 
 		break;
 	}
@@ -512,8 +552,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 				data.hdr_size = hdr.header_size;
 				data.entry_size = hdr.entry_size;
 				data.num_entries = hdr.num_entries;
-				ret = copy_to_user((struct ami_ioc_fpt_hdr_value*)arg,
-				&data, sizeof(data));
+				if (copy_to_user((struct ami_ioc_fpt_hdr_value*)arg,
+						&data, sizeof(data)))
+					ret = -EFAULT;
 		}
 		break;
 	}
@@ -529,19 +570,26 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
+		if (data.boot_device > MAX_DEVICE) {
+			ret = -EINVAL;
+			goto done;
+		}
+
 		/* Must update FPT SDR */
 		ret = update_sdr(pf_dev, SDR_TYPE_FPT);
 
-		if (ret)
+		if (ret) {
 			AMI_ERR(
 				pf_dev->amc_ctrl_ctxt,
 				"Could not update FPT SDR"
 			);
-		else
-			AMI_WARN(
-				pf_dev->amc_ctrl_ctxt,
-				"Updated FPT SDR"
-			);
+			goto done;
+		}
+
+		AMI_WARN(
+			pf_dev->amc_ctrl_ctxt,
+			"Updated FPT SDR"
+		);
 
 		ret = read_fpt_partition(
 			pf_dev,
@@ -557,10 +605,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			memcpy(&data.pdi_md5, &partition.pdi_md5, sizeof(data.pdi_md5));
 			data.pdi_size = partition.pdi_size;
 			data.flags = partition.flags;
-			ret = copy_to_user((
-				struct ami_ioc_fpt_partition_value*)arg,
-				&data, sizeof(data)
-			);
+			if (copy_to_user((struct ami_ioc_fpt_partition_value*)arg,
+					&data, sizeof(data)))
+				ret = -EFAULT;
 		}
 		break;
 	}
@@ -574,6 +621,12 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			ret = -EFAULT;
 			goto done;
 		}
+
+		if ((data.boot_device > MAX_DEVICE) || (data.partition > MAX_PARTITION)) {
+			ret = -EINVAL;
+			goto done;
+		}
+
 		AMI_DBG(pf_dev->amc_ctrl_ctxt, "Set FPT partition 0x%X boot_device 0x%X type 0x%08X, base_addr 0x%08X, size 0x%08X flags 0x%08X",
 			data.partition, data.boot_device, data.type, data.base_addr, data.size, data.flags);
 
@@ -595,7 +648,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 				goto done;
 		}
 
-		if ((data.len <= 0) || (data.addr == 0)) {
+		if ((data.len <= 0) || (data.addr == 0) ||
+		    (data.offset + data.len > EEPROM_SIZE)) {
 			ret = -EINVAL;
 			goto done;
 		}
@@ -619,10 +673,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		ret = submit_gcq_command(pf_dev->amc_ctrl_ctxt, GCQ_SUBMIT_CMD_EEPROM_READ_WRITE, eeprom_req_data, buf,
 								data.len);
 
-		if (!ret) {
-			ret = copy_to_user((uint8_t*)data.addr, buf,
-				data.len * sizeof(uint8_t));
-		}
+		if (!ret && copy_to_user((uint8_t*)data.addr, buf,
+				data.len * sizeof(uint8_t)))
+			ret = -EFAULT;
 		kvfree(buf);
 		break;
 	}
@@ -638,7 +691,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		if ((data.len <= 0) || (data.addr == 0)) {
+		if ((data.len <= 0) || (data.addr == 0) ||
+		    (data.offset + data.len > EEPROM_SIZE)) {
 			ret = -EINVAL;
 			goto done;
 		}
@@ -695,7 +749,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		if ((data.len <= 0) || (data.addr == 0)) {
+		if ((data.len <= 0) || (data.addr == 0) ||
+		    (data.offset + data.len > MODULE_PAGE_SIZE)) {
 			ret = -EINVAL;
 			goto done;
 		}
@@ -722,10 +777,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			data.len
 		);
 
-		if (!ret) {
-			ret = copy_to_user((uint8_t*)data.addr, buf,
-				data.len * sizeof(uint8_t));
-		}
+		if (!ret && copy_to_user((uint8_t*)data.addr, buf,
+				data.len * sizeof(uint8_t)))
+			ret = -EFAULT;
 		kvfree(buf);
 		break;
 	}
@@ -741,7 +795,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		if ((data.len <= 0) || (data.addr == 0)) {
+		if ((data.len <= 0) || (data.addr == 0) ||
+		    (data.offset + data.len > MODULE_PAGE_SIZE)) {
 			ret = -EINVAL;
 			goto done;
 		}

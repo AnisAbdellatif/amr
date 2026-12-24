@@ -177,11 +177,9 @@ void ami_dev_delete(ami_device **dev);
  * ami_dev_request_access() - Request elevated device permissions.
  * @dev: Device handle.
  *
- * Calling this function adds the currently active user ID to the list
- * of device "owners". This is valid for the lifetime of the AMI driver and
- * allows the user to carry out certain restricted operations (e.g., PDI
- * download, PCI memory access, etc.) without superuser permissions. The root
- * user is always allowed and does not need to call this function.
+ * This has no effect any more and is only kept for compatibility. The driver
+ * requires CAP_SYS_ADMIN for all restricted operations (e.g., PDI download,
+ * PCI memory access, etc.), no matter what the application asks for.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
  */

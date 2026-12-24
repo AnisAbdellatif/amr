@@ -1745,7 +1745,7 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 		pdi_download_request.last_chunk = PDI_CHUNK_IS_LAST(flags);
 		pdi_download_request.chunk = PDI_CHUNK(flags);
-		pdi_download_request.chunk_size = PDI_CHUNK_SIZE;
+		pdi_download_request.chunk_size = amc_ctrl_ctxt->base->pdi_chunk_bytes / 1024;
 
 		/* Copy PDI metadata from context */
 		memcpy(&pdi_download_request.pdi_md5, &amc_ctrl_ctxt->pdi_md5,

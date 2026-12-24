@@ -45,8 +45,6 @@
 #define PDI_APU_PROGRAM_MAGIC	(0xCCCCCCCC)
 #define PDI_RPU_PROGRAM_FLAG	(0xDD)  /* uint8 - RPU-targeted live PDI load */
 #define PDI_RPU_PROGRAM_MAGIC	(0xDDDDDDDD)
-#define PDI_CHUNK_MULTIPLIER	(1024)
-#define PDI_CHUNK_SIZE		(6144)	/* Multiple of 1024 */
 
 /*
  * Format of flags:

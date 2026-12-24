@@ -834,7 +834,7 @@ int create_cdev(unsigned baseminor, struct drv_cdev_struct *drv_cdev,
 		goto fail;
 
 	/* If first device, create class. */
-	strncpy(drv_cdev->drv_cls_str, (const char*)DEFAULT_CLS_NAME, CLS_STR_SIZE);
+	strscpy(drv_cdev->drv_cls_str, DEFAULT_CLS_NAME, sizeof(drv_cdev->drv_cls_str));
 
 	if (!drv_cdev->dev_class) {
 		cls_created = true;

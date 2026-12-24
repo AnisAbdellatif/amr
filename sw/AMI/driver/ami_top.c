@@ -370,9 +370,9 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	 * COMPAT MODE: cdev allowed but only certain functions will succeed.
 	 */
 	pf_dev->cdev.dev_class = driver_dev.dev_class;
-	strncpy(pf_dev->cdev.drv_cls_str,
+	strscpy(pf_dev->cdev.drv_cls_str,
 		driver_dev.drv_cls_str,
-		strlen(driver_dev.drv_cls_str));
+		sizeof(pf_dev->cdev.drv_cls_str));
 
 	snprintf(pf_dev->cdev.dev_name, sizeof(pf_dev->cdev.dev_name), "ami-bdf-%s", pf_dev->bdf_str);
 

@@ -417,7 +417,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 		goto delete_data;
 
 	/* Read vendor specific information */
-	ret = read_vsec(dev, &pf_dev->endpoints);
+	ret = read_vsec(dev, pf_dev->base, &pf_dev->endpoints);
 	if (ret)
 		goto delete_data;
 

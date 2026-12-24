@@ -154,6 +154,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	ami_device *dev = NULL;
 	int selected_boot_device = 0;
 	uint32_t partition_number = 0;
+	uint64_t value = 0;
 	struct ami_fpt_partition fpt_partition = { 0 };
 
 	/* For UUID checks */
@@ -188,6 +189,10 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 		return AMI_STATUS_ERROR;
 	}
 
+	if (parse_number("-p", partition->arg, 0, 0, UINT32_MAX, &value) != EXIT_SUCCESS)
+		return EXIT_FAILURE;
+	partition_number = (uint32_t)value;
+
 	/* Check that the provided PDI image exists. */
 	if (access(image->arg, F_OK) != AMI_LINUX_STATUS_OK) {
 		/* File does not exist */
@@ -208,7 +213,6 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 
 	found_current_uuid = ami_dev_read_uuid(dev, current_uuid);
 	found_new_uuid = find_logic_uuid(image->arg, new_uuid);
-	partition_number = (uint32_t)strtoul(partition->arg, NULL, 0);
 
 	/* Identify incoming PDI type and validate against target partition */
 	PDI_IMAGE_TYPE pdi_type = find_pdi_image_type(image->arg);

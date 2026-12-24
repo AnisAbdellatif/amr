@@ -97,6 +97,7 @@ static int do_cmd_eeprom_rd(struct app_option *options, int num_args, char **arg
 	/* Positional arguments */
 	uint8_t offset = 0;
 	uint8_t num = 1;  /* Default to a single register */
+	uint64_t value = 0;
 
 	uint8_t *buf = NULL;
 
@@ -126,12 +127,16 @@ static int do_cmd_eeprom_rd(struct app_option *options, int num_args, char **arg
 		APP_USER_ERROR("Offset not specified", help_msg);
 		return EXIT_FAILURE;
 	} else {
-		offset = (uint8_t)strtoul(opt->arg, NULL, 0);
+		if (parse_number("-a", opt->arg, 0, 0, UINT8_MAX, &value) != EXIT_SUCCESS)
+			return EXIT_FAILURE;
+		offset = (uint8_t)value;
 	}
 
 	/* Size */
 	if ((opt = find_app_option('l', options)) != NULL) {
-		num = (uint8_t)strtoul(opt->arg, NULL, 0);
+		if (parse_number("-l", opt->arg, 0, 1, UINT8_MAX, &value) != EXIT_SUCCESS)
+			return EXIT_FAILURE;
+		num = (uint8_t)value;
 	}
 
 	/* Find device */

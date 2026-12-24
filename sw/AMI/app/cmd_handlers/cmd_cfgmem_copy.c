@@ -19,6 +19,7 @@
 
 /* App includes */
 #include "commands.h"
+#include "apputils.h"
 
 /*****************************************************************************/
 /* Defines                                                                   */
@@ -156,6 +157,7 @@ static int do_cmd_cfgmem_copy(struct app_option *options, int num_args, char **a
 	uint32_t source_partition = 0;
 	uint32_t dest_device = 0;
 	uint32_t dest_partition = 0;
+	uint64_t value = 0;
 	struct ami_fpt_partition part = { 0 };
 	uint32_t est_dur_seconds = 0;
 
@@ -204,7 +206,11 @@ static int do_cmd_cfgmem_copy(struct app_option *options, int num_args, char **a
 		return AMI_STATUS_ERROR;
 	}
 
-	source_partition = (uint32_t)strtoul(source_token, NULL, 10);
+	if (parse_number("-i", source_token, 10, 0, UINT32_MAX, &value) != EXIT_SUCCESS) {
+		ami_dev_delete(&dev);
+		return EXIT_FAILURE;
+	}
+	source_partition = (uint32_t)value;
 
 	/* parse dest boot device */
 	char *dest_token = strtok((char *)dest->arg, ":");
@@ -228,7 +234,11 @@ static int do_cmd_cfgmem_copy(struct app_option *options, int num_args, char **a
 		APP_USER_ERROR("arguments are wrong", help_msg);
 		return AMI_STATUS_ERROR;
 	}
-	dest_partition = (uint32_t)strtoul(dest_token, NULL, 10);
+	if (parse_number("-p", dest_token, 10, 0, UINT32_MAX, &value) != EXIT_SUCCESS) {
+		ami_dev_delete(&dev);
+		return EXIT_FAILURE;
+	}
+	dest_partition = (uint32_t)value;
 
 	printf("Copying partition %d to partition %d\r\n", source_partition, dest_partition);
 

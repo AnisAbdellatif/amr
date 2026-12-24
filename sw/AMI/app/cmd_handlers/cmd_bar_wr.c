@@ -108,6 +108,7 @@ static int do_cmd_bar_wr(struct app_option *options, int num_args, char **args)
 	uint8_t bar = 0;
 	uint64_t offset = 0;
 	uint32_t num = 0;
+	uint64_t value = 0;
 
 	uint32_t *buf = NULL;
 
@@ -135,7 +136,9 @@ static int do_cmd_bar_wr(struct app_option *options, int num_args, char **args)
 		APP_USER_ERROR("BAR not specified", help_msg);
 		goto done;
 	} else {
-		bar = (uint8_t)strtoul(opt->arg, NULL, 0);
+		if (parse_number("-b", opt->arg, 0, 0, UINT8_MAX, &value) != EXIT_SUCCESS)
+			goto done;
+		bar = (uint8_t)value;
 	}
 
 	/* Offset */
@@ -143,7 +146,9 @@ static int do_cmd_bar_wr(struct app_option *options, int num_args, char **args)
 		APP_USER_ERROR("Offset not specified", help_msg);
 		goto done;
 	} else {
-		offset = (uint64_t)strtoul(opt->arg, NULL, 0);
+		if (parse_number("-a", opt->arg, 0, 0, UINT64_MAX, &value) != EXIT_SUCCESS)
+			goto done;
+		offset = (uint64_t)value;
 	}
 
 	/* Input */
@@ -152,11 +157,14 @@ static int do_cmd_bar_wr(struct app_option *options, int num_args, char **args)
 		goto done;
 	} else {
 		if ((opt = find_app_option('i', options))) {
+			if (parse_number("-i", opt->arg, 0, 0, UINT32_MAX, &value) != EXIT_SUCCESS)
+				goto done;
+
 			num = 1;
 			buf = (uint32_t*)calloc(num, sizeof(uint32_t));
 
 			if (buf) {
-				buf[0] = (uint32_t)strtoul(opt->arg, NULL, 0);
+				buf[0] = (uint32_t)value;
 			} else {
 				APP_ERROR("could not allocate memory");
 				goto done;

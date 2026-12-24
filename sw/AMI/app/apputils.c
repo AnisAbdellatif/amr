@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include <libgen.h>
+#include <ctype.h>
+#include <errno.h>
+#include <inttypes.h>
 #include <unistd.h>
 #include <poll.h>  /* Linux only */
 
@@ -327,9 +330,59 @@ static int parse_logic_uuid(const char *json, char *uuid)
 	return ret;
 }
 
+/**
+ * str_to_u64() - Convert a whole string to an unsigned number.
+ * @str: String to convert.
+ * @base: Base as understood by strtoull().
+ * @min: Smallest accepted value.
+ * @max: Largest accepted value.
+ * @value: Variable to store the result, only written on success.
+ *
+ * Return: EXIT_SUCCESS or EXIT_FAILURE
+ */
+static int str_to_u64(const char *str, int base, uint64_t min, uint64_t max,
+	uint64_t *value)
+{
+	char *end = NULL;
+	unsigned long long parsed = 0;
+
+	/* strtoull() alone would accept leading space and signs ("-1" wraps) */
+	if (!isdigit((unsigned char)str[0]))
+		return EXIT_FAILURE;
+
+	errno = 0;
+	parsed = strtoull(str, &end, base);
+
+	if (errno || (*end != '\0') || (parsed < min) || (parsed > max))
+		return EXIT_FAILURE;
+
+	*value = parsed;
+	return EXIT_SUCCESS;
+}
+
 /*****************************************************************************/
 /* Public function declarations                                              */
 /*****************************************************************************/
+
+/*
+ * Parse a numeric command line argument.
+ */
+int parse_number(const char *option, const char *str, int base, uint64_t min,
+	uint64_t max, uint64_t *value)
+{
+	if (!option || !str || !value)
+		return EXIT_FAILURE;
+
+	if (str_to_u64(str, base, min, max, value) != EXIT_SUCCESS) {
+		fprintf(stderr,
+			"Error: invalid value '%s' for %s (expected a number from %"
+			PRIu64 " to %" PRIu64 ")\r\n",
+			str, option, min, max);
+		return EXIT_FAILURE;
+	}
+
+	return EXIT_SUCCESS;
+}
 
 /*
  * Read hex data from a file.
@@ -372,7 +425,27 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 				n_lines_allocated += HEX_DATA_REALLOC_BUFFER;
 			}
 
-			buf[n_lines_done++] = (uint32_t)strtoul(line, NULL, 0);
+			char *start = line;
+			size_t end = 0;
+			uint64_t value = 0;
+
+			while (isspace((unsigned char)*start))
+				start++;
+
+			end = strlen(start);
+			while (end && isspace((unsigned char)start[end - 1]))
+				start[--end] = '\0';
+
+			if (str_to_u64(start, 0, 0,
+					(value_size < sizeof(uint32_t)) ?
+					((1ULL << (8 * value_size)) - 1) : UINT32_MAX,
+					&value) != EXIT_SUCCESS) {
+				fprintf(stderr, "Error: invalid value '%s' on line %u of %s\r\n",
+					start, n_lines_done + 1, fname);
+				goto exit;
+			}
+
+			buf[n_lines_done++] = (uint32_t)value;
 		}
 
 		/* Allocate output buffer and populate values */

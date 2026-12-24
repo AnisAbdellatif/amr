@@ -108,6 +108,7 @@ static int do_cmd_bar_rd(struct app_option *options, int num_args, char **args)
 	uint8_t bar = 0;
 	uint64_t offset = 0;
 	uint32_t num = 1;  /* Default to a single register */
+	uint64_t value = 0;
 
 	uint32_t *buf = NULL;
 
@@ -137,7 +138,9 @@ static int do_cmd_bar_rd(struct app_option *options, int num_args, char **args)
 		APP_USER_ERROR("BAR not specified", help_msg);
 		return EXIT_FAILURE;
 	} else {
-		bar = (uint8_t)strtoul(opt->arg, NULL, 0);
+		if (parse_number("-b", opt->arg, 0, 0, UINT8_MAX, &value) != EXIT_SUCCESS)
+			return EXIT_FAILURE;
+		bar = (uint8_t)value;
 	}
 
 	/* Offset */
@@ -145,12 +148,16 @@ static int do_cmd_bar_rd(struct app_option *options, int num_args, char **args)
 		APP_USER_ERROR("Offset not specified", help_msg);
 		return EXIT_FAILURE;
 	} else {
-		offset = (uint64_t)strtoul(opt->arg, NULL, 0);
+		if (parse_number("-a", opt->arg, 0, 0, UINT64_MAX, &value) != EXIT_SUCCESS)
+			return EXIT_FAILURE;
+		offset = (uint64_t)value;
 	}
 
 	/* Size */
 	if ((opt = find_app_option('l', options)) != NULL) {
-		num = (uint32_t)strtoul(opt->arg, NULL, 0);
+		if (parse_number("-l", opt->arg, 0, 1, UINT32_MAX, &value) != EXIT_SUCCESS)
+			return EXIT_FAILURE;
+		num = (uint32_t)value;
 	}
 
 	/* Find device */

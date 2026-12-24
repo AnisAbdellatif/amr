@@ -109,6 +109,23 @@ int find_logic_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE]);
 int find_parent_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE]);
 
 /**
+ * parse_number() - Parse a numeric command line argument.
+ * @option: Option name, used in the error message.
+ * @str: Option argument.
+ * @base: Base as understood by strtoull().
+ * @min: Smallest accepted value.
+ * @max: Largest accepted value.
+ * @value: Variable to store the result, only written on success.
+ *
+ * The whole string must be a number within the range. An error message is
+ * printed otherwise.
+ *
+ * Return: EXIT_SUCCESS or EXIT_FAILURE.
+ */
+int parse_number(const char *option, const char *str, int base, uint64_t min,
+	uint64_t max, uint64_t *value);
+
+/**
  * read_hex_data() - Read hex data from a file (to be written).
  * @fname: Full path to data file.
  * @values: Buffer to store values read from file.

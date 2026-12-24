@@ -460,7 +460,11 @@ static ssize_t read_mfg_field(struct device		*dev,
 	if (!pf_dev)
 		return -ENODEV;
 
-	mutex_lock(&pf_dev->sensor_lock);
+	ret = mutex_lock_killable(&pf_dev->sensor_lock);
+	if (ret) {
+		put_pf_dev_entry(pf_dev);
+		return ret;
+	}
 
 	repo = find_sdr_repo(
 		pf_dev->sensor_repos,

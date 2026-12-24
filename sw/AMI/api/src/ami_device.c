@@ -394,20 +394,12 @@ int ami_dev_find_next(ami_device **dev, int b, int d, int f, ami_device *prev)
  */
 int ami_dev_find(const char *bdf, ami_device **dev)
 {
-	uint16_t bdf_num = 0;
+	struct ami_pci_addr addr = { 0 };
 
-	if (!dev)
+	if (!dev || !ami_pci_parse(bdf, &addr))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	bdf_num = ami_parse_bdf(bdf);
-
-	return ami_dev_find_next(
-		dev,
-		AMI_PCI_BUS(bdf_num),
-		AMI_PCI_DEV(bdf_num),
-		AMI_PCI_FUNC(bdf_num),
-		NULL
-	);
+	return ami_dev_find_next(dev, addr.bus, addr.dev, addr.func, NULL);
 }
 
 /*
@@ -484,6 +476,7 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf)
 {
 	int ret = AMI_STATUS_ERROR;
 	uint16_t bdf_num = 0;
+	struct ami_pci_addr addr = { 0 };
 	bool has_sensors = false;
 	int ret2 = AMI_STATUS_ERROR;
 	int n_others = 0;
@@ -497,7 +490,10 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf)
 		bdf_num = (*dev)->bdf;
 		has_sensors = ((*dev)->sensors != NULL);
 	} else {
-		bdf_num = ami_parse_bdf(bdf);
+		if (!ami_pci_parse(bdf, &addr))
+			return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+		bdf_num = AMI_MK_BDF(addr.bus, addr.dev, addr.func);
 	}
 
 	/* the name, with its domain, while the device is still there */

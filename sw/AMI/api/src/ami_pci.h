@@ -9,6 +9,7 @@
 #define AMI_PCI_H
 
 /* Standard includes */
+#include <stdbool.h>
 #include <stdint.h>
 
 /*****************************************************************************/
@@ -19,9 +20,43 @@
 #define AMI_PCI_NAME_MAX	(16)  /* DDDD:BB:DD.F + NULL */
 #define AMI_PCI_FUNCS_MAX	(8)
 
+/* The domain of an address given without one */
+#define AMI_PCI_DOMAIN_ANY	(0xffffffff)
+
+/*****************************************************************************/
+/* Structs                                                                   */
+/*****************************************************************************/
+
+/**
+ * struct ami_pci_addr - full address of a PCI function
+ * @domain: PCI domain (or AMI_PCI_DOMAIN_ANY)
+ * @bus: bus number
+ * @dev: device number
+ * @func: function number
+ */
+struct ami_pci_addr {
+	uint32_t domain;
+	uint8_t  bus;
+	uint8_t  dev;
+	uint8_t  func;
+};
+
 /*****************************************************************************/
 /* Private API function declarations                                         */
 /*****************************************************************************/
+
+/**
+ * ami_pci_parse() - Parse a PCI address, "[DDDD:]BB:DD.F".
+ * @str: String to parse.
+ * @addr: Variable to store the address; without a domain in the string, its
+ *   domain is AMI_PCI_DOMAIN_ANY.
+ *
+ * Unlike ami_parse_bdf(), this accepts nothing but a complete address. The
+ * last error is not set.
+ *
+ * Return: true if the string is a valid address.
+ */
+bool ami_pci_parse(const char *str, struct ami_pci_addr *addr);
 
 /**
  * ami_pci_remove() - Remove a device from the PCI tree.

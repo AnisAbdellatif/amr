@@ -149,8 +149,8 @@ int ami_dev_find_next(ami_device **dev, int b, int d, int f, ami_device *prev);
  * performed. For a higher level function, see `ami_dev_bringup`.
  *
  * The format of the BDF string is "bb:dd.f" where bb is the bus,
- * dd is the device, and f is the function. This is automatically
- * converted to a numeric representation internally
+ * dd is the device, and f is the function (all hexadecimal). Anything that is
+ * not a complete, valid address is refused.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
  */

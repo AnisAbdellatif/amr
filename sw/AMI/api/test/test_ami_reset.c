@@ -37,6 +37,7 @@
 #include "ami_internal.h"
 #include "ami_device.h"
 #include "ami_device_internal.h"
+#include "ami_pci.h"
 #include "ami_sensor_internal.h"
 #include "ami_ioctl.h"
 #include "ami_api_version.h"
@@ -381,6 +382,46 @@ static ami_device *find(const char *bdf)
 	return dev;
 }
 
+void test_parse(void **state)
+{
+	static const char *const junk[] = {
+		"", "c1", "c1:00", "c1:00.", ":00.0", "c1:00.8", "c1:20.0", "1c1:00.0",
+		"c1:00.00", "c1:00.0 ", " c1:00.0", "c1:00.0x", "c1:+0.0", "0xc1:00.0",
+		"c1:00:0", "zz:00.0", "001:c1:00.0", "000000001:c1:00.0",
+		"ffffffff:c1:00.0", ":c1:00.0", "0:0000:c1:00.0", "0000:c1:00.0:", "c1.00.0",
+	};
+	struct ami_pci_addr addr = { 0 };
+	ami_device *dev = NULL;
+
+	assert_true(ami_pci_parse("c1:1f.7", &addr));
+	assert_int_equal(addr.domain, AMI_PCI_DOMAIN_ANY);
+	assert_int_equal(addr.bus, 0xc1);
+	assert_int_equal(addr.dev, 0x1f);
+	assert_int_equal(addr.func, 7);
+
+	assert_true(ami_pci_parse("0001:C1:00.0", &addr));
+	assert_int_equal(addr.domain, 1);
+	assert_int_equal(addr.bus, 0xc1);
+
+	assert_true(ami_pci_parse("10000:01:00.0", &addr));
+	assert_int_equal(addr.domain, 0x10000);
+
+	assert_false(ami_pci_parse(NULL, &addr));
+
+	for (size_t i = 0; i < sizeof(junk) / sizeof(junk[0]); i++) {
+		if (ami_pci_parse(junk[i], &addr))
+			fail_msg("\"%s\" was accepted", junk[i]);
+
+		assert_int_equal(ami_dev_find(junk[i], &dev), AMI_STATUS_ERROR);
+		assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+		assert_int_equal(ami_dev_pci_reload(NULL, junk[i]), AMI_STATUS_ERROR);
+		assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	}
+
+	assert_null(dev);
+	assert_string_equal(events, "");
+}
+
 void test_find_next(void **state)
 {
 	ami_device *dev = NULL;
@@ -538,6 +579,7 @@ void test_hot_reset_errors(void **state)
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
+		RESET_TEST(test_parse),
 		RESET_TEST(test_find_next),
 		RESET_TEST(test_find),
 		RESET_TEST(test_get_pci_port),

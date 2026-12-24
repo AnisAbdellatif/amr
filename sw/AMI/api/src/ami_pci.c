@@ -89,6 +89,39 @@ static int next_entry(DIR *dir, struct dirent **e)
 /*****************************************************************************/
 
 /*
+ * Parse a PCI address.
+ */
+bool ami_pci_parse(const char *str, struct ami_pci_addr *addr)
+{
+	unsigned int domain = AMI_PCI_DOMAIN_ANY, bus = 0, dev = 0, func = 0;
+	const char *bdf = str;
+	const char *c = NULL;
+	int len = 0;
+
+	if (!str || !addr || !(c = strchr(str, ':')))
+		return false;
+
+	/* sscanf alone would also take blanks, signs and "0x" */
+	if (str[strspn(str, "0123456789abcdefABCDEF:.")])
+		return false;
+
+	/* a second colon: the first field is the domain */
+	if (strchr(c + 1, ':')) {
+		if (c - str < 4 || c - str > 8 || sscanf(str, "%8x:", &domain) != 1 ||
+		    domain == AMI_PCI_DOMAIN_ANY)
+			return false;
+		bdf = c + 1;
+	}
+
+	if (sscanf(bdf, "%2x:%2x.%1x%n", &bus, &dev, &func, &len) != 3 ||
+	    bdf[len] || dev > 0x1f || func > 7)
+		return false;
+
+	*addr = (struct ami_pci_addr) { domain, bus, dev, func };
+	return true;
+}
+
+/*
  * Find a device's sysfs name, domain included.
  */
 int ami_pci_dev_name(uint16_t bdf, char name[AMI_PCI_NAME_MAX])

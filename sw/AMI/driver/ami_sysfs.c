@@ -82,11 +82,15 @@ static ssize_t logic_uuid_show(struct device		*dev,
 	pf_dev = get_pf_dev_entry(dev, PF_DEV_CACHE_DEV);
 
 	if (pf_dev) {
-		ret = sprintf(
-			buf,
-			"%s\n",
-			pf_dev->endpoints->logic_uuid_str
-		);
+		/* The UUID is not known if the AMC is not running */
+		if (pf_dev->endpoints->logic_uuid_str[0])
+			ret = sprintf(
+				buf,
+				"%s\n",
+				pf_dev->endpoints->logic_uuid_str
+			);
+		else
+			ret = -ENODATA;
 		put_pf_dev_entry(pf_dev);
 	} else {
 		ret = -ENODEV;

@@ -945,11 +945,31 @@ static int get_all_sensors(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 	size = sdr_raw_buf[buf_index++];
 
-	/* Parse sensor values */
-	num_sensor = 0;
+	/*
+	 * Before touching the cache, check that every record found at discovery
+	 * is completely inside the reply. The size is only 8 bits wide, so a
+	 * long reply wraps around and looks short.
+	 */
 	rec_start_buf_index = buf_index;
 
-	while (buf_index < rec_start_buf_index + size) {
+	for (i = 0; (i < sensor_repo->num_records) &&
+	     (buf_index < rec_start_buf_index + size); i++) {
+		/* len (1), value, max and average (len each), status (1) */
+		buf_index += (SDR_PARSE_BUF_STATUS_INDEX *
+			      (uint8_t)sdr_raw_buf[buf_index]) + 2;
+	}
+
+	if ((i < sensor_repo->num_records) ||
+	    (buf_index > rec_start_buf_index + size)) {
+		AMI_ERR(amc_ctrl_ctxt, "Sensor response is too short (%d bytes)", size);
+		ret = -EILSEQ;
+		goto done;
+	}
+
+	/* Parse sensor values */
+	buf_index = rec_start_buf_index;
+
+	for (num_sensor = 0; num_sensor < sensor_repo->num_records;) {
 		val_len = sdr_raw_buf[buf_index++];
 		val_wire_len = val_len;
 		if (val_len > SDR_THRESHOLD_MAX_LEN)

@@ -8,6 +8,12 @@ MOD_NAME="$1"
 MOD_VER_STR="$2"
 DRIVER_PROFILE="$3"
 
+# dpkg calls this when preinst refused an upgrade: nothing was replaced, and
+# ami_tool may still be running.
+if [ "$1" = "abort-upgrade" ]; then
+    exit 0
+fi
+
 if [ -z "${MOD_VER_STR}" ]; then
     echo "ERROR: Version not provided to postinst script"
     exit 1
@@ -45,7 +51,7 @@ if [ "${MOD_NAME}" = "ami" ]; then
             systemctl disable ami-vfio-recover.service 2>/dev/null || true
         fi
         rm -f /etc/systemd/system/ami-vfio-recover.service
-        rm -f /usr/local/sbin/ami-vfio-recover
+        rm -f /usr/local/sbin/ami-vfio-recover /usr/local/sbin/ami-recover-vfio
         if command -v systemctl >/dev/null 2>&1; then
             systemctl daemon-reload 2>/dev/null || true
         fi
@@ -286,8 +292,12 @@ else
         # VFIO-specific setup: recovery tools, udev rules, systemd service
         VFIO_SRC_DIR="/usr/src/${MOD_NAME}-${MOD_VER_STR}/scripts"
 
-        echo "Installing VFIO recovery tool: /usr/local/sbin/ami-vfio-recover"
-        install -D -m 755 "${VFIO_SRC_DIR}/recover_vfio_device.sh" /usr/local/sbin/ami-vfio-recover
+        # On RPM upgrades the preun of older packages runs after this script and
+        # deletes the udev rule and the service if it finds ami-vfio-recover, so
+        # the tool has another name now.
+        rm -f /usr/local/sbin/ami-vfio-recover
+        echo "Installing VFIO recovery tool: /usr/local/sbin/ami-recover-vfio"
+        install -D -m 755 "${VFIO_SRC_DIR}/recover_vfio_device.sh" /usr/local/sbin/ami-recover-vfio
 
         groupadd -r -f ami
         echo "VFIO access requires membership in the ami group."
@@ -354,7 +364,7 @@ EOF
             esac
         done
 
-        if [ "${HAVE_AMR}" -eq 1 ] && [ -x /usr/local/sbin/ami-vfio-recover ]; then
+        if [ "${HAVE_AMR}" -eq 1 ] && [ -x /usr/local/sbin/ami-recover-vfio ]; then
             echo "Creating ami-vfio-recover.service"
             cat > /etc/systemd/system/ami-vfio-recover.service <<'EOF'
 [Unit]
@@ -364,7 +374,7 @@ Wants=systemd-udev-settle.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/ami-vfio-recover --all --skip-verify
+ExecStart=/usr/local/sbin/ami-recover-vfio --all --skip-verify
 TimeoutStartSec=120
 
 [Install]

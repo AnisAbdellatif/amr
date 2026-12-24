@@ -49,7 +49,7 @@ elif [ "${MOD_NAME}" = "amitool" ]; then
     rm -f /etc/udev/rules.d/90-ami-vfio.rules
     rm -f /usr/local/sbin/ami-vfio-group
     rm -f /etc/systemd/system/ami-vfio-recover.service
-    rm -f /usr/local/sbin/ami-vfio-recover
+    rm -f /usr/local/sbin/ami-recover-vfio
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload 2>/dev/null || true
     fi

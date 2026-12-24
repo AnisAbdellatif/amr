@@ -88,6 +88,7 @@ static int n_init;             /* references to the GCQ driver */
 static int amc_major;          /* AMC version */
 static bool dead;              /* the AMC does not answer */
 static bool dies;              /* the AMC does not survive a reset */
+static bool aved;                 /* the card is not an AMR card */
 static int late;               /* so many times, opening the device times out */
 static bool fail_boot;
 static bool fail_sensors;
@@ -208,6 +209,7 @@ static int setup(void **state)
 	amc_major = 3;
 	dead = false;
 	dies = false;
+	aved = false;
 	late = 0;
 	fail_boot = false;
 	fail_sensors = false;
@@ -467,6 +469,9 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
 		    funcs[i].driver && strcmp(funcs[i].driver, VFIO))
 			return GCQ_ERRORS_INVALID_ARG;
 	}
+
+	if (aved)
+		return GCQ_ERRORS_NOT_SUPPORTED;
 
 	if (ctx->wait && late > 0) {
 		late--;
@@ -1136,10 +1141,36 @@ static void test_compat(void **state)
 
 /*****************************************************************************/
 
+/* This profile only knows AMR cards and says what to do with another one. */
+static void test_base(void **state)
+{
+	ami_device *dev = find();
+	const struct ami_pci_addr addr = ami_dev_get_addr(dev);
+	const char *name = NULL;
+
+	(void)state;
+
+	assert_int_equal(ami_dev_get_base(dev, &name), AMI_STATUS_OK);
+	assert_string_equal(name, "amr");
+	assert_int_equal(ami_dev_get_base(NULL, &name), AMI_STATUS_ERROR);
+	assert_int_equal(ami_dev_get_base(dev, NULL), AMI_STATUS_ERROR);
+	ami_dev_delete(&dev);
+
+	aved = true;
+	for (int wait = 0; wait < 2; wait++) {
+		ami_set_last_error(AMI_ERROR_NONE, NULL);
+		assert_int_equal(ami_dev_open_addr(&dev, &addr, wait), AMI_STATUS_ERROR);
+		assert_int_equal(ami_last_error, AMI_ERROR_ENOTSUP);
+		assert_non_null(strstr(ami_get_last_error(), "AVED cards need the kernel driver"));
+		assert_null(dev);
+	}
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test_setup_teardown(test_find, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_base, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_hot_reset, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_rebind, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_hot_reset_keeps_sensors, setup, teardown),

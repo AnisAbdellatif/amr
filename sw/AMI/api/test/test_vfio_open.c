@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * test_vfio_open.c - Unit test file for opening a card without the kernel driver
+ *
+ * Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+/* Standard includes */
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+
+/* External includes */
+#include "cmocka.h"
+
+/* VFIO library includes */
+#include "gcq_userspace.h"
+#include "metal_compat.h"
+
+#define MIB		(1024UL * 1024)
+
+static size_t bar0_size;   /* of the fake card */
+static int    bar0_prot;   /* PROT_NONE: every access ends the test */
+static int    n_mapped;
+
+/*****************************************************************************/
+/* The card                                                                  */
+/*****************************************************************************/
+
+extern void *__real_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off);
+extern int __real_munmap(void *addr, size_t len);
+
+static void *map_bar0(size_t len)
+{
+	void *bar0 = __real_mmap(NULL, len, bar0_prot,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+
+	assert_true(bar0 != MAP_FAILED);
+	n_mapped++;
+	return bar0;
+}
+
+int metal_vfio_device_open(const char *bdf, struct metal_io_region *bar0,
+	int *device_fd, int *group_fd, int *container_fd)
+{
+	assert_string_equal(bdf, "0000:c1:00.0");
+	bar0->virt = map_bar0(bar0_size);
+	bar0->size = bar0_size;
+	*device_fd = *group_fd = *container_fd = -1;
+	return 0;
+}
+
+void metal_vfio_device_close(struct metal_io_region *bar0, int device_fd,
+	int group_fd, int container_fd)
+{
+	(void)device_fd;
+	(void)group_fd;
+	(void)container_fd;
+	assert_int_equal(__real_munmap(bar0->virt, bar0->size), 0);
+	n_mapped--;
+}
+
+/* The same card behind a UIO driver */
+
+extern int __real_open(const char *path, int flags, ...);
+
+int __wrap_open(const char *path, int flags, ...)
+{
+	return __real_open(strcmp(path, "/dev/uio7") ? path : "/dev/null", flags, 0);
+}
+
+extern FILE *__real_fopen(const char *path, const char *mode);
+
+FILE *__wrap_fopen(const char *path, const char *mode)
+{
+	FILE *f = NULL;
+
+	if (strcmp(path, "/sys/class/uio/uio7/maps/map0/size"))
+		return __real_fopen(path, mode);
+
+	f = tmpfile();
+	assert_non_null(f);
+	fprintf(f, "0x%zx\n", bar0_size);
+	rewind(f);
+	return f;
+}
+
+void *__wrap_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off)
+{
+	(void)addr;
+	(void)prot;
+	(void)flags;
+	(void)fd;
+	(void)off;
+	return map_bar0(len);
+}
+
+int __wrap_munmap(void *addr, size_t len)
+{
+	n_mapped--;
+	return __real_munmap(addr, len);
+}
+
+/*****************************************************************************/
+/* Tests                                                                     */
+/*****************************************************************************/
+
+static uint32_t open_card(bool vfio, size_t size, int prot)
+{
+	gcq_metal_ctx *ctx = NULL;
+	const GCQCfg cfg = { 0 };
+	uint32_t ret = 0;
+
+	bar0_size = size;
+	bar0_prot = prot;
+	assert_int_equal(gcq_userspace_create_context(&ctx, 7, vfio), GCQ_ERRORS_NONE);
+	assert_int_equal(gcq_userspace_set_bdf(ctx, "0000:c1:00.0"), GCQ_ERRORS_NONE);
+	assert_int_equal(gcq_userspace_set_amc_timeout(ctx, 0), GCQ_ERRORS_NONE);
+
+	ret = gcq_userspace_open(ctx, &cfg);
+	assert_int_equal(n_mapped, 0);
+	assert_int_equal(gcq_userspace_destroy_context(ctx), GCQ_ERRORS_NONE);
+	return ret;
+}
+
+/* The layout behind BAR0 is only known for an AMR card, which has 8 MiB. */
+static void test_bar0_size(void **state)
+{
+	(void)state;
+	assert_int_equal(gcq_userspace_init(), GCQ_ERRORS_NONE);
+
+	for (int vfio = 0; vfio < 2; vfio++) {
+		/* AVED */
+		assert_int_equal(open_card(vfio, 256 * MIB, PROT_NONE), GCQ_ERRORS_NOT_SUPPORTED);
+
+		assert_int_equal(open_card(vfio, 16 * MIB, PROT_NONE), GCQ_ERRORS_NOT_SUPPORTED);
+		assert_int_equal(open_card(vfio, 4 * MIB, PROT_NONE), GCQ_ERRORS_NOT_SUPPORTED);
+		assert_int_equal(open_card(vfio, 4096, PROT_NONE), GCQ_ERRORS_NOT_SUPPORTED);
+
+		/* AMR: goes on and finds that no AMC is running */
+		assert_int_equal(open_card(vfio, 8 * MIB, PROT_READ | PROT_WRITE),
+			GCQ_ERRORS_CONSUMER_NOT_AVAILABLE);
+	}
+
+	assert_int_equal(gcq_userspace_deinit(), GCQ_ERRORS_NONE);
+}
+
+int main(void)
+{
+	const struct CMUnitTest tests[] = {
+		cmocka_unit_test(test_bar0_size),
+	};
+
+	return cmocka_run_group_tests(tests, NULL, NULL);
+}

@@ -186,7 +186,8 @@ uint32_t gcq_userspace_vfio_pcie_reset(gcq_metal_ctx *ctx);
  * @param ctx    Context handle from gcq_userspace_create_context()
  * @param cfg    Configuration parameters (addresses, sizes, etc.)
  *
- * @return GCQ_ERRORS_NONE on success, error code otherwise
+ * @return GCQ_ERRORS_NONE on success, GCQ_ERRORS_NOT_SUPPORTED if the size of
+ *         BAR0 shows that it is not an AMR card, error code otherwise
  */
 uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg);
 

@@ -39,6 +39,7 @@
 /* Defines                                                                    */
 /******************************************************************************/
 
+#define AMR_BAR0_SIZE                   (8 * 1024 * 1024)  /* AVED cards have 256 MiB */
 #define XILINX_SGCQ_SIZE_BYTES          AMC_SHARED_MEM_OFFSET   /* GCQ registers = 4KB */
 
 #define AMC_PROXY_REQUEST_SIZE          512      /* SQ slot size */
@@ -1226,12 +1227,14 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     ctx->bar_size = ctx->bar0_io.size;
     GCQ_DEBUG("BAR0 mapped at %p (size=0x%zx)\n", ctx->bar_base, ctx->bar_size);
 
-    /* The registers and the shared memory table must be there */
-    if (!gcq_userspace_bar0_at(ctx, 0, AMC_GCQ_RING_OFFSET)) {
-        gcq_log_open_failed(GCQ_ERRORS_VFIO_OPEN_FAILED, "BAR0 is too small");
+    /* On another card there is something else at the offsets used below */
+    if (ctx->bar_size != AMR_BAR0_SIZE) {
+        gcq_log_open_failed(GCQ_ERRORS_NOT_SUPPORTED,
+                            "BAR0 is not the one of an AMR card, "
+                            "AVED cards need the kernel driver");
         gcq_close_bar0(ctx);
         pthread_mutex_unlock(&ctx->lock);
-        return GCQ_ERRORS_VFIO_OPEN_FAILED;
+        return GCQ_ERRORS_NOT_SUPPORTED;
     }
 
     /* Step 4: Calculate addresses (from ami_amc_control.c:915, 942) */

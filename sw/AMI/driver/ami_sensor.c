@@ -138,8 +138,8 @@ static enum gcq_submit_cmd_flags get_flags_for_repo(enum gcq_sdr_repo_type repo_
  * @sdr_buf: Raw SDR buffer.
  * @buf_index: Parse index; advanced by the firmware-reported length.
  *
- * Cap field->len at SDR_VALUE_MAX_LEN so a large firmware length cannot
- * overflow field->bytes. Advance the index by the original length so later
+ * Cap field->len at SDR_VALUE_MAX_LEN - 1 so a large firmware length cannot
+ * overflow field->bytes, and a zeroed field stays NUL terminated. Advance the index by the original length so later
  * fields stay aligned.
  */
 static void copy_bdinfo_field(struct field_info *field, const uint8_t *sdr_buf,
@@ -150,8 +150,8 @@ static void copy_bdinfo_field(struct field_info *field, const uint8_t *sdr_buf,
 	field->type = sdr_buf[(*buf_index)++];
 	field->len = sdr_buf[(*buf_index)++];
 	wire_len = field->len;
-	if (field->len > SDR_VALUE_MAX_LEN)
-		field->len = SDR_VALUE_MAX_LEN;
+	if (field->len >= SDR_VALUE_MAX_LEN)
+		field->len = SDR_VALUE_MAX_LEN - 1;
 	memcpy(field->bytes, &sdr_buf[*buf_index], field->len);
 	*buf_index += wire_len;
 }
@@ -1282,7 +1282,7 @@ unlock:
  * Return: 0 on success or negative error code.
  */
 int read_fpt_partition(struct pf_dev_struct	*pf_dev,
-			uint8_t			boot_device,
+			uint32_t		boot_device,
 			uint32_t		partition_id,
 			struct fpt_partition	*partition)
 {

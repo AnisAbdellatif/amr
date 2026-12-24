@@ -250,6 +250,16 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
+		if (data.efd >= 0) {
+			efd_ctx = eventfd_ctx_fdget(data.efd);
+
+			if (IS_ERR(efd_ctx)) {
+				ret = PTR_ERR(efd_ctx);
+				efd_ctx = NULL;
+				goto done;
+			}
+		}
+
 		/*
 		 * Using kvzalloc because the PDI buffer will be too large
 		 * for kzalloc (around 4-6MB)
@@ -260,9 +270,6 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			ret = -ENOMEM;
 			goto done;
 		}
-
-		if (data.efd >= 0)
-			efd_ctx = eventfd_ctx_fdget(data.efd);
 
 		/* Read actual data buffer. `addr` is a pointer to uint8_t */
 		if (!copy_from_user(buf, (uint8_t*)data.addr, data.size)) {

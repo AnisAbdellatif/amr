@@ -69,7 +69,7 @@ struct app_cmd cmd_device_boot = {
 	.callback      = &do_cmd_device_boot,
 	.short_options = short_options,
 	.long_options  = long_options,
-	.root_required = false,
+	.root_required = true,
 	.help_msg      = help_msg
 };
 

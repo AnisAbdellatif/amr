@@ -60,6 +60,7 @@ static const struct option long_options[] = {
 
 static const char help_msg[] = \
 	"module_byte_wr - Write to PCI BAR memory\r\n"
+	"\r\nThis command requires root/sudo permissions.\r\n"
 	"\r\nUsage:\r\n"
 	"\t" APP_NAME " module_byte_wr -d <bdf> -c <n> -p <n> -b <n> -i <val>\r\n"
 	"\r\nOptions:\r\n"
@@ -75,7 +76,7 @@ struct app_cmd cmd_module_byte_wr = {
 	.callback      = &do_cmd_module_byte_wr,
 	.short_options = short_options,
 	.long_options  = long_options,
-	.root_required = false,
+	.root_required = true,
 	.help_msg      = help_msg
 };
 

@@ -65,6 +65,7 @@ static const struct option long_options[] = {
 
 static const char help_msg[] = \
 	"cfgmem_flags_wr - Write partition flags\r\n"
+	"\r\nThis command requires root/sudo permissions.\r\n"
 	"\r\nUsage:\r\n"
 	"\t" APP_NAME " cfgmem_flags_wr -d <bdf> -t <type> -p <n> -i <flags>\r\n"
 	"\r\nOptions:\r\n"
@@ -82,7 +83,7 @@ struct app_cmd cmd_cfgmem_flags_wr = {
 	.callback      = &do_cmd_cfgmem_flags_wr,
 	.short_options = short_options,
 	.long_options  = long_options,
-	.root_required = false,
+	.root_required = true,
 	.help_msg      = help_msg
 };
 

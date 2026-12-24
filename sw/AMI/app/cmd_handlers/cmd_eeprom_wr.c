@@ -55,6 +55,7 @@ static const struct option long_options[] = {
 
 static const char help_msg[] = \
 	"eeprom_wr - Write to the device EEPROM\r\n"
+	"\r\nThis command requires root/sudo permissions.\r\n"
 	"\r\nUsage:\r\n"
 	"\t" APP_NAME " eeprom_wr -d <bdf> -a <addr> (-i|-I) <input>\r\n"
 	"\r\nOptions:\r\n"
@@ -69,7 +70,7 @@ struct app_cmd cmd_eeprom_wr = {
 	.callback      = &do_cmd_eeprom_wr,
 	.short_options = short_options,
 	.long_options  = long_options,
-	.root_required = false,
+	.root_required = true,
 	.help_msg      = help_msg
 };
 

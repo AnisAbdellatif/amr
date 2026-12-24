@@ -89,6 +89,7 @@ static bool dies;              /* the AMC does not survive a reset */
 static int late;               /* so many times, opening the device times out */
 static bool fail_boot;
 static bool fail_sensors;
+static int fail_chunk;         /* writing this chunk fails */
 static int n_commands;         /* sent to the AMC, without IDENTIFY */
 static long slept;
 
@@ -207,6 +208,7 @@ static int setup(void **state)
 	late = 0;
 	fail_boot = false;
 	fail_sensors = false;
+	fail_chunk = -1;
 	n_commands = 0;
 	slept = 0;
 
@@ -607,7 +609,19 @@ int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t
 	uint32_t num, uint32_t size_kb, bool last, uint32_t boot_device, uint32_t partition,
 	const uint8_t *md5, uint32_t total, ami_event_handler progress, void *cb_data)
 {
-	return flash("chunk");
+	char what[64] = { 0 };
+
+	/* number, boot tag (of a partition 0 behind a table, or of the PDI), length */
+	snprintf(what, sizeof(what), "%u%s%s", num,
+		(num > 0) ? "" :
+		(*(const uint32_t *)&data[(partition == AMI_IOC_FPT_UPDATE_MAGIC) ?
+			0x80014 : 0x14] == 0xffffffff) ? "-notag" : "-tag",
+		last ? "-last" : "");
+	if (progress)
+		progress(AMI_EVENT_STATUS_OK, len, cb_data);
+	if (fail_chunk == (int)num)
+		return -1;
+	return flash(what);
 }
 
 int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t len,
@@ -1009,6 +1023,52 @@ static void test_eeprom_range(void **state)
 	ami_dev_delete(&dev);
 }
 
+static uint32_t written;
+
+static void on_progress(enum ami_event_status status, uint64_t ctr, void *data)
+{
+	(void)status;
+	(void)data;
+	written += ctr;
+}
+
+/* The boot tag is written last, so that a partial image does not boot */
+static void test_flash_order(void **state)
+{
+	const size_t size = 2 * 1024 * 1024 + 100;
+	char image[PATH_MAX] = { 0 };
+	ami_device *dev = find();
+
+	make_file("/run", "image", size);
+	make_path(image, "/run/image");
+
+	written = 0;
+	assert_int_equal(ami_prog_download_pdi(dev, image, 0, 1, on_progress), AMI_STATUS_OK);
+	assert_string_equal(events, "0-notag 1 2 0-tag-last");
+	assert_int_equal(written, size);
+
+	events[0] = '\0';
+	written = 0;
+	assert_int_equal(ami_prog_update_fpt(dev, image, 0, on_progress), AMI_STATUS_OK);
+	assert_string_equal(events, "0-notag 1 2 0-tag-last");
+	assert_int_equal(written, size);
+
+	events[0] = '\0';
+	fail_chunk = 1;
+	assert_int_equal(ami_prog_update_fpt(dev, image, 0, NULL), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "0-notag");
+	fail_chunk = -1;
+
+	/* a single chunk is written as it is */
+	events[0] = '\0';
+	make_file("/run", "image", 1024 * 1024);
+	assert_int_equal(ami_prog_update_fpt(dev, image, 0, NULL), AMI_STATUS_OK);
+	assert_string_equal(events, "0-tag-last");
+	assert_false(is_locked(LOCK_EX));
+	ami_dev_delete(&dev);
+}
+
 /*****************************************************************************/
 
 int main(void)
@@ -1028,6 +1088,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_strings, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_out_of_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_eeprom_range, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_flash_order, setup, teardown),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

@@ -121,9 +121,11 @@ close:
  *
  * This function implements boot tag invalidation for multi-chunk flash programming
  * to prevent device bricking if download fails mid-way. For multi-chunk downloads:
- *   1. Write chunk 0 with PDI boot tag invalidated (at byte offset 0x14 in the image)
+ *   1. Write chunk 0 with PDI boot tag invalidated (at byte offset 0x14 of the PDI)
  *   2. Write chunks 1, 2, 3, ... N
  *   3. Rewrite chunk 0 with valid data (restores boot tag)
+ * An FPT image is the table followed by the PDI of partition 0, so it is
+ * written in the same way. The table itself is valid from step 1 on.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
  */
@@ -159,6 +161,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 	/* Boot tag invalidation (matches APC HAL_APC_PDI_BIT_MASK in firmware) */
 	#define INVALID_BOOT_TAG       0xFFFFFFFF
 	#define AMI_PDI_BOOT_TAG_OFFSET 0x14
+	#define AMI_FPT_BOOT_TAG_OFFSET (0x80000 + AMI_PDI_BOOT_TAG_OFFSET)
 	#define BOOT_TAG_CHUNK          0
 
 	if (!dev || !path)
@@ -197,21 +200,22 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 	/* Determine if we need boot tag invalidation (matches kernel driver logic):
 	 * - Only for multi-chunk downloads (num_chunks > 1)
 	 * - Only for flash programming (not live-load)
-	 * - Not for FPT updates
 	 */
-	rewrite_boot_tag = (!is_live_load && !is_fpt_update && (num_chunks > 1));
+	rewrite_boot_tag = (!is_live_load && (num_chunks > 1));
 
 	fprintf(stderr,
 		"[%s] image=%u bytes, %u chunks (%u KiB stride), boot_tag_rewrite=%d\n",
 		is_live_load ? "PDI_PROGRAM" : "PDI_DOWNLOAD",
 		img_size, num_chunks, chunk_size / 1024, rewrite_boot_tag ? 1 : 0);
 
-	/* STEP 1: Write first chunk with boot tag invalidated at offset 0x14.
+	/* STEP 1: Write first chunk with boot tag invalidated. This one does not
+	 * count as progress, it is written again at the end.
 	 * APC verifies the full transfer; a 4-byte-only write at flash offset 0 fails
 	 * verification and puts the AMI proxy into ERROR (repeated 4-byte attempts).
 	 */
 	if (rewrite_boot_tag) {
-		uint32_t chunk0_len = (chunk_size > img_size) ? img_size : chunk_size;
+		/* With more than one chunk, the first is full and has the tag */
+		uint32_t chunk0_len = chunk_size;
 		uint8_t *chunk0_inv = (uint8_t *)malloc(chunk0_len);
 
 		if (!chunk0_inv) {
@@ -220,8 +224,8 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 		}
 
 		memcpy(chunk0_inv, img_data, chunk0_len);
-		if (chunk0_len > AMI_PDI_BOOT_TAG_OFFSET + sizeof(uint32_t))
-			*(uint32_t *)(chunk0_inv + AMI_PDI_BOOT_TAG_OFFSET) = INVALID_BOOT_TAG;
+		*(uint32_t *)(chunk0_inv + (is_fpt_update ? AMI_FPT_BOOT_TAG_OFFSET :
+			AMI_PDI_BOOT_TAG_OFFSET)) = INVALID_BOOT_TAG;
 
 		ret = ami_gcq_pdi_download_chunk(
 			dev->gcq_ctx,
@@ -234,8 +238,8 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 			partition,
 			pdi_md5,
 			img_size,
-			progress_handler,
-			progress_handler ? &progress : NULL
+			NULL,
+			NULL
 		);
 
 		free(chunk0_inv);

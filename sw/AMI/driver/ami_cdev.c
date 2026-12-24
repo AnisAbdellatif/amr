@@ -67,28 +67,46 @@ static char *devnode(struct device *dev, umode_t *mode)
  */
 int dev_open(struct inode *inode, struct file *filp)
 {
+	struct pf_dev_application *app = NULL;
+
 	if (!inode || !filp)
 		return -EINVAL;
 
+	app = kzalloc(sizeof(struct pf_dev_application), GFP_KERNEL);
+
+	if (!app)
+		return -ENOMEM;
+
 	/* This already checks the minor number */
-	filp->private_data = get_pf_dev_entry((void*)inode, PF_DEV_CACHE_INODE);
+	app->pf_dev = get_pf_dev_entry((void*)inode, PF_DEV_CACHE_INODE);
 
-	if (!filp->private_data)
+	if (!app->pf_dev) {
+		kfree(app);
 		return -ENODEV;
+	}
 
+	filp->private_data = app;
 	return 0;
 }
 
 /*
- * Close a device file - this decrements the pf_dev refcount.
+ * Close a device file - this drops the registration made through this file
+ * and decrements the pf_dev refcount.
  */
 int dev_close(struct inode *inode, struct file *filp)
 {
+	struct pf_dev_application *app = NULL;
+
 	if (!inode || !filp)
 		return -EINVAL;
 
-	if (filp->private_data)
-		put_pf_dev_entry((struct pf_dev_struct*)filp->private_data);
+	app = filp->private_data;
+
+	if (app) {
+		delete_pf_dev_app(app);
+		put_pf_dev_entry(app->pf_dev);
+		kfree(app);
+	}
 
 	return 0;
 }
@@ -151,6 +169,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	int ret = 0;
 	struct pf_dev_struct *pf_dev = NULL;
+	struct pf_dev_application *app = NULL;
 	/* eventfd is used for sending notifications to the user */
 	struct eventfd_ctx *efd_ctx = NULL;
 	uint32_t eeprom_req_data = 0;
@@ -173,14 +192,16 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	if (ioctl_needs_admin(cmd) && !capable(CAP_SYS_ADMIN))
 		return -EPERM;
 
-	/* This is is already reference counted  */
-	pf_dev = filp->private_data;
+	app = filp->private_data;
 
 	/* Check device data */
-	if (!pf_dev) {
+	if (!app) {
 		PR_ERR("dev_unlocked_ioctl: unable to find card");
 		return -ENODEV;
 	}
+
+	/* This is is already reference counted  */
+	pf_dev = app->pf_dev;
 
 	/* Acquire semaphore */
 	if (down_interruptible(&(pf_dev->ioctl_sema)))
@@ -725,11 +746,11 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case AMI_IOC_APP_SETUP:
 		switch ((enum ami_ioc_app_setup)arg) {
 			case IOC_APP_SETUP_REGISTER:
-				ret = add_pf_dev_app(pf_dev, get_current());
+				ret = add_pf_dev_app(app, get_current());
 				break;
 
 			case IOC_APP_SETUP_DEREGISTER:
-				ret = delete_pf_dev_app(pf_dev, get_current());
+				delete_pf_dev_app(app);
 				break;
 
 			default:

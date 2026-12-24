@@ -52,11 +52,16 @@ enum pf_dev_state {
 };
 
 /**
- * struct pf_dev_application - A single user application registered with the driver.
- * @list: Linked list node.
- * @pid: PID struct of the application - this is safe to store as it is not reused.
+ * struct pf_dev_application - An open device file, stored in its private data.
+ * @pf_dev: Device the file belongs to. The open file holds a reference to it.
+ * @list: Linked list node, only in use while `pid` is set.
+ * @pid: PID struct of the process which registered through this file or NULL -
+ *   this is safe to store as it is not reused.
+ *
+ * A registration belongs to the open file: it ends when the file is closed.
  */
 struct pf_dev_application {
+	struct pf_dev_struct *pf_dev;
 	struct list_head list;
 	struct pid *pid;
 };
@@ -64,7 +69,8 @@ struct pf_dev_application {
 /**
  * enum pf_dev_cache_type() - List of possible pf_dev_struct cache locations
  * @PF_DEV_CACHE_PCI_DEV: pf_dev is stored inside struct pci_dev private data
- * @PF_DEV_CACHE_FILP: pf_dev_ is stored inside struct file private data
+ * @PF_DEV_CACHE_FILP: pf_dev is stored in the pf_dev_application struct which is
+ *   the private data of struct file
  * @PF_DEV_CACHE_INODE: pf_dev is stored inside cdev struct which is inside an inode
  * @PF_DEV_CACHE_DEV: pf_dev is stored inside a generic device struct
  *
@@ -100,8 +106,8 @@ enum pf_dev_cache_type {
  * @pcie_function_num: Function number.
  * @bdf_str: BDF string.
  * @hwmon_dev: Hwmon device struct.
- * @apps: List of applications registered with the driver.
- * @app_lock: Mutex protecting list of applications.
+ * @apps: List of open files which registered an application.
+ * @app_lock: Mutex protecting list of applications and their pid.
  * @enabled: Boolean indicating if this device is enabled - when the top level
  *   remove callback is called, this is set to false and no more device
  *   handles will be given out. Do not modify this directly.
@@ -153,33 +159,32 @@ void shutdown_pf_dev_services(struct pf_dev_struct *pf_dev);
  * @pf_dev: The device handle.
  * @sig: Signal to send to applications.
  *
+ * Every process gets the signal once, no matter how many files it registered
+ * through. Applications which got the signal are no longer registered.
+ *
  * Return: 0 if signal sent to all applications, errno otherwise
  */
 int kill_pf_dev_apps(struct pf_dev_struct *pf_dev, int sig);
 
 /**
- * add_pf_dev_app() - Add a user application to a device.
- * @pf_dev: The device handle.
- * @task: The task struct this application belongs to.
+ * add_pf_dev_app() - Register a process with the device of an open file.
+ * @app: The open file.
+ * @task: Any thread of the process.
  *
- * If the application already exists, this function does nothing and
- * returns success.
+ * There is one registration per file: if there already is one, it now belongs
+ * to the process of `task`.
  *
  * Return: 0 or negative error code
  */
-int add_pf_dev_app(struct pf_dev_struct *pf_dev, struct task_struct *task);
+int add_pf_dev_app(struct pf_dev_application *app, struct task_struct *task);
 
 /**
- * delete_pf_dev_app() - Remove a user application from a device.
- * @pf_dev: The device handle.
- * @task: The task struct this application belongs to.
+ * delete_pf_dev_app() - Drop the registration of an open file, if there is one.
+ * @app: The open file.
  *
- * If the application does not exist, this function does nothing and
- * returns success.
- *
- * Return: 0 or negative error code
+ * Return: None
  */
-int delete_pf_dev_app(struct pf_dev_struct *pf_dev, struct task_struct *task);
+void delete_pf_dev_app(struct pf_dev_application *app);
 
 /**
  * get_pf_dev_entry() - Request a reference counted pointer to a pf_dev_struct

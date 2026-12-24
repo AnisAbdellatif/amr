@@ -490,25 +490,11 @@ void shutdown_pf_dev_services(struct pf_dev_struct *pf_dev)
  */
 static void delete_pf_dev_data(struct pf_dev_struct *pf_dev, bool delete_managed)
 {
-	struct pf_dev_application *pos = NULL, *next = NULL;
-
 	if (!pf_dev)
 		return;
 
-	/* The hwmon callbacks use pf_dev and may take app_lock. */
+	/* The hwmon callbacks use pf_dev. */
 	remove_hwmon(pf_dev->hwmon_dev);
-
-	/* Prevent new app registrations */
-	mutex_lock(&pf_dev->app_lock);
-
-	/* Delete all apps */
-	list_for_each_entry_safe(pos, next, &pf_dev->apps, list) {
-		put_pid(pos->pid);
-		list_del(&pos->list);
-
-		if (delete_managed)
-			devm_kfree(&pf_dev->pci->dev, pos);
-	}
 
 	shutdown_pf_dev_services(pf_dev);
 
@@ -529,7 +515,6 @@ static void delete_pf_dev_data(struct pf_dev_struct *pf_dev, bool delete_managed
 		delete_sensors(pf_dev);
 
 	pci_set_drvdata(pf_dev->pci, NULL);
-	mutex_unlock(&pf_dev->app_lock);
 	kfree(pf_dev);
 }
 
@@ -631,8 +616,11 @@ struct pf_dev_struct *get_pf_dev_entry(void *cache, enum pf_dev_cache_type cache
 	case PF_DEV_CACHE_FILP:
 	{
 		struct file *filp = (struct file*)cache;
-		if (iminor(filp->f_inode) != DEFAULT_CDEV_BASEMINOR)
-			entry = filp->private_data;
+		struct pf_dev_application *app = NULL;
+		if (iminor(filp->f_inode) != DEFAULT_CDEV_BASEMINOR) {
+			app = filp->private_data;
+			entry = app ? app->pf_dev : NULL;
+		}
 		break;
 	}
 
@@ -676,77 +664,60 @@ void put_pf_dev_entry(struct pf_dev_struct *pf_dev)
 }
 
 /*
- * Register a user application with a driver device.
+ * Register a process with the device of an open file.
  */
-int add_pf_dev_app(struct pf_dev_struct *pf_dev, struct task_struct *task)
+int add_pf_dev_app(struct pf_dev_application *app, struct task_struct *task)
 {
-	int ret = 0;
 	struct pid *pid = NULL;
-	struct pf_dev_application *app = NULL, *pos = NULL;
 
-	if (!pf_dev || !task)
+	if (!app || !task)
 		return -EINVAL;
 
-	mutex_lock(&pf_dev->app_lock);
-	pid = get_task_pid(task, PIDTYPE_PID);
+	pid = get_task_pid(task, PIDTYPE_TGID);
 
-	if (!pid) {
-		ret = -EINVAL;
-		goto done;
-	}
+	if (!pid)
+		return -EINVAL;
 
-	/* Do nothing if app already exists. */
-	list_for_each_entry(pos, &pf_dev->apps, list) {
-		if (pid == pos->pid)
-			goto done;
-	}
+	mutex_lock(&app->pf_dev->app_lock);
 
-	app = devm_kzalloc(&pf_dev->pci->dev,
-			   sizeof(struct pf_dev_application),
-			   GFP_KERNEL);
+	if (app->pid)
+		put_pid(app->pid);
+	else
+		list_add(&app->list, &app->pf_dev->apps);
 
-	if (!app) {
-		ret = -ENOMEM;
-		goto done;
-	}
+	app->pid = pid;  /* This keeps the reference from `get_task_pid`. */
 
-	app->pid = pid;
-	INIT_LIST_HEAD(&app->list);
-	list_add(&app->list, &pf_dev->apps);
+	mutex_unlock(&app->pf_dev->app_lock);
+	return 0;
+}
 
-done:
-	/* Don't call `put_pid` here */
-	mutex_unlock(&pf_dev->app_lock);
-	return ret;
+/**
+ * drop_pf_dev_app() - Drop a registration with app_lock held.
+ * @app: The open file.
+ *
+ * Return: None
+ */
+static void drop_pf_dev_app(struct pf_dev_application *app)
+{
+	if (!app->pid)
+		return;
+
+	list_del(&app->list);
+	put_pid(app->pid);
+	app->pid = NULL;
 }
 
 /*
- * Deregister a user application from a driver device.
+ * Drop the registration of an open file.
  */
-int delete_pf_dev_app(struct pf_dev_struct *pf_dev, struct task_struct *task)
+void delete_pf_dev_app(struct pf_dev_application *app)
 {
-	struct pid *pid = NULL;
-	struct pf_dev_application *pos = NULL, *next = NULL;
+	if (!app)
+		return;
 
-	if (!pf_dev || !task)
-		return -EINVAL;
-
-	mutex_lock(&pf_dev->app_lock);
-	pid = get_task_pid(task, PIDTYPE_PID);
-
-	/* Do nothing if app is not in list. */
-	list_for_each_entry_safe(pos, next, &pf_dev->apps, list) {
-		if (pid == pos->pid) {
-			put_pid(pos->pid);
-			list_del(&pos->list);
-			devm_kfree(&pf_dev->pci->dev, pos);
-			break;
-		}
-	}
-
-	put_pid(pid);
-	mutex_unlock(&pf_dev->app_lock);
-	return 0;
+	mutex_lock(&app->pf_dev->app_lock);
+	drop_pf_dev_app(app);
+	mutex_unlock(&app->pf_dev->app_lock);
 }
 
 /*
@@ -755,7 +726,8 @@ int delete_pf_dev_app(struct pf_dev_struct *pf_dev, struct task_struct *task)
 int kill_pf_dev_apps(struct pf_dev_struct *pf_dev, int sig)
 {
 	int ret = 0, r = 0;
-	struct pf_dev_application *pos = NULL, *next = NULL;
+	struct pf_dev_application *pos = NULL, *next = NULL, *other = NULL;
+	LIST_HEAD(killed);
 
 	if (!pf_dev)
 		return -EINVAL;
@@ -763,16 +735,27 @@ int kill_pf_dev_apps(struct pf_dev_struct *pf_dev, int sig)
 	mutex_lock(&pf_dev->app_lock);
 
 	list_for_each_entry_safe(pos, next, &pf_dev->apps, list) {
-		if ((r = kill_pid(pos->pid, sig, 0))) {
+		bool signalled = false;
+
+		/* The process may have registered through several files. */
+		list_for_each_entry(other, &killed, list) {
+			if (other->pid == pos->pid) {
+				signalled = true;
+				break;
+			}
+		}
+
+		if (!signalled && (r = kill_pid(pos->pid, sig, 0))) {
 			/* Could not send signal. */
 			if (!ret)
 				ret = r;
 		} else {
-			put_pid(pos->pid);
-			list_del(&pos->list);
-			devm_kfree(&pf_dev->pci->dev, pos);
+			list_move(&pos->list, &killed);
 		}
 	}
+
+	list_for_each_entry_safe(pos, next, &killed, list)
+		drop_pf_dev_app(pos);
 
 	mutex_unlock(&pf_dev->app_lock);
 	return ret;

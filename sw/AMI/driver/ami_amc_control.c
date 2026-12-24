@@ -1712,11 +1712,9 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			fpt_partition.partition, fpt_partition.boot_device, fpt_partition.type,
 			fpt_partition.base_addr, fpt_partition.size, fpt_partition.flags);
 		ret = amc_proxy_request_set_fpt_partition(amc_proxy_cmd, &fpt_partition);
-		if (ret) {
+		if (ret)
 			AMI_ERR(amc_ctrl_ctxt, "Failed to set FPT partition %d flags 0x%08X", fpt_partition.partition, fpt_partition.flags);
-			goto done;
-		}
-			break;
+		break;
 	}
 
 	default:

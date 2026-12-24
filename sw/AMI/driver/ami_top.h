@@ -11,7 +11,6 @@
 #include <linux/pci.h>
 #include <linux/pid.h>
 #include <linux/list.h>
-#include <linux/kref.h>
 #include <linux/semaphore.h>
 
 #include "ami.h"
@@ -95,11 +94,14 @@ enum pf_dev_cache_type {
  * @pcie_config: PCI specific data
  * @endpoints: PCI endpoints (UUID, sGCQ, etc...)
  * @amc_ctrl_ctxt: AMC data struct.
- * @ioctl_sema: Semaphore used by the IOCTL handler.
+ * @ioctl_sema: Semaphore used by the IOCTL handler. The remove callback takes it to
+ *   wait for a running command.
  * @sensor_refresh: Sensor update interval in milliseconds.
  * @num_sensor_repos: Number of discovered sensor repos.
  * @sensor_repos: Discovered sensor repos.
- * @cdev: Character device data.
+ * @cdev: Character device data. The device in it is what counts the references to
+ *   this struct: anybody who wishes to hold a pointer to it must call
+ *   `get_pf_dev_entry` and `put_pf_dev_entry`.
  * @hwmon_id: Hwmon number.
  * @pcie_bus_num: Bus number.
  * @pcie_device_num: Device number.
@@ -111,12 +113,13 @@ enum pf_dev_cache_type {
  * @enabled: Boolean indicating if this device is enabled - when the top level
  *   remove callback is called, this is set to false and no more device
  *   handles will be given out. Do not modify this directly.
- * @refcount: Reference counter. Anybody who wishes to hold a reference to a
- *   pf_dev_struct pointer must call `get_pf_dev_entry` and `put_pf_dev_entry`.
- *   Do not use this directly.
- * @remove_sema: Semaphore to allow blocking in the `pcie_device_remove`
- *   callback. This is initialised to 0; when the refcount reaches 0, the semaphore
- *   is incremented and all device data gets deleted. Do not use this directly.
+ *
+ * A reference only keeps this struct in memory, for example while a device file is
+ * open. It does not stop the device from being removed. After that, `state` is
+ * PF_DEV_STATE_SHUTDOWN and the PCI device, `pcie_config`, `endpoints`,
+ * `amc_ctrl_ctxt` and `sensor_repos` are gone. They may only be used with
+ * `ioctl_sema` held and after checking the state, or in a hwmon or sysfs callback,
+ * because the remove callback waits for these.
  */
 struct pf_dev_struct {
 	enum pf_dev_state           state;
@@ -138,8 +141,6 @@ struct pf_dev_struct {
 	struct list_head            apps;
 	struct mutex                app_lock;
 	bool                        enabled;
-	struct kref                 refcount;
-	struct semaphore            remove_sema;
 };
 
 /**
@@ -199,7 +200,7 @@ struct pf_dev_struct *get_pf_dev_entry(void *cache, enum pf_dev_cache_type cache
  * put_pf_dev_entry() - Decrement the reference count of a pf_dev_struct
  * @pf_dev: Pointer to data struct.
  *
- * If this is the last pointer reference, all device data will be deleted.
+ * If this is the last pointer reference, the struct will be freed.
  *
  * Return: None
  */

@@ -266,6 +266,50 @@ static void release_pf_dev(struct device *dev)
 }
 
 /**
+ * delete_pf_dev_data() - Remove all services and drop the initial reference.
+ * @pf_dev: Device data struct. `enabled` must be false.
+ *
+ * This is used by the remove callback and when the probe fails, so any part of
+ * the data may be missing. It does not wait for the user to close device files:
+ * whoever still has a reference afterwards must not use the PCI device or any
+ * data which is released here.
+ *
+ * Return: None.
+ */
+static void delete_pf_dev_data(struct pf_dev_struct *pf_dev)
+{
+	if (!pf_dev)
+		return;
+
+	if (pf_dev->cdev.count) {
+		/* Don't destroy the class here. */
+		cdev_device_del(&pf_dev->cdev.cdev, &pf_dev->cdev.device);
+		unregister_chrdev_region(pf_dev->cdev.cdev_num, pf_dev->cdev.count);
+	}
+
+	/* These wait for running read and write callbacks, which use the data below. */
+	remove_hwmon(pf_dev->hwmon_dev);
+	remove_sysfs(&pf_dev->pci->dev);
+
+	/*
+	 * Wait for a running command. Those which come later fail because of the
+	 * PF_DEV_STATE_SHUTDOWN state.
+	 */
+	down(&pf_dev->ioctl_sema);
+	shutdown_pf_dev_services(pf_dev);
+	delete_sensors(pf_dev);
+	release_vsec_mem(&pf_dev->endpoints);
+	release_pcie_mem(&pf_dev->pcie_config);
+	up(&pf_dev->ioctl_sema);
+
+	mutex_lock(&pf_dev_lock);
+	pci_set_drvdata(pf_dev->pci, NULL);
+	mutex_unlock(&pf_dev_lock);
+
+	put_pf_dev_entry(pf_dev);
+}
+
+/**
  * create_pf_dev_data() - Create a pf_dev struct and initialize all services.
  * @dev: Parent PCI device struct.
  *
@@ -305,9 +349,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	pf_dev->pcie_device_num = PCI_SLOT(dev->devfn);
 	pf_dev->pcie_function_num = PCI_FUNC(dev->devfn);
 	sema_init(&pf_dev->ioctl_sema, 1);
-	sema_init(&pf_dev->remove_sema, 0);  /* init to 0 so we can block in the remove callback */
 	mutex_init(&pf_dev->app_lock);
-	kref_init(&pf_dev->refcount);
 	INIT_LIST_HEAD(&pf_dev->apps);
 
 	sprintf(pf_dev->bdf_str,
@@ -386,7 +428,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 		if (!discover_ret) {
 			ret = register_hwmon(&dev->dev, pf_dev);
 			if (ret)
-				goto remove_pf_dev;
+				goto delete_data;
 		} else {
 			pf_dev->state = PF_DEV_STATE_INIT_ERROR;
 		}
@@ -399,7 +441,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 
 	ret = register_sysfs(&dev->dev);
 	if (ret)
-		goto remove_pf_dev;
+		goto delete_data;
 
 	/*
 	 * Create character device.
@@ -412,7 +454,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 
 	ret = dev_set_name(&pf_dev->cdev.device, "ami-bdf-%s", pf_dev->bdf_str);
 	if (ret)
-		goto delete_sysfs;
+		goto delete_data;
 
 	/* The user may open the device file as soon as it is created. */
 	if (pf_dev->state == PF_DEV_STATE_INIT) {
@@ -431,7 +473,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 		mutex_lock(&pf_dev_lock);
 		pf_dev->enabled = false;
 		mutex_unlock(&pf_dev_lock);
-		goto delete_sysfs;
+		goto delete_data;
 	}
 
 	pf_dev_index++;
@@ -439,22 +481,8 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	DEV_VDBG(dev, "Successfully probed device: 0x%X", dev->device);
 	return SUCCESS;
 
-delete_sysfs:
-	remove_sysfs(&dev->dev);
-
-remove_pf_dev:
-	remove_hwmon(pf_dev->hwmon_dev);
-
-	if (pf_dev->amc_ctrl_ctxt) {
-		unset_amc(dev, pf_dev->amc_ctrl_ctxt);
-		release_amc_mem(&pf_dev->amc_ctrl_ctxt);
-	}
-
 delete_data:
-	release_vsec_mem(&pf_dev->endpoints);
-	release_pcie_mem(&pf_dev->pcie_config);
-	pci_set_drvdata(dev, NULL);
-	put_device(&pf_dev->cdev.device);
+	delete_pf_dev_data(pf_dev);
 
 fail:
 	DEV_VDBG(dev, "Failed to create pf_dev data: 0x%X", dev->device);
@@ -526,42 +554,6 @@ void shutdown_pf_dev_services(struct pf_dev_struct *pf_dev)
 	pf_dev->state = PF_DEV_STATE_SHUTDOWN;
 }
 
-/**
- * delete_pf_dev_data() - Delete a pf_dev struct and remove all services.
- * @pf_dev: Device data struct.
- * @delete_managed: If true, also delete managed data (e.g., sensors).
- *
- * Return: None.
- */
-static void delete_pf_dev_data(struct pf_dev_struct *pf_dev, bool delete_managed)
-{
-	if (!pf_dev)
-		return;
-
-	/* The hwmon callbacks use pf_dev. */
-	remove_hwmon(pf_dev->hwmon_dev);
-
-	shutdown_pf_dev_services(pf_dev);
-
-	if (pf_dev->cdev.count) {
-		/* Don't destroy the class here. */
-		cdev_device_del(&pf_dev->cdev.cdev, &pf_dev->cdev.device);
-		unregister_chrdev_region(pf_dev->cdev.cdev_num, pf_dev->cdev.count);
-	}
-
-	release_vsec_mem(&pf_dev->endpoints);
-	release_pcie_mem(&pf_dev->pcie_config);
-
-	remove_sysfs(&pf_dev->pci->dev);
-
-	/* Managed data does not need to be manually freed if a device has been removed. */
-	if (delete_managed)
-		delete_sensors(pf_dev);
-
-	pci_set_drvdata(pf_dev->pci, NULL);
-	put_device(&pf_dev->cdev.device);
-}
-
 void pcie_device_remove(struct pci_dev *dev)
 {
 	struct pf_dev_struct *pf_dev = NULL;
@@ -576,24 +568,17 @@ void pcie_device_remove(struct pci_dev *dev)
 		/*
 		 * We can access pf_dev directly because we have a
 		 * reference from the probe function - we will set the device
-		 * to disabled to prevent any further reference increases and also release
-		 * our own reference. The device data will only be deleted when the
-		 * refcount reaches 0.
+		 * to disabled to prevent any further reference increases.
 		 */
 		pf_dev->enabled = false;
 		mutex_unlock(&pf_dev_lock);
-		put_pf_dev_entry(pf_dev);
-	}
 
-	pci_disable_device(dev);                        /* Disable bus mastering regardless of the refcount */
-
-	if (pf_dev) {
 		kill_pf_dev_apps(pf_dev, SIGBUS);               /* Kill any applications that may still be running */
-		if (down_interruptible(&pf_dev->remove_sema)) { /* Wait until the refcount reaches 0 */
-			PR_DBG("PCIe device remove error");
-		}
-		delete_pf_dev_data(pf_dev, false);              /* Safe to delete data */
+		delete_pf_dev_data(pf_dev);
 	}
+
+	/* The services need access to the card until they are stopped. */
+	pci_disable_device(dev);
 
 	DEV_INFO(dev, "Successfully removed PCIe device");
 }
@@ -612,29 +597,6 @@ int register_driver_pcie(void)
 fail:
 	PR_ERR("Module registration with PCIE Core failed");
 	return ret;
-}
-
-/**
- * release_pf_dev_entry() - Callback for freeing device data when the refcount is 0.
- * @ref: refcount struct of the device to be removed
- *
- * Note that this function doesn't actually delete any data, but rather it
- * instructs the `pcie_device_remove` callback that it is safe to remove
- * the device.
- *
- * Return: None
- */
-static void release_pf_dev_entry(struct kref *ref)
-{
-	struct pf_dev_struct *pf_dev = NULL;
-
-	if (!ref)
-		return;
-
-	pf_dev = container_of(ref, struct pf_dev_struct, refcount);
-
-	/* No need to acquire pf_dev_lock here */
-	up(&pf_dev->remove_sema);
 }
 
 /*
@@ -690,9 +652,11 @@ struct pf_dev_struct *get_pf_dev_entry(void *cache, enum pf_dev_cache_type cache
 		break;
 	}
 
-	if (entry)
-		if (!entry->enabled || !kref_get_unless_zero(&entry->refcount))
-			entry = NULL;
+	/* As long as the device is enabled, there is the reference from the probe function. */
+	if (entry && entry->enabled)
+		get_device(&entry->cdev.device);
+	else
+		entry = NULL;
 
 	mutex_unlock(&pf_dev_lock);
 	return entry;
@@ -704,7 +668,7 @@ struct pf_dev_struct *get_pf_dev_entry(void *cache, enum pf_dev_cache_type cache
 void put_pf_dev_entry(struct pf_dev_struct *pf_dev)
 {
 	if (pf_dev)
-		kref_put(&pf_dev->refcount, release_pf_dev_entry);
+		put_device(&pf_dev->cdev.device);
 }
 
 /*
@@ -712,6 +676,7 @@ void put_pf_dev_entry(struct pf_dev_struct *pf_dev)
  */
 int add_pf_dev_app(struct pf_dev_application *app, struct task_struct *task)
 {
+	int ret = 0;
 	struct pid *pid = NULL;
 
 	if (!app || !task)
@@ -724,6 +689,13 @@ int add_pf_dev_app(struct pf_dev_application *app, struct task_struct *task)
 
 	mutex_lock(&app->pf_dev->app_lock);
 
+	/* The remove callback has sent its signals or is about to do so. */
+	if (!app->pf_dev->enabled) {
+		put_pid(pid);
+		ret = -ENODEV;
+		goto done;
+	}
+
 	if (app->pid)
 		put_pid(app->pid);
 	else
@@ -731,8 +703,9 @@ int add_pf_dev_app(struct pf_dev_application *app, struct task_struct *task)
 
 	app->pid = pid;  /* This keeps the reference from `get_task_pid`. */
 
+done:
 	mutex_unlock(&app->pf_dev->app_lock);
-	return 0;
+	return ret;
 }
 
 /**

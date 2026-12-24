@@ -22,13 +22,6 @@
 #include "apputils.h"
 
 /*****************************************************************************/
-/* Defines                                                                   */
-/*****************************************************************************/
-
-#define COPY_CHUNK_DUR_MS       (10396) /* Est duration for partition chunk copy (ms) */
-#define SECOND_IN_MS            (1000)
-
-/*****************************************************************************/
 /* Function declarations                                                     */
 /*****************************************************************************/
 
@@ -44,14 +37,6 @@
  * Return: EXIT_SUCCESS or EXIT_FAILURE
  */
 static int do_cmd_cfgmem_copy(struct app_option *options, int num_args, char **args);
-
-/**
- * calc_est_time() - Local function to calc est copy duration.
- * @part_size: Size of src partition.
- *
- * Return: Result of duration calc.
- */
-static uint32_t calc_est_time(uint32_t part_size);
 
 /**
  * progress_handler() - Event handler for the copy operation.
@@ -115,20 +100,6 @@ static void progress_handler(enum ami_event_status status, uint64_t ctr, void *d
 {
 	putchar('.');
 	fflush(stdout);
-}
-
-/*
- * Local function to calc est copy duration.
- */
-static uint32_t calc_est_time(uint32_t part_size)
-{
-	uint32_t est_dur_seconds = 0;
-	uint32_t est_num_chunks = 0;
-	/* calc est copy duration */
-	est_num_chunks = (part_size + ((PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER) - 1)) /
-						(PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER);
-	est_dur_seconds = ((est_num_chunks * COPY_CHUNK_DUR_MS) / SECOND_IN_MS) + 1;
-	return est_dur_seconds;
 }
 
 /**
@@ -256,7 +227,7 @@ static int do_cmd_cfgmem_copy(struct app_option *options, int num_args, char **a
 		return EXIT_FAILURE;
 	}
 
-	est_dur_seconds = calc_est_time(part.size);
+	est_dur_seconds = calc_copy_time(dev, part.size);
 
 	/* Validate destination partition type */
 	ret = ami_prog_get_fpt_partition(dev, dest_device, dest_partition, &part);

@@ -55,6 +55,11 @@
 
 #define SYSFS_PCI_CONFIG		"/sys/bus/pci/devices/%s/config"
 
+/* PMC GPIO of an AVED card: if set, a hot reset loads the selected image */
+#define HOT_RESET_GPIO_BAR		(0)
+#define HOT_RESET_GPIO_OFFSET	(0x1040000)
+#define HOT_RESET_GPIO_ENABLE	(1)
+
 /*****************************************************************************/
 /* Local function declarations                                               */
 /*****************************************************************************/
@@ -300,6 +305,7 @@ static int find_dev(ami_device **dev, uint32_t domain, int b, int d, int f,
 	struct ami_version driver_ver = { 0 };
 	/* The device found. */
 	ami_device found = { 0 };
+	struct ami_pci_addr found_addr = { 0 };
 	bool is_found = false;
 
 	if (!dev || *dev)
@@ -386,6 +392,11 @@ static int find_dev(ami_device **dev, uint32_t domain, int b, int d, int f,
 	/* Check if device was found. */
 	if (!is_found)
 		return AMI_API_ERROR(AMI_ERROR_ENODEV);
+
+	found_addr = ami_dev_get_addr(&found);
+
+	if (ami_pci_base(&found_addr, &found.base) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
 
 	*dev = (ami_device*)calloc(1, sizeof(ami_device));
 
@@ -658,6 +669,7 @@ static int pci_reload(ami_device **dev, struct ami_pci_addr addr)
 	bool has_sensors = dev && ((*dev)->sensors != NULL);
 	bool bound = false;
 	bool ready = false;
+	enum ami_base base = AMI_BASE_AMR;
 
 	/* every function of the card, while it is still there */
 	ret = ami_pci_find_card(&addr, funcs, &n_funcs);
@@ -679,6 +691,16 @@ static int pci_reload(ami_device **dev, struct ami_pci_addr addr)
 	 */
 	bound = ami_pci_bound(&addr, "ami");
 	ready = bound && (ami_dev_check_state(&addr, true) == AMI_STATUS_OK);
+
+	/* only the driver knows the base; without it, remove everything */
+	if (bound && (ami_pci_base(&addr, &base) != AMI_STATUS_OK))
+		return AMI_STATUS_ERROR;
+
+	/* the other functions of an AVED card stay as they are */
+	if (base == AMI_BASE_AVED) {
+		funcs[0] = addr;
+		n_funcs = 1;
+	}
 
 	/* siblings first (e.g. QDMA at .1), so none keeps a stale binding */
 	ret = ami_pci_remove_siblings(&addr, funcs, n_funcs, &n_removed);
@@ -775,6 +797,15 @@ static int hot_reset(ami_device **dev)
 	 * back with the new image.
 	 */
 	ret = ami_pci_remove_siblings(&addr, funcs, n_funcs, &n_removed);
+
+	/* Without this, an AVED card keeps its old image through the reset */
+	if ((ret == AMI_STATUS_OK) && ((*dev)->base == AMI_BASE_AVED))
+		ret = ami_mem_bar_write(
+			*dev,
+			HOT_RESET_GPIO_BAR,
+			HOT_RESET_GPIO_OFFSET,
+			HOT_RESET_GPIO_ENABLE
+		);
 
 	/* Remove device */
 	if (ret == AMI_STATUS_OK) {
@@ -1174,6 +1205,18 @@ int ami_dev_get_pci_bdf(ami_device *dev, uint16_t *bdf)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	*bdf = dev->bdf;
+	return AMI_STATUS_OK;
+}
+
+/*
+ * Get the base of the card.
+ */
+int ami_dev_get_base(ami_device *dev, const char **name)
+{
+	if (!dev || !name)
+		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	*name = (dev->base == AMI_BASE_AVED) ? "aved" : "amr";
 	return AMI_STATUS_OK;
 }
 

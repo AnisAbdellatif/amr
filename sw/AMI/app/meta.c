@@ -88,6 +88,8 @@
 #define PARTITION_COL_LOAD		(6) /* Power on load user partition */
 #define PARTITION_COL_STATUS		(7) /* Power on load user partition status */
 #define NUM_PARTITION_COLS		(8)
+/* An AVED card has no values for the columns from this one on */
+#define PARTITION_COL_AMR_ONLY		PARTITION_COL_PDI_SIZE
 
 /* Manufacturing info */
 #define NUM_MFG_INFO_COLS		(2)
@@ -573,11 +575,12 @@ static int populate_partition_header(ami_device *dev, char **header,
  * @part_num: Current row number (partition ID).
  * @row: Row to fill in.
  * @n_fields: Number of expected elements in the row.
+ * @aved: Is this an AVED card?
  *
  * Return: EXIT_SUCCESS or EXIT_FAILURE
  */
 static int construct_partition_row(struct ami_fpt_partition *part, int part_num,
-	char **row, int n_fields)
+	char **row, int n_fields, bool aved)
 {
 	int col = 0;
 
@@ -585,6 +588,11 @@ static int construct_partition_row(struct ami_fpt_partition *part, int part_num,
 		return EXIT_FAILURE;
 
 	for (col = 0; (col < n_fields) && (col < NUM_PARTITION_COLS); col++) {
+		if (aved && (col >= PARTITION_COL_AMR_ONLY)) {
+			sprintf(row[col], "%s", NOT_APPLICABLE_FIELD);
+			continue;
+		}
+
 		switch (col) {
 			case PARTITION_COL_ID:
 				sprintf(row[col], "%d", part_num);
@@ -652,11 +660,12 @@ static int construct_partition_row(struct ami_fpt_partition *part, int part_num,
  * @part_num: Partition number.
  * @parent: Parent JSON object.
  * @n_fields: Number of expected elements in the JSON node.
+ * @aved: Is this an AVED card?
  *
  * Return: EXIT_SUCCESS or EXIT_FAILURE
  */
 static int construct_partition_node(struct ami_fpt_partition *part, int part_num,
-	JsonNode *parent, int n_fields)
+	JsonNode *parent, int n_fields, bool aved)
 {
 	int col = 0;
 	char id_string[PARTITION_ID_STR_LEN] = { 0 };
@@ -700,15 +709,19 @@ static int construct_partition_node(struct ami_fpt_partition *part, int part_num
 					part->pdi_md5[4], part->pdi_md5[5], part->pdi_md5[6], part->pdi_md5[7],
 					part->pdi_md5[8], part->pdi_md5[9], part->pdi_md5[10], part->pdi_md5[11],
 					part->pdi_md5[12], part->pdi_md5[13], part->pdi_md5[14], part->pdi_md5[15]);
-				json_append_member(row, "pdi_md5", json_mkstring(pdi_md5_string));
+				json_append_member(row, "pdi_md5",
+					aved ? json_mknull() : json_mkstring(pdi_md5_string));
 				break;
 
 			case PARTITION_COL_PDI_SIZE:
-				json_append_member(row, "pdi_size", json_mknumber(part->pdi_size));
+				json_append_member(row, "pdi_size",
+					aved ? json_mknull() : json_mknumber(part->pdi_size));
 				break;
 
 			case PARTITION_COL_LOAD:
-				if (part->type == AMI_FPT_TYPE_PDI_USER) {
+				if (aved) {
+					json_append_member(row, "Power-up Load", json_mknull());
+				} else if (part->type == AMI_FPT_TYPE_PDI_USER) {
 					json_append_member(row, "Power-up Load", json_mkstring(
 						part->user.powerup_flag ? "Enabled" : "Disabled"));
 				} else {
@@ -717,7 +730,9 @@ static int construct_partition_node(struct ami_fpt_partition *part, int part_num
 				break;
 
 			case PARTITION_COL_STATUS:
-				if (part->type == AMI_FPT_TYPE_PDI_USER) {
+				if (aved) {
+					json_append_member(row, "status", json_mknull());
+				} else if (part->type == AMI_FPT_TYPE_PDI_USER) {
 					if (part->user.powerup_error == 0)
 						json_append_member(row, "status", json_mkstring("Not Loaded"));
 					else if (part->user.powerup_error == 1)
@@ -764,6 +779,7 @@ static int populate_partition_values(ami_device *dev, void *values,
 		return EXIT_FAILURE;
 
 	uint8_t *boot_device = (uint8_t*)data;
+	bool aved = is_aved_card(dev);
 
 	while (i < *n_rows) {
 		if (ami_prog_get_fpt_partition(dev, *boot_device, i, &part) != AMI_STATUS_OK) {
@@ -777,7 +793,8 @@ static int populate_partition_values(ami_device *dev, void *values,
 					&part,
 					i,
 					((char***)values)[i],
-					*n_fields
+					*n_fields,
+					aved
 				);
 				break;
 
@@ -786,7 +803,8 @@ static int populate_partition_values(ami_device *dev, void *values,
 					&part,
 					i,
 					(JsonNode*)values,
-					*n_fields
+					*n_fields,
+					aved
 				);
 				break;
 

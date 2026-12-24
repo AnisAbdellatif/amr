@@ -25,6 +25,14 @@
 #include "md5.h"
 
 /*****************************************************************************/
+/* Defines                                                                   */
+/*****************************************************************************/
+
+/* Bytes per progress event: the driver's PDI chunk size for each kind of card */
+#define PDI_EVENT_BYTES_AMR	(6144 * 1024)
+#define PDI_EVENT_BYTES_AVED	(32 * 1024)
+
+/*****************************************************************************/
 /* Private functions                                                         */
 /*****************************************************************************/
 
@@ -61,8 +69,9 @@ static int read_file(const char *fname, uint8_t **buf, uint32_t *size)
 		goto close;
 	}
 
+	/* `size` and the driver's payload have 32 bits, do not flash a cut file */
 	offset = ftell(fp);
-	if (offset == AMI_LINUX_STATUS_ERROR) {
+	if ((offset < 0) || ((uint64_t)offset > UINT32_MAX)) {
 		ret = AMI_API_ERROR(AMI_ERROR_EIO);
 		goto close;
 	}
@@ -126,6 +135,15 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 	if (!dev || !path)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
+	if ((dev->base == AMI_BASE_AVED) &&
+	    ((partition == AMI_IOC_PDI_PROGRAM_MAGIC) ||
+	     (partition == AMI_IOC_PDI_APU_PROGRAM_MAGIC) ||
+	     (partition == AMI_IOC_PDI_RPU_PROGRAM_MAGIC)))
+		return AMI_API_ERROR_M(
+			AMI_ERROR_ENOTSUP,
+			"AVED cards cannot program a PDI without flashing it"
+		);
+
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;  /* last error is set by ami_open_cdev */
 
@@ -145,6 +163,8 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 
 		if (progress_handler) {
 			progress.bytes_to_write = img_size;
+			evt_data.chunk_bytes = (dev->base == AMI_BASE_AVED) ?
+				PDI_EVENT_BYTES_AVED : PDI_EVENT_BYTES_AMR;
 
 			if (ami_watch_driver_events(&evt_data, progress_handler, (void*)&progress) == AMI_STATUS_OK)
 				payload.efd = evt_data.efd;
@@ -236,9 +256,11 @@ int ami_prog_update_fpt(ami_device *dev, const char *path, uint8_t boot_device,
 /*
  * Set the device boot partition, with the lock held.
  *
- * FW triggers a full system POR via XilPM after selecting the partition.
- * The POR brings down the PCIe link, so every PF on the slot must be
- * removed from the PCI tree before the link goes down.  Sequence:
+ * On an AVED card the ioctl only selects the partition and a hot reset loads it.
+ *
+ * On an AMR card, FW triggers a full system POR via XilPM after selecting the
+ * partition. The POR brings down the PCIe link, so every PF on the slot must
+ * be removed from the PCI tree before the link goes down.  Sequence:
  *   1. Issue the ioctl (tells FW to select partition + trigger POR)
  *   2. Release our device handle (closes cdev fd)
  *   3. Remove all PFs from the PCI tree via sysfs
@@ -286,6 +308,10 @@ static int device_boot(struct ami_device **dev, uint32_t partition)
 			errno,
 			strerror(errno)
 		);
+
+	/* No POR on an AVED card, the hot reset loads the selected partition */
+	if ((*dev)->base == AMI_BASE_AVED)
+		return ami_dev_hot_reset(dev);
 
 	/* Ioctl succeeded - POR is imminent. Release our device handle. */
 	ami_dev_delete(dev);
@@ -462,6 +488,12 @@ int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 
 	if (!dev || !partition)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	if (dev->base == AMI_BASE_AVED)
+		return AMI_API_ERROR_M(
+			AMI_ERROR_ENOTSUP,
+			"AVED cards cannot change a partition entry"
+		);
 
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */

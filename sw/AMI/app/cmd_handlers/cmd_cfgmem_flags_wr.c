@@ -169,6 +169,12 @@ static int do_cmd_cfgmem_flags_wr(struct app_option *options, int num_args, char
 		return AMI_STATUS_ERROR;
 	}
 
+	if (is_aved_card(dev)) {
+		APP_ERROR("not supported on AVED cards");
+		ami_dev_delete(&dev);
+		return EXIT_FAILURE;
+	}
+
 	ami_dev_get_pci_bdf(dev, &bdf);
 
 	printf(

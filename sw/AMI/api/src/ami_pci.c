@@ -184,6 +184,46 @@ bool ami_pci_bound(const struct ami_pci_addr *addr, const char *driver)
 }
 
 /*
+ * Find out if a device is an AVED or an AMR card.
+ */
+int ami_pci_base(const struct ami_pci_addr *addr, enum ami_base *base)
+{
+	char name[AMI_PCI_NAME_MAX] = { 0 };
+	char path[PCI_PATH_MAX] = { 0 };
+	char buf[16] = { 0 };
+	ssize_t len = 0;
+	int fd = AMI_INVALID_FD;
+
+	ami_pci_name(addr, name);
+	snprintf(path, PCI_PATH_MAX, SYSFS_PCI_DEVICES "/%s/base", name);
+
+	fd = open(path, O_RDONLY);
+
+	if (fd == AMI_INVALID_FD) {
+		if (errno != ENOENT)
+			return AMI_API_ERROR_M(AMI_ERROR_EBADF, "%s: %s", path, strerror(errno));
+
+		*base = AMI_BASE_AMR;
+		return AMI_STATUS_OK;
+	}
+
+	len = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+
+	if (len < 0)
+		return AMI_API_ERROR_M(AMI_ERROR_EIO, "%s", path);
+
+	if (strcmp(buf, "aved\n") == 0)
+		*base = AMI_BASE_AVED;
+	else if (strcmp(buf, "amr\n") == 0)
+		*base = AMI_BASE_AMR;
+	else
+		return AMI_API_ERROR_M(AMI_ERROR_EFMT, "%s", path);
+
+	return AMI_STATUS_OK;
+}
+
+/*
  * Find devices in the PCI tree.
  */
 int ami_pci_find(const struct ami_pci_addr *match, const char *driver,

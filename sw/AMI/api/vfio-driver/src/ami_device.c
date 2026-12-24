@@ -758,6 +758,17 @@ int ami_open_cdev(ami_device *dev)
 			if (ret != GCQ_ERRORS_NONE) {
 				static bool gcq_open_warned;
 
+				if (ret == GCQ_ERRORS_NOT_SUPPORTED) {
+					gcq_userspace_destroy_context(dev->gcq_ctx);
+					dev->gcq_ctx = NULL;
+					gcq_userspace_deinit();
+					return AMI_API_ERROR_M(
+						AMI_ERROR_ENOTSUP,
+						"%s is not an AMR card, AVED cards need the kernel driver",
+						bdf_str
+					);
+				}
+
 				/* Suppress verbose errors for quick_open (overview/enumeration) */
 				if (!dev->quick_open && !gcq_open_warned) {
 					gcq_open_warned = true;
@@ -1990,6 +2001,18 @@ int ami_dev_get_pci_bdf(ami_device *dev, uint16_t *bdf)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	*bdf = dev->bdf;
+	return AMI_STATUS_OK;
+}
+
+/*
+ * Get the base of the card. Others than AMR cards cannot be opened here.
+ */
+int ami_dev_get_base(ami_device *dev, const char **name)
+{
+	if (!dev || !name)
+		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	*name = "amr";
 	return AMI_STATUS_OK;
 }
 

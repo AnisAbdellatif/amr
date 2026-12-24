@@ -62,6 +62,7 @@ add_executable(test_ami_reset
 	test_ami_reset.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_device.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_mem_access.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_pci.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_program.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/md5.c
@@ -122,6 +123,39 @@ target_link_libraries(test_vfio_gcq
 
 add_test(NAME test_vfio_gcq
 	COMMAND test_vfio_gcq
+	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
+)
+
+# test_vfio_open
+
+add_executable(test_vfio_open
+	test_vfio_open.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/gcq_userspace.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_gcq_common.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_sdr.c
+)
+
+target_compile_definitions(test_vfio_open PRIVATE AMI_USERSPACE_DRIVER_ONLY)
+
+target_include_directories(test_vfio_open PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/include
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src
+	${CMAKE_CURRENT_SOURCE_DIR}/../include
+	${CMAKE_CURRENT_SOURCE_DIR}/../src
+	${CMAKE_CURRENT_SOURCE_DIR}/../../ext/CMocka/include
+)
+
+target_link_libraries(test_vfio_open
+	cmocka
+	pthread
+	-Wl,--wrap=open
+	-Wl,--wrap=fopen
+	-Wl,--wrap=mmap
+	-Wl,--wrap=munmap
+)
+
+add_test(NAME test_vfio_open
+	COMMAND test_vfio_open
 	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
 )
 
@@ -309,6 +343,7 @@ if (COVERAGE_ENABLE)
 		test_ami_device.c
 		test_ami_reset.c
 		test_vfio_gcq.c
+		test_vfio_open.c
 		test_vfio_reset.c
 		test_ami_mem_access.c
 		test_ami_program.c
@@ -323,6 +358,7 @@ if (COVERAGE_ENABLE)
 			test_ami_device
 			test_ami_reset
 			test_vfio_gcq
+			test_vfio_open
 			test_vfio_reset
 			test_ami_mem_access
 			test_ami_program

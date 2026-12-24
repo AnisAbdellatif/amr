@@ -13,6 +13,22 @@ See:
 * https://www.kernel.org/doc/html/v4.10/process/coding-style.html
 * https://www.kernel.org/doc/html/next/doc-guide/kernel-doc.html
 
+## Supported cards
+AMI works with Alveo V80 cards based on AMR and with those based on AVED. The driver finds out which one it is and shows
+it as `amr` or `aved` in the file `base` of the PCI device, for example `/sys/bus/pci/devices/0000:c1:00.0/base`. The
+API and `ami_tool` read this file; if it does not exist (older driver), they take the card for an AMR card.
+Applications can call `ami_dev_get_base()`.
+
+On an AVED card:
+
+* `cfgmem_flags_rd`, `cfgmem_flags_wr` and `pdi_program` are not supported and end with an error. In the API,
+  `ami_prog_set_fpt_partition()`, `ami_prog_pdi()`, `ami_prog_pdi_apu()` and `ami_prog_pdi_rpu()` fail with `ENOTSUP`.
+* `cfgmem_info` shows `N/A` (JSON: `null`) for the MD5 sum, the size of the PDI, the power-up load and the status.
+* `device_boot` selects the partition and then does a hot reset, and `reload` leaves the other functions of the card alone.
+* The VFIO build of the API (`DRIVER_PROFILE=userspace`) does not support the card. Use the kernel driver.
+
+**NOTE:** The support for both kinds of cards in one build has only been tested without a card so far.
+
 ## Building
 
 AMI is built using standard Makefiles for the API and command line app. For the driver, a kernel Makefile is used.

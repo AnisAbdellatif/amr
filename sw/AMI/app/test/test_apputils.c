@@ -16,6 +16,8 @@
 
 #include "apputils.h"
 
+static const char *card_base = "amr";
+
 /* Referenced by apputils.c but not exercised here. */
 struct app_option* find_app_option(const int val, struct app_option *options)
 {
@@ -25,6 +27,32 @@ struct app_option* find_app_option(const int val, struct app_option *options)
 int ami_dev_get_state(ami_device *dev, char buf[AMI_DEV_STATE_SIZE])
 {
 	return AMI_STATUS_ERROR;
+}
+
+int ami_dev_get_base(ami_device *dev, const char **name)
+{
+	*name = card_base;
+	return AMI_STATUS_OK;
+}
+
+static void test_calc_copy_time(void **state)
+{
+	ami_device *dev = (ami_device*)&card_base;
+
+	/* For an AMR card: 10396 ms per 4 MiB. */
+	card_base = "amr";
+	assert_int_equal(calc_copy_time(dev, 0), 1);
+	assert_int_equal(calc_copy_time(dev, 1), 11);
+	assert_int_equal(calc_copy_time(dev, 4 * 1024 * 1024), 11);
+	assert_int_equal(calc_copy_time(dev, 4 * 1024 * 1024 + 1), 21);
+	assert_int_equal(calc_copy_time(dev, 128 * 1024 * 1024), 333);
+
+	/* For an AVED card: 800 ms per 32 KiB. */
+	card_base = "aved";
+	assert_int_equal(calc_copy_time(dev, 0), 1);
+	assert_int_equal(calc_copy_time(dev, 32 * 1024), 1);
+	assert_int_equal(calc_copy_time(dev, 32 * 1024 + 1), 2);
+	assert_int_equal(calc_copy_time(dev, 128 * 1024 * 1024), 3277);
 }
 
 static void test_parse_number(void **state)
@@ -177,6 +205,7 @@ static void test_format_mfg_date(void **state)
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
+		cmocka_unit_test(test_calc_copy_time),
 		cmocka_unit_test(test_parse_number),
 		cmocka_unit_test(test_read_hex_data),
 		cmocka_unit_test(test_snapshot_file),

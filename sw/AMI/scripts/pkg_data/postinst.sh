@@ -247,10 +247,7 @@ elif [ "${MOD_NAME}" = "libami" ]; then
     mkdir -p /usr/local/lib/
     install -m 755 build/libami.so "/usr/local/lib/libami.so.${VERSION_MAJOR}.${VERSION_MINOR}.0"
     ln -sf "/usr/local/lib/libami.so.${VERSION_MAJOR}.${VERSION_MINOR}.0" /usr/local/lib/libami.so
-
-    echo "Installing headers"
-    mkdir -p /usr/local/include/ami
-    cp -f "/usr/src/${MOD_NAME}-${MOD_VER_STR}/api/include"/*.h /usr/local/include/ami/
+    make clean
 
     ldconfig
 
@@ -276,6 +273,8 @@ else
     make clean
     make
     install -m 755 build/ami_tool /usr/local/bin/
+    make clean
+    make -C ../api clean
 
     if [ "${DRIVER_PROFILE}" = "userspace" ]; then
         # VFIO-specific setup: recovery tools, udev rules, systemd service

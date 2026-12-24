@@ -356,6 +356,7 @@ def main(args):
 
         # Define package content paths
         config['pkg']['usr_include_dir'] = 'usr/include/' + config['pkg']['name'] + '/api'
+        config['pkg']['local_include_dir'] = 'usr/local/include/ami'
         config['pkg']['usr_include_h']   = [f'{config["pkg"]["usr_include_dir"]}/{os.path.basename(f)}' for f in api_headers]
         config['pkg']['usr_lib_dir']     = 'usr/local/lib/'
         config['pkg']['usr_src_dir']     = 'usr/src/' + config['pkg']['name'] + '-' + config['pkg']['version']
@@ -426,9 +427,11 @@ def main(args):
                 SPEC_FILE += ['install -m 0644 ' + file + ' %{buildroot}/' + file]
 
             SPEC_FILE += ['mkdir -p %{buildroot}/' + config['pkg']['usr_include_dir']]
+            SPEC_FILE += ['mkdir -p %{buildroot}/' + config['pkg']['local_include_dir']]
 
             for file in config['pkg']['usr_include_h']:
                 SPEC_FILE += ['install -m 0644 ' + file  + ' %{buildroot}/' + file]
+                SPEC_FILE += ['install -m 0644 ' + file + ' %{buildroot}/' + config['pkg']['local_include_dir'] + '/']
 
             SPEC_FILE += ['mkdir -p %{buildroot}/' + config['pkg']['pkg_cfg_dir']]
             SPEC_FILE += ['install -m 0644 ' + config['pkg']['pkg_cfg_pc'] + ' %{buildroot}/' + config['pkg']['pkg_cfg_pc']]
@@ -446,6 +449,7 @@ def main(args):
             SPEC_FILE += ['%defattr(-,root,root)']
             SPEC_FILE += ['/' + config['pkg']['usr_src_dir']]
             SPEC_FILE += ['/' + config['pkg']['usr_include_dir']]
+            SPEC_FILE += ['/' + config['pkg']['local_include_dir']]
             SPEC_FILE += ['/' + config['pkg']['pkg_cfg_pc']]
             SPEC_FILE += ['']
             SPEC_FILE += ['%changelog' ]
@@ -558,6 +562,8 @@ def main(args):
             if src_dest['dst'] != '':
                 dst = abspath(join(dst, src_dest['dst']).replace('api/api', 'api'))
             copy_source_file('GPKG-31', src, dst)
+            if config['system']['dist_id'] in DIST_DEB:
+                copy_source_file('GPKG-31', src, join(dest_base, config['pkg']['local_include_dir']))
             check_file_exists('GPKG-05', abspath(join(dst, os.path.basename(src))))
 
 

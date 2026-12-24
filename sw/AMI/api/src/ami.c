@@ -39,7 +39,7 @@
 #define MAX_ERROR_CTXT_STR	(256)
 #define MAX_ERROR_STR		(MAX_ERROR_DEFAULT_STR + MAX_ERROR_CTXT_STR)
 
-#define EVENT_POLL_FDS		(1)
+#define EVENT_POLL_FDS		(2)  /* driver events, stop request */
 #define EVENT_POLL_TIMEOUT_MS	(1000)
 
 #define MSEC_TO_SEC(msec)	(msec / 1000)
@@ -89,8 +89,10 @@ static void *ami_event_thread(void *data)
 	struct ami_event_data *d = NULL;
 	struct ami_pdi_progress *p = NULL;
 
-	struct pollfd mypoll = { 0 };
+	struct pollfd mypoll[EVENT_POLL_FDS] = { 0 };
 	uint64_t efd_ctr = 0;
+	bool stop = false;
+	int ready = 0;
 	uint64_t chunk_size = PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER;
 	enum ami_event_status status = AMI_EVENT_STATUS_TIMEOUT;
 
@@ -104,17 +106,34 @@ static void *ami_event_thread(void *data)
 	if (!d->callback)
 		return NULL;
 
-	mypoll.fd = d->efd;
-	mypoll.events = POLLIN;
+	mypoll[0].fd = d->efd;
+	mypoll[0].events = POLLIN;
+	mypoll[1].fd = d->stop_fd;
+	mypoll[1].events = POLLIN;
 
-	while (!d->quit) {
-		if (poll(&mypoll, EVENT_POLL_FDS, EVENT_POLL_TIMEOUT_MS)) {
-			if (read(d->efd, &efd_ctr, sizeof(uint64_t)) == sizeof(uint64_t))
-				status = AMI_EVENT_STATUS_OK;
-			else
-				status = AMI_EVENT_STATUS_READ_ERROR;
-		} else {
+	while (!stop) {
+		ready = poll(mypoll, EVENT_POLL_FDS, EVENT_POLL_TIMEOUT_MS);
+
+		if (ready < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+
+		stop = (mypoll[1].revents != 0);
+		efd_ctr = 0;
+
+		/* The driver may have signalled just before the stop request: read once more */
+		if (((mypoll[0].revents & POLLIN) || stop) &&
+				(read(d->efd, &efd_ctr, sizeof(uint64_t)) == sizeof(uint64_t))) {
+			status = AMI_EVENT_STATUS_OK;
+		} else if (stop) {
+			break;
+		} else if (!ready) {
 			status = AMI_EVENT_STATUS_TIMEOUT;
+		} else {
+			status = AMI_EVENT_STATUS_READ_ERROR;
+			stop = true;  /* broken descriptor, polling it again would spin */
 		}
 
 		if (kernel_version_cmp("6.8.0") >= 0) {
@@ -414,6 +433,7 @@ int ami_watch_driver_events(struct ami_event_data *event_data,
 {
 	int ret = AMI_LINUX_STATUS_ERROR;
 	int efd = AMI_INVALID_FD;
+	int stop_fd = AMI_INVALID_FD;
 
 	/* callback must be given */
 	if (!event_data || !callback)
@@ -424,11 +444,16 @@ int ami_watch_driver_events(struct ami_event_data *event_data,
 	event_data->thread_created = false;
 
 	/* Setup eventfd */
-	if ((efd = eventfd(0, 0)) == AMI_INVALID_FD)
+	if ((efd = eventfd(0, EFD_NONBLOCK)) == AMI_INVALID_FD)
 		return AMI_API_ERROR(AMI_ERROR_EBADF);
 
+	if ((stop_fd = eventfd(0, 0)) == AMI_INVALID_FD) {
+		close(efd);
+		return AMI_API_ERROR(AMI_ERROR_EBADF);
+	}
+
 	/* Initialise thread data */
-	event_data->quit = false;
+	event_data->stop_fd = stop_fd;
 	event_data->callback = callback;
 	event_data->callback_data = data;
 	event_data->efd = efd;
@@ -443,6 +468,7 @@ int ami_watch_driver_events(struct ami_event_data *event_data,
 
 	if (ret) {
 		close(efd);
+		close(stop_fd);
 		event_data->efd = AMI_INVALID_FD;
 		return AMI_API_ERROR(AMI_ERROR_ERET);
 	}
@@ -459,10 +485,11 @@ int ami_stop_watching_events(struct ami_event_data *event_data)
 	if (!event_data)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	/* The descriptor is only open while the thread exists */
+	/* The descriptors are only open while the thread exists */
 	if (event_data->thread_created) {
-		event_data->quit = true;
+		eventfd_write(event_data->stop_fd, 1);
 		pthread_join(event_data->event_thread, NULL);
+		close(event_data->stop_fd);
 		close(event_data->efd);
 		event_data->efd = AMI_INVALID_FD;
 		event_data->thread_created = false;

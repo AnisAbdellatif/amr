@@ -14,6 +14,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/resource.h>
+#include <sys/eventfd.h>
+#include <time.h>
 
 /* Test includes */
 #include "test_harness.h"
@@ -336,8 +338,16 @@ void test_fail_ami_parse_bdf(void **state)
 	);
 }
 
+/* Callback calls and counter total; only read after the watcher has been joined */
+static int event_calls = 0;
+static uint64_t event_total = 0;
+
 static void count_events(enum ami_event_status status, uint64_t ctr, void *data)
 {
+	event_calls++;
+
+	if (status == AMI_EVENT_STATUS_OK)
+		event_total += ctr;
 }
 
 void test_fail_ami_watch_driver_events(void **state)
@@ -365,6 +375,31 @@ void test_fail_ami_watch_driver_events(void **state)
 	assert_int_equal(fcntl(STDIN_FILENO, F_GETFD), ret);
 }
 
+void test_happy_ami_stop_watching_events(void **state)
+{
+	struct ami_event_data evt = { 0 };
+	struct timespec start = { 0 };
+	struct timespec end = { 0 };
+
+	/* Happy path - stops at once and without a callback when nothing happened */
+	event_calls = 0;
+	event_total = 0;
+	assert_int_equal(ami_watch_driver_events(&evt, count_events, NULL), AMI_STATUS_OK);
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
+	clock_gettime(CLOCK_MONOTONIC, &end);
+	assert_in_range((end.tv_sec - start.tv_sec) * 1000 +
+		(end.tv_nsec - start.tv_nsec) / 1000000, 0, 500);
+	assert_int_equal(event_calls, 0);
+	assert_int_equal(evt.efd, AMI_INVALID_FD);
+
+	/* Happy path - events signalled just before the stop are still delivered */
+	assert_int_equal(ami_watch_driver_events(&evt, count_events, NULL), AMI_STATUS_OK);
+	assert_int_equal(eventfd_write(evt.efd, 3), 0);
+	assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
+	assert_int_equal(event_calls, 1);
+}
+
 /*****************************************************************************/
 
 int main(void)
@@ -381,6 +416,7 @@ int main(void)
 		cmocka_unit_test(test_happy_ami_parse_bdf),
 		cmocka_unit_test(test_fail_ami_parse_bdf),
 		cmocka_unit_test(test_fail_ami_watch_driver_events),
+		cmocka_unit_test(test_happy_ami_stop_watching_events),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

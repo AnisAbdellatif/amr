@@ -64,7 +64,7 @@ enum ami_error {
 /**
  * struct ami_event_data - internal data for event handlers
  * @efd: event file descriptor to watch
- * @quit: boolean indicating if the thread should stop
+ * @stop_fd: event file descriptor which wakes the thread and tells it to stop
  * @thread_created: boolean indicating if the thread has been created
  * @event_thread: the thread reference
  * @callback_data: data to be passed into the user-provided callback
@@ -72,7 +72,7 @@ enum ami_error {
  */
 struct ami_event_data {
 	int                  efd;
-	bool                 quit;
+	int                  stop_fd;
 	bool                 thread_created;
 	pthread_t            event_thread;
 	void                *callback_data;

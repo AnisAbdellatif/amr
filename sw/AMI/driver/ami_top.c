@@ -482,8 +482,11 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	mutex_lock(&pf_dev_lock);
 	minor = idr_alloc(&pf_dev_idr, pf_dev, DEFAULT_CDEV_BASEMINOR + 1,
 		MINORMASK + 1, GFP_KERNEL);
-	if (minor >= 0)
+	if (minor >= 0) {
+		/* The 'devices' attribute may show the number from now on. */
+		pf_dev->cdev.cdev_num = MKDEV(MAJOR(driver_dev.cdev_num), minor);
 		pf_dev->enabled = true;
+	}
 	mutex_unlock(&pf_dev_lock);
 
 	if (minor < 0) {

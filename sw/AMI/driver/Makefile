@@ -17,6 +17,7 @@ $(TARGET_MODULE)-objs += ami_sysfs.o
 $(TARGET_MODULE)-objs += ami_program.o
 $(TARGET_MODULE)-objs += amc_proxy.o
 $(TARGET_MODULE)-objs += ami_gcq.o
+$(TARGET_MODULE)-objs += ami_base.o
 
 CFLAGS       :=
 # $(PWD) is not updated by "make -C"; kbuild sets $(src) when it re-reads this file

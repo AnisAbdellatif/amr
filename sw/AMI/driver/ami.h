@@ -10,6 +10,8 @@
 
 #include <linux/printk.h>
 
+#include "ami_base.h"
+
 /* Meta Information */
 #define MDL_VERSION	"3.1.0"
 #define MDL_DESCRIPTION	"Adapative Management Interface (AMI) is used " \
@@ -44,7 +46,6 @@ extern bool ami_debug_enabled;
 #define MAP_ENTRY_STR_LEN 64
 
 #define XILINX_ENDPOINT_NAME_SIZE	30
-#define MD5_SIZE			16
 
 typedef struct {
 	bool		found;

@@ -299,6 +299,27 @@ add_test(NAME test_ami
 	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
 )
 
+# test_ami_base.c test setup
+
+add_executable(test_ami_base
+	test_ami_base.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../../driver/ami_base.c
+)
+
+target_include_directories(test_ami_base PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/../../driver
+	${CMAKE_CURRENT_SOURCE_DIR}/../../ext/CMocka/include
+)
+
+target_link_libraries(test_ami_base
+	cmocka
+)
+
+add_test(NAME test_ami_base
+	COMMAND test_ami_base
+	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
+)
+
 # unit test coverage setup
 
 if (COVERAGE_ENABLE)
@@ -314,6 +335,7 @@ if (COVERAGE_ENABLE)
 		test_ami_program.c
 		test_ami_sensor.c
 		test_ami.c
+		test_ami_base.c
 	)
 
 	SETUP_TARGET_FOR_COVERAGE_LCOV(
@@ -328,5 +350,6 @@ if (COVERAGE_ENABLE)
 			test_ami_program
 			test_ami_sensor
 			test_ami
+			test_ami_base
 	)
 endif()

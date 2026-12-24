@@ -12,6 +12,7 @@
 #include <linux/pci.h>
 
 #include "ami.h"
+#include "ami_base.h"
 #include "ami_pcie.h"
 #include "amc_proxy.h"
 
@@ -486,24 +487,6 @@ struct fpt_header {
 };
 
 /**
- * struct fpt_partition - A single flash partition.
- * @type: Partition type
- * @base_addr: Partition base address
- * @size: Partition size
- * @pdi_md5: MD5 checksum of the pdi file
- * @pdi_size: Size of the pdi file
- * @flags: Partition flags
- */
-struct fpt_partition {
-	uint32_t type;
-	uint32_t base_addr;
-	uint32_t size;
-	uint8_t  pdi_md5[MD5_SIZE];
-	uint32_t pdi_size;
-	uint32_t flags;
-};
-
-/**
  * struct fpt_record - The flash partition table (FPT) record containing header and partitions.
  * @hdr: FPT header
  * @partition: List of partitions
@@ -591,79 +574,6 @@ struct sdr_repo {
 		struct fpt_record	fpt;
 		struct bd_info_record	*bd_info;
 	};
-};
-
-/**
- * struct amc_ring_buffer - Stores ring buffer information - part of the partition table.
- * @ring_buf_off:    the offset of gcq ring buffer initialized by gcq server
- * @ring_buf_len:    the length of gcq ring buffer initialized by gcq server
- */
-struct amc_ring_buffer {
-	uint32_t	ring_buf_off;
-	uint32_t	ring_buf_len;
-};
-
-/**
- * struct amc_status - Stores AMC status information - part of the partition table.
- * @amc_status_off:     the offset of amc device status
- * @amc_status_len:     the length of amc device status
- */
-struct amc_status {
-	uint32_t	amc_status_off;
-	uint32_t	amc_status_len;
-};
-
-/**
- * struct amc_uuid - Stores AMC UUID information - part of the partition table.
- * @amc_uuid_off:     the offset of amc device status
- * @amc_uuid_len:     the length of amc device status
- */
-struct amc_uuid {
-	uint32_t	amc_uuid_off;
-	uint32_t	amc_uuid_len;
-};
-
-/**
- * struct amc_log_msg - Stores AMC logs and information - part of the partition table.
- * @log_msg_index:      the current index of ring buffer log
- * @log_msg_buf_off:    the offset of dbg log
- * @log_msg_buf_len:    the length of dbg log
- */
-struct amc_log_msg {
-	uint32_t	log_msg_index;
-	uint32_t	log_msg_buf_off;
-	uint32_t	log_msg_buf_len;
-};
-
-/**
- * struct amc_data - Stores AMC status information - part of the partition table.
- * @amc_data_start:     the offset of data buffer started
- * @amc_data_end:       the offset of data buffer ended
- */
-struct amc_data {
-	uint32_t	amc_data_start;
-	uint32_t	amc_data_end;
-};
-
-/**
- * struct amc_shared_mem - sGCQ memory partition table, should be positioned at shared memory offset 0,
- *     and initialized by AMC software on RPU device.
- * We use the memory partition table for sharing info between host and RPU.
- * Including:
- * @amc_magic_no:       magic number.
- * @amc_ring_buf:       ring buffer struct.
- * @amc_status:         amc status struct.
- * @amc_uuid:           amc uuid struct.
- * @amc_log_msg:        amc log struct.
- * @amc_data:           amc data struct.
- */
-struct amc_shared_mem {
-	uint32_t		amc_magic_no;
-	struct amc_ring_buffer	ring_buf;
-	struct amc_status	status;
-	struct amc_uuid		uuid;
-	struct amc_log_msg	log_msg;
-	struct amc_data		data;
 };
 
 /**

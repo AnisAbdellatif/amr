@@ -806,6 +806,11 @@ uint32_t gcq_open(void *pvFWIf)
 		}
 		if (GCQ_ERRORS_NONE == xRet) {
 			GCQ_DEBUG("Attached ok!\r\n");
+		} else {
+			/* The caller doesn't close a handle that failed to open */
+			gcq_deinitialise(pxGCQInstance);
+			kfree(pxGCQInstance);
+			pxCfg->pvGCQInstance = NULL;
 		}
 	}
 

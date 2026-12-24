@@ -184,7 +184,20 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		return -ENODEV;
 	}
 
-	/* Check device state */
+	/* Acquire semaphore */
+	if (down_interruptible(&(pf_dev->ioctl_sema)))
+		return -ERESTARTSYS;
+
+	/*
+	 * Check device state. This must be done with the semaphore held because
+	 * the state may change while we wait for another command to finish.
+	 */
+	if ((pf_dev->state == PF_DEV_STATE_INIT) ||
+	    (pf_dev->state == PF_DEV_STATE_SHUTDOWN)) {
+		ret = -EPERM;
+		goto done;
+	}
+
 	switch (cmd) {
 		/* READY, MISSING_INFO or COMPAT only */
 		case AMI_IOC_DOWNLOAD_PDI:
@@ -196,21 +209,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 					break;
 
 				default:
-					return -EPERM;
-			}
-			break;
-
-		/* Any state except INIT and SHUTDOWN */
-		case AMI_IOC_READ_BAR:
-		case AMI_IOC_WRITE_BAR:
-		case AMI_IOC_APP_SETUP:
-			switch (pf_dev->state) {
-				case PF_DEV_STATE_INIT:
-				case PF_DEV_STATE_SHUTDOWN:
-					return -EPERM;
-
-				default:
-					break;
+					ret = -EPERM;
+					goto done;
 			}
 			break;
 
@@ -232,17 +232,15 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 					break;
 
 				default:
-					return -EPERM;
+					ret = -EPERM;
+					goto done;
 			}
 			break;
 
+		/* Any state except INIT and SHUTDOWN */
 		default:
 			break;
 	}
-
-	/* Acquire semaphore */
-	if (down_interruptible(&(pf_dev->ioctl_sema)))
-		return -ERESTARTSYS;
 
 	if (pf_dev->state == PF_DEV_STATE_COMPAT)
 		PR_WARN("Performing IOCTL request in compatibility mode - "

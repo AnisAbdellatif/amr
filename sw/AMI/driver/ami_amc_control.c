@@ -564,13 +564,15 @@ static void release_amc_log_page_sema(struct amc_control_ctxt *amc_ctrl_ctxt)
  * amc_shared_mem_size() - Get the size of AMC shared memory.
  * @amc_ctrl_ctxt: AMC data struct instance.
  *
+ * The AMC sets the end offset to the first byte behind the data.
+ *
  * Return: Shared memory size or 0.
  */
 static inline size_t amc_shared_mem_size(struct amc_control_ctxt *amc_ctrl_ctxt)
 {
 	if (amc_ctrl_ctxt)
 		return amc_ctrl_ctxt->amc_shared_mem.data.amc_data_end -
-		       amc_ctrl_ctxt->amc_shared_mem.data.amc_data_start + 1;
+		       amc_ctrl_ctxt->amc_shared_mem.data.amc_data_start;
 
 	return 0;
 }
@@ -650,30 +652,49 @@ static void release_gcq_data(struct amc_control_ctxt *amc_ctrl_ctxt)
 }
 
 /**
+ * gcq_payload_in_range() - check that a payload is inside the shared data memory.
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ * @offset: the offset, relative to the start of the shared memory.
+ * @len: the length.
+ *
+ * Return: true if the whole payload is inside.
+ */
+static bool gcq_payload_in_range(struct amc_control_ctxt *amc_ctrl_ctxt, uint32_t offset, size_t len)
+{
+	struct amc_data *data = &amc_ctrl_ctxt->amc_shared_mem.data;
+
+	return (offset >= data->amc_data_start) &&
+	       (offset <= data->amc_data_end) &&
+	       (len <= data->amc_data_end - offset);
+}
+
+/**
  * memcpy_gcq_payload_from_device() - copy data from shared memory.
  * @amc_ctrl_ctxt: AMC data struct instance.
  * @offset: the offset.
  * @dst: the destination address.
  * @len: the length.
  *
- * Return: None.
+ * Return: 0 or negative error code.
  */
-static void memcpy_gcq_payload_from_device(struct amc_control_ctxt	*amc_ctrl_ctxt,
-					   uint32_t			offset,
-					   void				*dst,
-					   size_t			len)
+static int memcpy_gcq_payload_from_device(struct amc_control_ctxt	*amc_ctrl_ctxt,
+					  uint32_t			offset,
+					  void				*dst,
+					  size_t			len)
 {
 	if (!amc_ctrl_ctxt || !dst)
-		return;
+		return -EINVAL;
 
-	if ((offset + len) > amc_shared_mem_size(amc_ctrl_ctxt)) {
+	if (!gcq_payload_in_range(amc_ctrl_ctxt, offset, len)) {
 		AMI_ERR(amc_ctrl_ctxt, "Shared memory read access outside of range");
-		return;
+		return -EMSGSIZE;
 	}
 
 	memcpy_fromio(dst,
 		      (void __iomem *)(amc_ctrl_ctxt->gcq_payload_base_virt_addr + offset),
 		      len);
+
+	return SUCCESS;
 }
 
 /**
@@ -683,19 +704,19 @@ static void memcpy_gcq_payload_from_device(struct amc_control_ctxt	*amc_ctrl_ctx
  * @data: the data pointer.
  * @len: the length.
  *
- * Return: None.
+ * Return: 0 or negative error code.
  */
-static void memcpy_gcq_payload_to_device(struct amc_control_ctxt	*amc_ctrl_ctxt,
-					 uint32_t			offset,
-					 const void			*data,
-					 size_t				len)
+static int memcpy_gcq_payload_to_device(struct amc_control_ctxt	*amc_ctrl_ctxt,
+					uint32_t			offset,
+					const void			*data,
+					size_t				len)
 {
 	if (!amc_ctrl_ctxt || !data)
-		return;
+		return -EINVAL;
 
-	if ((offset + len) > amc_shared_mem_size(amc_ctrl_ctxt)) {
+	if (!gcq_payload_in_range(amc_ctrl_ctxt, offset, len)) {
 		AMI_ERR(amc_ctrl_ctxt, "Shared memory write access outside of range");
-		return;
+		return -EMSGSIZE;
 	}
 
 	memcpy_toio(
@@ -703,6 +724,8 @@ static void memcpy_gcq_payload_to_device(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		data,
 		len
 	);
+
+	return SUCCESS;
 }
 
 /**
@@ -1421,18 +1444,21 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				payload_size,
 				length);
 			if (length < payload_size) {
-				AMI_WARN(amc_ctrl_ctxt,
+				AMI_ERR(amc_ctrl_ctxt,
 					"Data request length is %d but allocated length is %d",
 					payload_size,
 					length);
-				payload_size = length;
+				ret = -EMSGSIZE;
+				goto done;
 			}
 
 			/* Copy payload data to address */
-			memcpy_gcq_payload_to_device(amc_ctrl_ctxt,
+			ret = memcpy_gcq_payload_to_device(amc_ctrl_ctxt,
 							payload_address,
 							data_buf,
 							payload_size);
+			if (ret)
+				goto done;
 			break;
 
 		case AMC_CMD_ID_SENSOR:
@@ -1446,11 +1472,12 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 			payload_size = data_size;
 			if (length < payload_size) {
-				AMI_WARN(amc_ctrl_ctxt,
+				AMI_ERR(amc_ctrl_ctxt,
 					"Sensor request length is %d but allocated length is %d",
 					payload_size,
 					length);
-				payload_size = length;
+				ret = -EMSGSIZE;
+				goto done;
 			}
 
 			/* Sensor request ID */
@@ -1493,13 +1520,16 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				payload_size,
 				length);
 			if (length < payload_size) {
-				AMI_WARN(amc_ctrl_ctxt,
+				AMI_ERR(amc_ctrl_ctxt,
 					"Data request length is %d but allocated length is %d",
 					payload_size,
 					length);
-				payload_size = length;
+				ret = -EMSGSIZE;
+				goto done;
 			}
-			memcpy_gcq_payload_to_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+			ret = memcpy_gcq_payload_to_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+			if (ret)
+				goto done;
 		}
 		break;
 
@@ -1521,11 +1551,12 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				payload_size,
 				length);
 			if (length < payload_size) {
-				AMI_WARN(amc_ctrl_ctxt,
+				AMI_ERR(amc_ctrl_ctxt,
 					"Data request length is %d but allocated length is %d",
 					payload_size,
 					length);
-				payload_size = length;
+				ret = -EMSGSIZE;
+				goto done;
 			}
 
 			/* Check if we need to copy the payload data */
@@ -1542,9 +1573,12 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				break;
 			}
 
-			if (req_type == AMC_PROXY_CMD_RW_REQUEST_WRITE)
+			if (req_type == AMC_PROXY_CMD_RW_REQUEST_WRITE) {
 				/* Copy payload data to address */
-				memcpy_gcq_payload_to_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+				ret = memcpy_gcq_payload_to_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+				if (ret)
+					goto done;
+			}
 		}
 		break;
 
@@ -1795,7 +1829,7 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		case AMC_CMD_ID_SENSOR:
 			ret = amc_proxy_get_response_sensor(amc_proxy_cmd);
 			if (!ret)
-				memcpy_gcq_payload_from_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+				ret = memcpy_gcq_payload_from_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
 			break;
 
 		case AMC_CMD_ID_DOWNLOAD_PDI:
@@ -1822,14 +1856,14 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			ret = amc_proxy_get_response_eeprom_read_write(amc_proxy_cmd);
 			if (!ret)
 				if (EEPROM_GET_TYPE(flags) == AMC_PROXY_CMD_RW_REQUEST_READ)
-					memcpy_gcq_payload_from_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+					ret = memcpy_gcq_payload_from_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
 			break;
 
 		case AMC_CMD_ID_MODULE_READ_WRITE:
 			ret = amc_proxy_get_response_module_read_write(amc_proxy_cmd);
 			if (!ret)
 				if (MODULE_RW_TYPE(flags) == AMC_PROXY_CMD_RW_REQUEST_READ)
-					memcpy_gcq_payload_from_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
+					ret = memcpy_gcq_payload_from_device(amc_ctrl_ctxt, payload_address, data_buf, payload_size);
 			break;
 
 		case AMC_CMD_ID_DEBUG_VERBOSITY:

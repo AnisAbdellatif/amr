@@ -792,13 +792,13 @@ static ssize_t temp_average_show(struct device *dev, struct device_attribute *da
 	pf_dev = dev_get_drvdata(dev);
 	sensor_da = to_sensor_dev_attr_2(da);
 
+	mutex_lock(&pf_dev->sensor_lock);
 	ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
 			SENSOR_ATTR_UNIT_MOD, sensor_da->index, &unit_mod);
-	if (ret)
-		return ret;
-
-	ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
-		SENSOR_ATTR_AVERAGE, sensor_da->index, &value);
+	if (!ret)
+		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
+			SENSOR_ATTR_AVERAGE, sensor_da->index, &value);
+	mutex_unlock(&pf_dev->sensor_lock);
 	if (ret)
 		return ret;
 
@@ -876,8 +876,10 @@ static ssize_t sensor_status_show(struct device *dev, struct device_attribute *d
 	pf_dev = dev_get_drvdata(dev);
 	sensor_da = to_sensor_dev_attr_2(da);
 
+	mutex_lock(&pf_dev->sensor_lock);
 	ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
 		SENSOR_ATTR_STATUS, sensor_da->index, &status);
+	mutex_unlock(&pf_dev->sensor_lock);
 	if (ret)
 		return ret;
 
@@ -1048,12 +1050,15 @@ static ssize_t sensor_label_show(struct device *dev, struct device_attribute *da
 	pf_dev = dev_get_drvdata(dev);
 	sensor_da = to_sensor_dev_attr_2(da);
 
+	/* The label points into the cache, so print it under the lock. */
+	mutex_lock(&pf_dev->sensor_lock);
 	ret = get_sensor_value(pf_dev,(enum ami_sensor_type)sensor_da->nr,
 		SENSOR_ATTR_LABEL, sensor_da->index, &label_addr);
-	if (ret)
-		return ret;
+	if (!ret)
+		ret = snprintf(buf, PAGE_SIZE, "%s\n", (char *)label_addr);
+	mutex_unlock(&pf_dev->sensor_lock);
 
-	return snprintf(buf, PAGE_SIZE, "%s\n", (char *)label_addr);
+	return ret;
 }
 static SENSOR_DEVICE_ATTR_2(temp1_label,  0, sensor_label_show, NULL, SENSOR_TYPE_TEMP,     0);
 static SENSOR_DEVICE_ATTR_2(temp2_label,  0, sensor_label_show, NULL, SENSOR_TYPE_TEMP,     1);
@@ -1212,19 +1217,18 @@ static const struct attribute_group *extra_groups[] = {
 };
 
 /*
- * Read a sensor value.
+ * Refresh and read a sensor value. The caller must hold `sensor_lock`.
+ * `over_limit` is set if the applications using the device must be signalled.
  */
-int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
-	u32 attr, int channel, long *val, char *status, bool *fresh)
+static int read_sensor_val_locked(struct pf_dev_struct *pf_dev,
+	enum hwmon_sensor_types type, u32 attr, int channel, long *val,
+	char *status, bool *fresh, bool *over_limit)
 {
 	int ret = 0;
 	long value = 0;
 	long mapped_value = 0;
 	enum ami_sensor_attribute ami_attr = SENSOR_ATTR_INVALID;
 	long unit_mod = SENSOR_UNIT_MOD_NONE;
-
-	if (!pf_dev || !val)
-		return -EINVAL;
 
 	/* Handle chip config */
 	if (type == hwmon_chip) {
@@ -1329,12 +1333,8 @@ int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
 			 */
 			if ((!crit_err && crit && (value >= crit) &&
 			     (sensor_status == SENSOR_PRESENT_AND_VALID)) ||
-			    (!fatal_err && fatal && (value >= fatal))) {
-				DEV_CRIT_WARN(pf_dev->pci,
-					"Sensor reading over critical threshold - killing all applications"
-				);
-				kill_pf_dev_apps(pf_dev, SIGBUS);
-			}
+			    (!fatal_err && fatal && (value >= fatal)))
+				*over_limit = true;
 		}
 
 		/*
@@ -1373,6 +1373,34 @@ int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
 		}
 	}
 	break;
+	}
+
+	return ret;
+}
+
+/*
+ * Read a sensor value.
+ */
+int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
+	u32 attr, int channel, long *val, char *status, bool *fresh)
+{
+	int ret = 0;
+	bool over_limit = false;
+
+	if (!pf_dev || !val)
+		return -EINVAL;
+
+	mutex_lock(&pf_dev->sensor_lock);
+	ret = read_sensor_val_locked(pf_dev, type, attr, channel, val, status,
+		fresh, &over_limit);
+	mutex_unlock(&pf_dev->sensor_lock);
+
+	/* Signalling takes `app_lock`, so do it without `sensor_lock`. */
+	if (over_limit) {
+		DEV_CRIT_WARN(pf_dev->pci,
+			"Sensor reading over critical threshold - killing all applications"
+		);
+		kill_pf_dev_apps(pf_dev, SIGBUS);
 	}
 
 	return ret;

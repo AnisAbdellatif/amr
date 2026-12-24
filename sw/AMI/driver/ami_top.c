@@ -271,6 +271,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	sema_init(&pf_dev->ioctl_sema, 1);
 	sema_init(&pf_dev->remove_sema, 0);  /* init to 0 so we can block in the remove callback */
 	mutex_init(&pf_dev->app_lock);
+	mutex_init(&pf_dev->sensor_lock);
 	kref_init(&pf_dev->refcount);
 	INIT_LIST_HEAD(&pf_dev->apps);
 

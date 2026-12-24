@@ -781,8 +781,10 @@ int update_sdr(struct pf_dev_struct *pf_dev, enum gcq_sdr_repo_type repo_type)
 	ret = get_sdr(pf_dev->amc_ctrl_ctxt, repo_type, new_repo);
 
 	if (!ret) {
+		mutex_lock(&pf_dev->sensor_lock);
 		delete_repo_records(pf_dev, repo);
 		memcpy(repo, new_repo, sizeof(struct sdr_repo));
+		mutex_unlock(&pf_dev->sensor_lock);
 	}
 
 	kfree(new_repo);
@@ -1008,14 +1010,15 @@ done:
 	return ret;
 }
 
-/* CG TODO: Add mutex */
-
 /**
  * read_sensors() - Wrapper function around `get_all_sensors` which has the
  *                   added option of not reading sensors unless they are "stale".
  * @pf_dev: Pointer to top level PCI data struct.
  * @gcq_cmd: The CMD code to submit; used to populate payload fields.
  * @fresh: boolean indicating if the value came from the cache or over sGCQ
+ *
+ * The caller must hold `sensor_lock`; this also applies to the
+ * `read_*_sensors` functions below.
  *
  * Return: 0 or negative error code.
  */
@@ -1174,6 +1177,7 @@ int read_power_sensors(struct pf_dev_struct *pf_dev, bool *fresh)
  */
 int read_fpt_hdr(struct pf_dev_struct *pf_dev, uint8_t boot_device, struct fpt_header *hdr)
 {
+	int ret = 0;
 	struct sdr_repo *repo = NULL;
 
 	if (!pf_dev || !hdr || boot_device >= AMI_AMC_BOOT_DEVICE_MAX)
@@ -1187,8 +1191,12 @@ int read_fpt_hdr(struct pf_dev_struct *pf_dev, uint8_t boot_device, struct fpt_h
 	if (!repo)
 		return -EINVAL;
 
-	if (!(repo->num_records))
-		return -ENODATA;
+	mutex_lock(&pf_dev->sensor_lock);
+
+	if (!(repo->num_records)) {
+		ret = -ENODATA;
+		goto unlock;
+	}
 
 	switch (boot_device) {
 		case AMI_AMC_BOOT_DEVICE_PRIMARY:
@@ -1200,11 +1208,13 @@ int read_fpt_hdr(struct pf_dev_struct *pf_dev, uint8_t boot_device, struct fpt_h
 			break;
 
 		default:
-			return -EINVAL;
+			ret = -EINVAL;
 			break;
 	}
 
-	return 0;
+unlock:
+	mutex_unlock(&pf_dev->sensor_lock);
+	return ret;
 }
 
 /*
@@ -1223,6 +1233,7 @@ int read_fpt_partition(struct pf_dev_struct	*pf_dev,
 			uint32_t		partition_id,
 			struct fpt_partition	*partition)
 {
+	int ret = 0;
 	struct sdr_repo *repo = NULL;
 
 	if (!pf_dev || !partition || (boot_device >= AMI_AMC_BOOT_DEVICE_MAX))
@@ -1234,36 +1245,40 @@ int read_fpt_partition(struct pf_dev_struct	*pf_dev,
 	if (!repo)
 		return -EINVAL;
 
-	if (!repo->num_records)
-		return -ENODATA;
+	mutex_lock(&pf_dev->sensor_lock);
+
+	if (!repo->num_records) {
+		ret = -ENODATA;
+		goto unlock;
+	}
 
 	switch (boot_device) {
 		case AMI_AMC_BOOT_DEVICE_PRIMARY:
 			if (partition_id > (repo->fpt.hdr_primary.num_entries - 1))
-				return -EINVAL;
-
-			if (repo->fpt.partition_primary == NULL)
-				return -ENODATA;
-
-			*partition = repo->fpt.partition_primary[partition_id];
+				ret = -EINVAL;
+			else if (repo->fpt.partition_primary == NULL)
+				ret = -ENODATA;
+			else
+				*partition = repo->fpt.partition_primary[partition_id];
 			break;
 
 		case AMI_AMC_BOOT_DEVICE_SECONDARY:
 			if (partition_id > (repo->fpt.hdr_secondary.num_entries - 1))
-				return -EINVAL;
-
-			if (repo->fpt.partition_secondary == NULL)
-				return -ENODATA;
-
-			*partition = repo->fpt.partition_secondary[partition_id];
+				ret = -EINVAL;
+			else if (repo->fpt.partition_secondary == NULL)
+				ret = -ENODATA;
+			else
+				*partition = repo->fpt.partition_secondary[partition_id];
 			break;
 
 		default:
-			return -EINVAL;
+			ret = -EINVAL;
 			break;
 	}
 
-	return 0;
+unlock:
+	mutex_unlock(&pf_dev->sensor_lock);
+	return ret;
 }
 
 /*
@@ -1277,6 +1292,7 @@ int read_fpt_partition(struct pf_dev_struct	*pf_dev,
  */
 int read_board_info(struct pf_dev_struct *pf_dev, struct bd_info_record *bd_info)
 {
+	int ret = 0;
 	struct sdr_repo *repo = NULL;
 
 	if (!pf_dev || !bd_info)
@@ -1289,9 +1305,13 @@ int read_board_info(struct pf_dev_struct *pf_dev, struct bd_info_record *bd_info
 	if (!repo)
 		return -EINVAL;
 
-	if (!(repo->num_records))
-		return -ENODATA;
+	mutex_lock(&pf_dev->sensor_lock);
 
-	*bd_info = *repo->bd_info;
-	return 0;
+	if (!(repo->num_records))
+		ret = -ENODATA;
+	else
+		*bd_info = *repo->bd_info;
+
+	mutex_unlock(&pf_dev->sensor_lock);
+	return ret;
 }

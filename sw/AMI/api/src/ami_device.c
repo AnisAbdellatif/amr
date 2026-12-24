@@ -86,6 +86,21 @@ static int get_new_device_handle(ami_device **new_dev, const struct ami_pci_addr
 	bool with_sensors);
 
 /**
+ * bring_back() - Bring a card back into the PCI tree after it was removed.
+ * @dev: Device handle; replaced by a new one if it was deleted (may be NULL).
+ * @addr: PCI address of the device.
+ * @funcs: All functions of the card.
+ * @n_funcs: Number of functions.
+ * @with_sensors: Did the old handle have sensor data?
+ * @ret: Result of the reset so far; if it is an error, it is also the result
+ *   of this function, and the last error stays the one that belongs to it.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
+ */
+static int bring_back(ami_device **dev, const struct ami_pci_addr *addr,
+	const struct ami_pci_addr *funcs, int n_funcs, bool with_sensors, int ret);
+
+/**
  * do_app_setup() - Utility function to execute an app setup IOCTL.
  * @dev: Device handle.
  * @arg: Type of setup action to perform.
@@ -160,6 +175,23 @@ static int get_new_device_handle(ami_device **new_dev, const struct ami_pci_addr
 		if (!with_sensors || ((ret = ami_sensor_discover(dev)) == AMI_STATUS_OK))
 			*new_dev = dev;
 	}
+
+	return ret;
+}
+
+/*
+ * Bring a card back into the PCI tree after it was removed.
+ */
+static int bring_back(ami_device **dev, const struct ami_pci_addr *addr,
+	const struct ami_pci_addr *funcs, int n_funcs, bool with_sensors, int ret)
+{
+	struct ami_error_state err = { 0 };
+
+	ami_save_error(&err);
+	ret = ami_keep_first(ret, ami_pci_rescan_wait(funcs, n_funcs), &err);
+
+	if (dev && !(*dev))
+		ret = ami_keep_first(ret, get_new_device_handle(dev, addr, with_sensors), &err);
 
 	return ret;
 }
@@ -562,7 +594,6 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf)
 	int n_funcs = 0;
 	int n_removed = 0;
 	bool has_sensors = false;
-	int ret2 = AMI_STATUS_ERROR;
 
 	/* Only `bdf` or `dev` may be specified (not both); *dev must be non-NULL */
 	if ((bdf && dev) || (!dev && !bdf) || (dev && (!(*dev))))
@@ -582,25 +613,15 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf)
 	/* siblings first (e.g. QDMA at .1), so none keeps a stale binding */
 	ret = ami_pci_remove_siblings(&addr, funcs, n_funcs, &n_removed);
 
-	if (dev)
-		ami_dev_delete(dev);
+	if (ret == AMI_STATUS_OK) {
+		if (dev)
+			ami_dev_delete(dev);
 
-	if (ret == AMI_STATUS_OK)
 		ret = ami_pci_remove(&addr);
-
-	/* whatever happened, do not leave a function out of the tree */
-	ret2 = ami_pci_rescan_wait(funcs, n_funcs);
-	if (ret == AMI_STATUS_OK)
-		ret = ret2;
-
-	/* Check if we need to update the device handle. */
-	if (dev) {
-		ret2 = get_new_device_handle(dev, &addr, has_sensors);
-		if (ret == AMI_STATUS_OK)
-			ret = ret2;
 	}
 
-	return ret;
+	/* whatever happened, do not leave a function out of the tree */
+	return bring_back(dev, &addr, funcs, n_funcs, has_sensors, ret);
 }
 
 /*
@@ -614,7 +635,6 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf)
 int ami_dev_hot_reset(ami_device **dev)
 {
 	int ret = AMI_STATUS_ERROR;
-	int ret2 = AMI_STATUS_ERROR;
 	char config_path[AMI_SYSFS_PATH_MAX] = { 0 };
 	int config = AMI_INVALID_FD;
 	char port[AMI_PCI_NAME_MAX] = { 0 };
@@ -623,7 +643,6 @@ int ami_dev_hot_reset(ami_device **dev)
 	struct ami_pci_addr funcs[AMI_PCI_FUNCS_MAX] = { 0 };
 	int n_funcs = 0;
 	int n_removed = 0;
-	bool removed = false;
 
 	/* Store data so we can restore the handle later. */
 	struct ami_pci_addr addr = { 0 };
@@ -663,46 +682,25 @@ int ami_dev_hot_reset(ami_device **dev)
 	 * back with the new image.
 	 */
 	ret = ami_pci_remove_siblings(&addr, funcs, n_funcs, &n_removed);
-	removed = (n_removed > 0);
-
-	if (ret)
-		goto recover;
 
 	/* Remove device */
-	ami_dev_delete(dev);
-	ret = ami_pci_remove(&addr);
-	removed = true;
-	if (ret)
-		goto recover;
+	if (ret == AMI_STATUS_OK) {
+		ami_dev_delete(dev);
+		ret = ami_pci_remove(&addr);
+	}
 
 	/* The PDI reloads here */
-	if ((ret = ami_pci_bus_reset(config)) != AMI_STATUS_OK)
-		goto recover;
+	if (ret == AMI_STATUS_OK)
+		ret = ami_pci_bus_reset(config);
 
 	/* Finished with the config */
 	close(config);
-	config = AMI_INVALID_FD;
 
-	/* Rescan bus, until every function removed above is back */
-	ret = ami_pci_rescan_wait(funcs, n_funcs);
+	/* Nothing was touched yet */
+	if (*dev && (n_removed == 0))
+		return ret;
 
-	/* Update handle */
-	ret2 = get_new_device_handle(dev, &addr, has_sensors);
-	return ret ? ret : ret2;
-
-recover:
-	if (config != AMI_INVALID_FD)
-		close(config);
-
-	if (removed) {
-		ami_pci_rescan_wait(funcs, n_funcs);
-
-		/* the handle was deleted before the device was removed */
-		if (!(*dev))
-			get_new_device_handle(dev, &addr, has_sensors);
-	}
-
-	return ret;
+	return bring_back(dev, &addr, funcs, n_funcs, has_sensors, ret);
 }
 
 /*

@@ -10,6 +10,8 @@
 
 /* Standard includes */
 #include <pthread.h>
+#include <stdio.h>
+#include <string.h>
 
 /* Public API includes */
 #include "ami.h"  /* Used by other internal headers. */
@@ -79,6 +81,16 @@ struct ami_event_data {
 	ami_event_handler    callback;
 };
 
+/**
+ * struct ami_error_state - a copy of the last error
+ * @err: error code
+ * @msg: error string
+ */
+struct ami_error_state {
+	enum ami_error  err;
+	char            msg[512];
+};
+
 /*****************************************************************************/
 /* Global variables                                                          */
 /*****************************************************************************/
@@ -123,6 +135,46 @@ int ami_msleep(long msec);
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
  */
 int ami_set_last_error(enum ami_error err, const char *ctxt, ...);
+
+/**
+ * ami_save_error() - Copy the last error, to restore it after a clean-up.
+ * @state: Variable to store the copy.
+ */
+static inline void ami_save_error(struct ami_error_state *state)
+{
+	state->err = ami_last_error;
+	snprintf(state->msg, sizeof(state->msg), "%s", ami_get_last_error());
+}
+
+/**
+ * ami_restore_error() - Make a saved error the last error again.
+ * @state: Copy made by `ami_save_error`.
+ */
+static inline void ami_restore_error(const struct ami_error_state *state)
+{
+	ami_last_error = state->err;
+	/* the string came from this very buffer, so it fits */
+	strcpy((char*)ami_get_last_error(), state->msg);
+}
+
+/**
+ * ami_keep_first() - Combine the results of two steps, keeping the first error.
+ * @first: Result so far; if it is an error, @state holds the last error for it.
+ * @next: Result of the step that was just done.
+ * @state: Copy of the last error for the combined result.
+ *
+ * Return: @first if it is an error, @next otherwise.
+ */
+static inline int ami_keep_first(int first, int next, struct ami_error_state *state)
+{
+	if (first != AMI_STATUS_OK) {
+		ami_restore_error(state);
+		return first;
+	}
+
+	ami_save_error(state);
+	return next;
+}
 
 /**
  * ami_watch_driver_events() - Begin watching driver events

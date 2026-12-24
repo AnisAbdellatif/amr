@@ -59,6 +59,15 @@ int __wrap_ami_get_driver_version(struct ami_version *ami_version)
 	return (int)mock();
 }
 
+volatile enum ami_error ami_last_error = AMI_ERROR_NONE;
+
+const char *ami_get_last_error(void)
+{
+	static char str[1] = { 0 };
+
+	return str;
+}
+
 int __wrap_ami_set_last_error(enum ami_error err, const char *ctxt, ...)
 {
 	check_expected(err);

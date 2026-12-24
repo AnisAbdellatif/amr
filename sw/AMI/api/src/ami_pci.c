@@ -311,7 +311,8 @@ int ami_pci_rescan_wait(const struct ami_pci_addr *funcs, int n)
 	int ret = ami_pci_rescan();
 	long waited = 0;
 
-	for (;;) {
+	/* without a rescan nothing comes back, so there is nothing to wait for */
+	while (ret == AMI_STATUS_OK) {
 		bool all = true;
 
 		for (int i = 0; i < n && all; i++) {
@@ -335,6 +336,8 @@ int ami_pci_rescan_wait(const struct ami_pci_addr *funcs, int n)
 		if (waited % RESCAN_RETRY_MS == 0)
 			ret = ami_pci_rescan();
 	}
+
+	return ret;
 }
 
 /*

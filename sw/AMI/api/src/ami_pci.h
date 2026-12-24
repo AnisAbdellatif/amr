@@ -168,7 +168,7 @@ int ami_pci_rescan(void);
  *
  * A device can take a while to answer after a reset, so a single rescan may
  * miss it: rescan, then wait up to RESCAN_WAIT_MS for all of them to appear,
- * rescanning again every RESCAN_RETRY_MS.
+ * rescanning again every RESCAN_RETRY_MS. A rescan that fails ends the wait.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
  */

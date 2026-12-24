@@ -611,6 +611,35 @@ void test_reload(void **state)
 	assert_string_equal(events, "-0000:c1:00.1 rescan");
 }
 
+/* Without a rescan nothing comes back, so do not wait for it. */
+void test_rescan_error(void **state)
+{
+	ami_device *dev = find("c1:00.0");
+
+	fail_write = "/rescan";
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_non_null(strstr(ami_get_last_error(), "ami_pci_rescan"));
+	assert_string_equal(events, REMOVED);
+	assert_int_equal(slept, 0);
+	assert_null(dev);
+}
+
+/* A later error does not hide the one that broke the reset. */
+void test_first_error(void **state)
+{
+	ami_device *dev = NULL;
+
+	assert_int_equal(ami_dev_bringup("c1:00.0", &dev), AMI_STATUS_OK);
+	fail_write = "/config";
+	fail_sensors = true;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_non_null(strstr(ami_get_last_error(), "bridge_ctl_access"));
+	assert_string_equal(events, REMOVED " rescan");
+	ami_dev_delete(&dev);
+}
+
 /* A scan cut short may have missed a function, so nothing may be removed. */
 void test_scan_error(void **state)
 {
@@ -693,6 +722,8 @@ int main(void)
 		RESET_TEST(test_domain),
 		RESET_TEST(test_two_domains),
 		RESET_TEST(test_reload),
+		RESET_TEST(test_rescan_error),
+		RESET_TEST(test_first_error),
 		RESET_TEST(test_scan_error),
 		RESET_TEST(test_hot_reset),
 		RESET_TEST(test_hot_reset_errors),

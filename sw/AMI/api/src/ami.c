@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <stdarg.h>
+#include <ctype.h>
 #include <poll.h>
 #include <time.h>
 #include <sys/eventfd.h>
@@ -205,10 +206,19 @@ int ami_convert_num(const char *buf, int base, long *out)
 	errno = 0;  /* For error checking */
 	result = strtol(buf, &end, base);
 
-	if ((errno == 0) && (*end != 0)) {
-		*out = result;
-		ret = AMI_STATUS_OK;
+	if ((errno == 0) && (end != buf)) {
+		/* sysfs values end with a newline */
+		while (isspace((unsigned char)*end))
+			end++;
+
+		if (*end == 0) {
+			*out = result;
+			ret = AMI_STATUS_OK;
+		}
 	}
+
+	if (ret != AMI_STATUS_OK)
+		ret = AMI_API_ERROR(AMI_ERROR_EFMT);
 
 	return ret;
 }

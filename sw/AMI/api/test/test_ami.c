@@ -157,6 +157,13 @@ void test_happy_convert_num(void **state)
 		AMI_STATUS_OK
 	);
 	assert_int_equal(num, 16);
+
+	/* Happy path - no trailing newline */
+	assert_int_equal(
+		ami_convert_num("-123", 10, &num),
+		AMI_STATUS_OK
+	);
+	assert_int_equal(num, -123);
 }
 
 void test_fail_convert_num(void **state)
@@ -176,6 +183,21 @@ void test_fail_convert_num(void **state)
 		AMI_STATUS_ERROR
 	);
 	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+}
+
+void test_fail_convert_num_format(void **state)
+{
+	const char *bad[] = { "", "\n", "unknown\n", "123junk", "99999999999999999999\n" };
+	long num = 7;
+	int i = 0;
+
+	/* Failure path - not a number, or out of range */
+	for (i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++) {
+		ami_set_last_error(AMI_ERROR_NONE, NULL);
+		assert_int_equal(ami_convert_num(bad[i], 10, &num), AMI_STATUS_ERROR);
+		assert_int_equal(ami_last_error, AMI_ERROR_EFMT);
+		assert_int_equal(num, 7);
+	}
 }
 
 void test_happy_set_last_error(void **state)
@@ -451,6 +473,7 @@ int main(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_happy_convert_num),
 		cmocka_unit_test(test_fail_convert_num),
+		cmocka_unit_test(test_fail_convert_num_format),
 		cmocka_unit_test(test_happy_set_last_error),
 		cmocka_unit_test(test_happy_ami_get_driver_version),
 		cmocka_unit_test(test_fail_ami_get_driver_version),

@@ -535,51 +535,6 @@ enum AMI_PCIE_DEVICE_ID {
 #define PCIE_CAP_LINK_STATUS2_EQUALIZATION_P3_SUC_MASK      0x01
 #define PCIE_CAP_LINK_STATUS2_LINK_EQUALIZATION_REQ_MASK    0x01
 
-#define PCIE_EXT_CAP_BASE_ADDR          0x100
-
-#define PCIE_EXT_CAP_ID_OFFSET          0x00
-#define PCIE_EXT_CAP_VERSION_OFFSET     0x10
-#define PCIE_EXT_CAP_NEXT_OFFSET        0x14
-
-#define PCIE_EXT_CAP_ID_MASK            0xFFFF
-#define PCIE_EXT_CAP_VERSION_MASK       0xF
-#define PCIE_EXT_CAP_NEXT_MASK          0xFFC
-
-#define PCIE_EXT_AER_CAP_HEADER_OFFSET                0x00
-#define PCIE_EXT_AER_UNCOR_ERR_STATUS_OFFSET          0x04
-#define PCIE_EXT_AER_UNCOR_ERR_MASK_OFFSET            0x08
-#define PCIE_EXT_AER_UNCOR_ERR_SEV_OFFSET             0x0C
-#define PCIE_EXT_AER_COR_ERR_STATUS_OFFSET            0x10
-#define PCIE_EXT_AER_COR_ERR_MASK_OFFSET              0x14
-#define PCIE_EXT_AER_ADV_ERR_CAP_CNTRL_OFFSET         0x18
-#define PCIE_EXT_AER_HEADER_LOG_REG_DW1_OFFSET        0x1C
-#define PCIE_EXT_AER_HEADER_LOG_REG_DW2_OFFSET        0x20
-#define PCIE_EXT_AER_HEADER_LOG_REG_DW3_OFFSET        0x24
-#define PCIE_EXT_AER_HEADER_LOG_REG_DW4_OFFSET        0x28
-#define PCIE_EXT_AER_ROOT_ERR_CMD_OFFSET              0x2C
-#define PCIE_EXT_AER_ROOT_ERR_STATUS_OFFSET           0x30
-#define PCIE_EXT_AER_ERR_SRC_ID_OFFSET                0x34
-#define PCIE_EXT_AER_FIRST_TLP_PREFIX_LOG_OFFSET      0x38
-#define PCIE_EXT_AER_SECOND_TLP_PREFIX_LOG_OFFSET     0x3C
-#define PCIE_EXT_AER_THIRD_TLP_PREFIX_LOG_OFFSET      0x40
-#define PCIE_EXT_AER_FOURTH_TLP_PREFIX_LOG_OFFSET     0x44
-
-#define PCIE_EXT_ARI_CAP_OFFSET                       0x04
-#define PCIE_EXT_ARI_CNTRL_OFFSET                     0x06
-
-#define PCIE_EXT_SEC_LINK_CNTRL3_OFFSET               0x04
-#define PCIE_EXT_SEC_LINK_ERR_STATUS_OFFSET           0x08
-
-#define PCIE_EXT_DLF_CAP_OFFSET                       0x04
-
-#define PCIE_EXT_PHY_16_GTS_CAP_OFFSET                              0x04
-#define PCIE_EXT_PHY_16_GTS_CNTRL_OFFSET                            0x08
-#define PCIE_EXT_PHY_16_GTS_STATUS_OFFSET                           0x0C
-#define PCIE_EXT_PHY_16_GTS_LOCAL_PARITY_MISMATCH_STATUS_OFFSET     0x10
-#define PCIE_EXT_PHY_16_GTS_FIRST_PARITY_MISMATCH_STATUS_OFFSET     0x14
-#define PCIE_EXT_PHY_16_GTS_SECOND_PARITY_MISMATCH_STATUS_OFFSET    0x18
-
-#define PCIE_LANE_MARGINING_AT_REC_ID                    0x27
 /*
  * PCI Code and ID Assignment Specification as per Rev 1.1 (Codes not included in pci_regs.h)
  */
@@ -745,78 +700,9 @@ typedef struct {
 	uint8_t			current_pcie_link_width;
 } pcie_cap_struct;
 
-/* Ext cap struct */
-
-typedef struct {
-	uint16_t	id;
-	uint8_t		version;
-	uint16_t	next;
-} pcie_ext_header_struct;
-
-typedef struct {
-	pcie_ext_header_struct	aer_header;
-	uint32_t	aer_uncorrectable_err_status_reg;
-	uint32_t	aer_uncorrectable_err_mask_reg;
-	uint32_t	aer_uncorrectable_err_sev_reg;
-	uint32_t	aer_correctable_err_status_reg;
-	uint32_t	aer_correctable_err_mask_reg;
-	uint32_t	aer_advanced_err_cap_cntrl_reg;
-	uint32_t	aer_header_log_reg[4];
-	uint32_t	aer_root_err_cmd_reg;
-	uint32_t	aer_root_err_status_reg;
-	uint32_t	aer_err_source_id_reg;
-	uint32_t	aer_first_tlp_prefix_log_reg;
-	uint32_t	aer_second_tlp_prefix_log_reg;
-	uint32_t	aer_third_tlp_prefix_log_reg;
-	uint32_t	aer_fourth_tlp_prefix_log_reg;
-} pcie_ext_cap_aer_struct;
-
-typedef struct {
-	pcie_ext_header_struct	ari_header;
-	uint16_t		ari_cap_reg;
-	uint16_t		ari_cntrl_reg;
-} pcie_ext_cap_ari_struct;
-
-typedef struct {
-	pcie_ext_header_struct	secondary_pci_header;
-	uint32_t		secondary_pci_link_cntrl3_reg;
-	uint32_t		secondary_pci_lane_err_status_reg;
-} pcie_ext_cap_secondary_pci_struct;
-
-typedef struct {
-	pcie_ext_header_struct	dlf_header;
-	uint32_t		dlf_cap_reg;
-} pcie_ext_cap_dlf_struct;
-
-typedef struct {
-	pcie_ext_header_struct	phy_16_gts_header;
-	uint32_t	phy_16_gts_cap_reg;
-	uint32_t	phy_16_gts_cntrl_reg;
-	uint32_t	phy_16_gts_status_reg;
-	uint32_t	phy_16_gts_local_parity_mismatch_status_reg;
-	uint32_t	phy_16_gts_first_data_parity_mismatch_status_reg;
-	uint32_t	phy_16_gts_second_data_parity_mismatch_status_reg;
-} pcie_ext_cap_phy_16_gts_struct;
-
-typedef struct {
-	pcie_ext_header_struct lane_mar_rec_header;
-} pcie_ext_cap_lane_mar_rec_struct;
-
-typedef struct {
-	pcie_ext_cap_aer_struct			*aer;
-	pcie_ext_cap_ari_struct			*ari;
-	pcie_ext_cap_secondary_pci_struct	*secondary_pci;
-	pcie_ext_cap_dlf_struct			*dlf;
-	pcie_ext_cap_phy_16_gts_struct		*phy_16_gts;
-	pcie_ext_cap_lane_mar_rec_struct	*lane_mar_rec;
-	bool					vsec_base_addr_found;
-	uint32_t				vsec_base_addr;
-} pcie_ext_cap_struct;
-
 typedef struct {
 	pcie_header_struct	*header;
 	pcie_cap_struct		*cap;
-	pcie_ext_cap_struct	*ext_cap;
 } pcie_config_struct;
 
 
@@ -1433,19 +1319,6 @@ int write_pcie_bar(struct pci_dev *dev, uint8_t bar_idx, uint64_t offset, uint32
 	PCIE_CAP_LINK_STATUS2_LINK_EQUALIZATION_REQ_MASK)
 
 
-/* Extended Capabilities */
-
-#define get_pcie_capability_ext_cap_id(ext_header_read_buf)	\
-	((ext_header_read_buf >> PCIE_EXT_CAP_ID_OFFSET) &	\
-	PCIE_EXT_CAP_ID_MASK)
-#define get_pcie_capability_ext_cap_version(ext_header_read_buf) \
-	((ext_header_read_buf >> PCIE_EXT_CAP_VERSION_OFFSET) & \
-	PCIE_EXT_CAP_VERSION_MASK)
-#define get_pcie_capability_ext_cap_next(ext_header_read_buf) \
-	((ext_header_read_buf >> PCIE_EXT_CAP_NEXT_OFFSET) & \
-	PCIE_EXT_CAP_NEXT_MASK)
-
-
 /* PCIe configuration */
 
 int read_pcie_configuration(struct pci_dev *dev, pcie_config_struct **pcie_config);
@@ -1454,13 +1327,6 @@ int write_pcie_configuration(struct pci_dev *dev);
 bool is_supported_pcie_device_id(uint16_t pcie_device_id);
 
 /* Release */
-void release_pcie_ext_cap_secondary_pci(pcie_ext_cap_secondary_pci_struct **secondary_pci);
-void release_pcie_ext_cap_phy_16_gts(pcie_ext_cap_phy_16_gts_struct **phy_16_gts);
-void release_pcie_ext_cap_lane_mar_rec(pcie_ext_cap_lane_mar_rec_struct **lane_mar_rec);
-void release_pcie_ext_cap_dlf(pcie_ext_cap_dlf_struct **dlf);
-void release_pcie_ext_cap_aer(pcie_ext_cap_aer_struct **aer);
-void release_pcie_ext_cap_ari(pcie_ext_cap_ari_struct **ari);
-void release_pcie_ext_cap(pcie_ext_cap_struct **ext_cap);
 void release_pcie_cap_pwr_mgt(pcie_pwr_mgt_cap_struct **pwr_mgt);
 void release_pcie_cap_msi(pcie_msi_cap_struct **msi);
 void release_pcie_cap_exp(pcie_exp_cap_struct **exp);

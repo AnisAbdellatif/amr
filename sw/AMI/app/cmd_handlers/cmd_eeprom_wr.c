@@ -92,6 +92,7 @@ static int do_cmd_eeprom_wr(struct app_option *options, int num_args, char **arg
 {
 	int ret = EXIT_FAILURE;
 	struct app_option *opt = NULL;
+	struct app_option *device = NULL;
 	ami_device *dev = NULL;
 	uint16_t bdf = 0;
 
@@ -108,18 +109,10 @@ static int do_cmd_eeprom_wr(struct app_option *options, int num_args, char **arg
 	}
 
 	/* device option is required */
-	if (!(opt = find_app_option('d', options))) {
+	if (!(device = find_app_option('d', options))) {
 		APP_USER_ERROR("device not specified", help_msg);
 		return EXIT_FAILURE;
 	}
-
-	/* Find device */
-	if (ami_dev_find(opt->arg, &dev) != AMI_STATUS_OK) {
-		APP_API_ERROR("could not find the requested device");
-		return EXIT_FAILURE;
-	}
-
-	ami_dev_get_pci_bdf(dev, &bdf);
 
 	/* Offset */
 	if (!(opt = find_app_option('a', options))) {
@@ -155,12 +148,27 @@ static int do_cmd_eeprom_wr(struct app_option *options, int num_args, char **arg
 				APP_ERROR("could not read input file");
 				goto done;
 			}
-			num = (uint8_t)n;  /* Restrict the write to a uint8 */
+
+			/* The firmware wraps around to offset 0 past the end */
+			if ((n > UINT8_MAX) || ((offset + n) > APP_EEPROM_SIZE)) {
+				APP_ERROR("input data does not fit in the EEPROM at this offset "
+					"(255 bytes per write at most)");
+				goto done;
+			}
+			num = (uint8_t)n;
 		} else {
 			APP_USER_ERROR("no input data", help_msg);
 			goto done;
 		}
 	}
+
+	/* Find device */
+	if (ami_dev_find(device->arg, &dev) != AMI_STATUS_OK) {
+		APP_API_ERROR("could not find the requested device");
+		goto done;
+	}
+
+	ami_dev_get_pci_bdf(dev, &bdf);
 
 	printf(
 		"Writing the following data to device %02x:%02x.%01x"

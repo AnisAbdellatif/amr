@@ -31,6 +31,7 @@
 #endif
 
 #define APP_INVALID_INDEX	(-1)
+#define APP_EEPROM_SIZE		(256)
 #define APP_CONFIRM_PROMPT	"Are you sure you wish to proceed? [Y/n]: "
 
 

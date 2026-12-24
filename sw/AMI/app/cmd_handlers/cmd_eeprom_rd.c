@@ -139,6 +139,11 @@ static int do_cmd_eeprom_rd(struct app_option *options, int num_args, char **arg
 		num = (uint8_t)value;
 	}
 
+	if ((offset + num) > APP_EEPROM_SIZE) {
+		APP_ERROR("cannot read past the end of the EEPROM");
+		return EXIT_FAILURE;
+	}
+
 	/* Find device */
 	if (ami_dev_find(device->arg, &dev) != AMI_STATUS_OK) {
 		APP_API_ERROR("could not find the requested device");

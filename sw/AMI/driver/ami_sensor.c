@@ -157,6 +157,48 @@ static void copy_bdinfo_field(struct field_info *field, const uint8_t *sdr_buf,
 }
 
 /**
+ * parse_fpt() - Parse the FPT of one boot device from the FPT SDR.
+ * @amc_ctrl_ctxt: Pointer to top level AMC struct.
+ * @sdr_buf: Raw SDR buffer.
+ * @len: Length of the reply in @sdr_buf.
+ * @buf_index: Parse index; advanced past the FPT.
+ * @hdr: FPT header to be populated.
+ * @partitions: Set to the list of partitions.
+ *
+ * Return: 0 or negative error code.
+ */
+static int parse_fpt(struct amc_control_ctxt *amc_ctrl_ctxt, const uint8_t *sdr_buf, int len,
+	int *buf_index, struct fpt_header *hdr, struct fpt_partition **partitions)
+{
+	const struct ami_base *base = amc_ctrl_ctxt->base;
+	int i = 0;
+
+	hdr->version = sdr_buf[(*buf_index)++];
+	hdr->header_size = sdr_buf[(*buf_index)++];
+	hdr->entry_size = sdr_buf[(*buf_index)++];
+	hdr->num_entries = sdr_buf[(*buf_index)++];
+
+	if (!hdr->num_entries)
+		return 0;
+
+	*partitions = devm_kcalloc(&(amc_ctrl_ctxt->pcie_dev->dev), hdr->num_entries,
+				   sizeof(struct fpt_partition), GFP_KERNEL);
+	if (!*partitions)
+		return -ENOMEM;
+
+	for (i = 0; i < hdr->num_entries; i++) {
+		if ((*buf_index > len) ||
+		    ami_base_parse_fpt_record(base, &sdr_buf[*buf_index], len - *buf_index,
+					      &(*partitions)[i]))
+			return -EILSEQ;
+
+		*buf_index += base->fpt_record_len;
+	}
+
+	return 0;
+}
+
+/**
  * parse_sdr() - Parse an SDR from the raw byte buffer.
  * @amc_ctrl_ctxt: Pointer to top level AMC struct.
  * @sdr_buf: Raw data buffer, including header.
@@ -193,109 +235,13 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	if (repo->num_records > 0) {
 		switch (repo->repo_type) {
 		case SDR_TYPE_FPT:
-			/* Parse primary FPT */
-			repo->fpt.hdr_primary.version = sdr_buf[buf_index++];
-			repo->fpt.hdr_primary.header_size = sdr_buf[buf_index++];
-			repo->fpt.hdr_primary.entry_size = sdr_buf[buf_index++];
-			repo->fpt.hdr_primary.num_entries = sdr_buf[buf_index++];
-
-			if (0 < repo->fpt.hdr_primary.num_entries) {
-				repo->fpt.partition_primary = devm_kzalloc(&(amc_ctrl_ctxt->pcie_dev->dev),
-									   repo->fpt.hdr_primary.num_entries *
-									   sizeof(struct fpt_partition),
-									   GFP_KERNEL);
-
-				if (!repo->fpt.partition_primary)
-					return -ENOMEM;
-
-				for (i = 0; i < repo->fpt.hdr_primary.num_entries; i++) {
-					if (buf_index > len)
-						return -EILSEQ;
-
-					/* type */
-					memcpy(&repo->fpt.partition_primary[i].type,
-						&sdr_buf[buf_index],
-						sizeof(repo->fpt.partition_primary[i].type));
-					buf_index += sizeof(repo->fpt.partition_primary[i].type);
-					/* base address */
-					memcpy(&repo->fpt.partition_primary[i].base_addr,
-						&sdr_buf[buf_index],
-						sizeof(repo->fpt.partition_primary[i].base_addr));
-					buf_index += sizeof(repo->fpt.partition_primary[i].base_addr);
-					/* partition size */
-					memcpy(&repo->fpt.partition_primary[i].size,
-						&sdr_buf[buf_index],
-						sizeof(repo->fpt.partition_primary[i].size));
-					buf_index += sizeof(repo->fpt.partition_primary[i].size);
-					/* pdi md5 */
-					memcpy(&repo->fpt.partition_primary[i].pdi_md5,
-						&sdr_buf[buf_index],
-						sizeof(repo->fpt.partition_primary[i].pdi_md5));
-					buf_index += sizeof(repo->fpt.partition_primary[i].pdi_md5);
-					/* pdi size */
-					memcpy(&repo->fpt.partition_primary[i].pdi_size,
-						&sdr_buf[buf_index],
-						sizeof(repo->fpt.partition_primary[i].pdi_size));
-					buf_index += sizeof(repo->fpt.partition_primary[i].pdi_size);
-					/* flags */
-					memcpy(&repo->fpt.partition_primary[i].flags,
-						&sdr_buf[buf_index],
-						sizeof(repo->fpt.partition_primary[i].flags));
-					buf_index += sizeof(repo->fpt.partition_primary[i].flags);
-				}
-			}
-
-			/* Parse secondary FPT */
-			repo->fpt.hdr_secondary.version = sdr_buf[buf_index++];
-			repo->fpt.hdr_secondary.header_size = sdr_buf[buf_index++];
-			repo->fpt.hdr_secondary.entry_size = sdr_buf[buf_index++];
-			repo->fpt.hdr_secondary.num_entries = sdr_buf[buf_index++];
-
-			if (0 < repo->fpt.hdr_secondary.num_entries) {
-				repo->fpt.partition_secondary = devm_kzalloc(&(amc_ctrl_ctxt->pcie_dev->dev),
-									     repo->fpt.hdr_secondary.num_entries *
-									     sizeof(struct fpt_partition),
-									     GFP_KERNEL);
-
-				if (!repo->fpt.partition_secondary)
-					return -ENOMEM;
-
-				for (i = 0; i < repo->fpt.hdr_secondary.num_entries; i++) {
-					if (buf_index > len)
-						return -EILSEQ;
-
-					/* type */
-					memcpy(&repo->fpt.partition_secondary[i].type,
-						&sdr_buf[buf_index],
-						sizeof(repo->fpt.partition_secondary[i].type));
-					buf_index += sizeof(repo->fpt.partition_secondary[i].type);
-					/* base address */
-					memcpy(&repo->fpt.partition_secondary[i].base_addr,
-						&sdr_buf[buf_index],
-						sizeof(repo->fpt.partition_secondary[i].base_addr));
-					buf_index += sizeof(repo->fpt.partition_secondary[i].base_addr);
-					/* partition size */
-					memcpy(&repo->fpt.partition_secondary[i].size,
-						&sdr_buf[buf_index],
-						sizeof(repo->fpt.partition_secondary[i].size));
-					buf_index += sizeof(repo->fpt.partition_secondary[i].size);
-					/* pdi md5 */
-					memcpy(&repo->fpt.partition_secondary[i].pdi_md5,
-						&sdr_buf[buf_index],
-						sizeof(repo->fpt.partition_secondary[i].pdi_md5));
-					buf_index += sizeof(repo->fpt.partition_secondary[i].pdi_md5);
-					/* pdi size */
-					memcpy(&repo->fpt.partition_secondary[i].pdi_size,
-						&sdr_buf[buf_index],
-						sizeof(repo->fpt.partition_secondary[i].pdi_size));
-					buf_index += sizeof(repo->fpt.partition_secondary[i].pdi_size);
-					/* flags */
-					memcpy(&repo->fpt.partition_secondary[i].flags,
-						&sdr_buf[buf_index],
-						sizeof(repo->fpt.partition_secondary[i].flags));
-					buf_index += sizeof(repo->fpt.partition_secondary[i].flags);
-				}
-			}
+			ret = parse_fpt(amc_ctrl_ctxt, sdr_buf, len, &buf_index,
+					&repo->fpt.hdr_primary, &repo->fpt.partition_primary);
+			if (!ret)
+				ret = parse_fpt(amc_ctrl_ctxt, sdr_buf, len, &buf_index,
+						&repo->fpt.hdr_secondary, &repo->fpt.partition_secondary);
+			if (ret)
+				return ret;
 
 			break;
 

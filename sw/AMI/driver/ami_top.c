@@ -43,7 +43,6 @@
 
 /* Limits the length of the ami_debug_enabled input*/
 #define AMI_DEBUG_INPUT_LIMIT	(2)
-#define AMI_NUM_EMPTY_SDR		(2)
 
 /*
  * Sensor discovery immediately following a POR/hot-reset (e.g. triggered by
@@ -516,7 +515,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 
 	/* The user may open the device file as soon as it is created. */
 	if (pf_dev->state == PF_DEV_STATE_INIT) {
-		if (empty_sdr_count > AMI_NUM_EMPTY_SDR)
+		if (empty_sdr_count > pf_dev->base->max_empty_sdr)
 			pf_dev->state = PF_DEV_STATE_MISSING_INFO;
 		else
 			pf_dev->state = PF_DEV_STATE_READY;

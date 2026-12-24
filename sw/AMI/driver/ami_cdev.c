@@ -423,9 +423,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		ret = read_pcie_bar(pf_dev->pci, data.bar_idx,
 			data.offset, data.num, buf);
 
-		if (!ret)
-			ret = copy_to_user((uint32_t*)data.addr, buf,
-				data.num * sizeof(uint32_t));
+		if (!ret && copy_to_user((uint32_t*)data.addr, buf,
+				data.num * sizeof(uint32_t)))
+			ret = -EFAULT;
 
 		kvfree(buf);
 		break;
@@ -520,9 +520,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			&data.fresh
 		);
 
-		if (!ret)
-			ret = copy_to_user((struct ami_ioc_sensor_value*)arg,
-				&data, sizeof(data));
+		if (!ret && copy_to_user((struct ami_ioc_sensor_value*)arg,
+				&data, sizeof(data)))
+			ret = -EFAULT;
 
 		break;
 	}
@@ -545,8 +545,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 				data.hdr_size = hdr.header_size;
 				data.entry_size = hdr.entry_size;
 				data.num_entries = hdr.num_entries;
-				ret = copy_to_user((struct ami_ioc_fpt_hdr_value*)arg,
-				&data, sizeof(data));
+				if (copy_to_user((struct ami_ioc_fpt_hdr_value*)arg,
+						&data, sizeof(data)))
+					ret = -EFAULT;
 		}
 		break;
 	}
@@ -590,10 +591,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			memcpy(&data.pdi_md5, &partition.pdi_md5, sizeof(data.pdi_md5));
 			data.pdi_size = partition.pdi_size;
 			data.flags = partition.flags;
-			ret = copy_to_user((
-				struct ami_ioc_fpt_partition_value*)arg,
-				&data, sizeof(data)
-			);
+			if (copy_to_user((struct ami_ioc_fpt_partition_value*)arg,
+					&data, sizeof(data)))
+				ret = -EFAULT;
 		}
 		break;
 	}
@@ -653,10 +653,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		ret = submit_gcq_command(pf_dev->amc_ctrl_ctxt, GCQ_SUBMIT_CMD_EEPROM_READ_WRITE, eeprom_req_data, buf,
 								data.len);
 
-		if (!ret) {
-			ret = copy_to_user((uint8_t*)data.addr, buf,
-				data.len * sizeof(uint8_t));
-		}
+		if (!ret && copy_to_user((uint8_t*)data.addr, buf,
+				data.len * sizeof(uint8_t)))
+			ret = -EFAULT;
 		kvfree(buf);
 		break;
 	}
@@ -758,10 +757,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			data.len
 		);
 
-		if (!ret) {
-			ret = copy_to_user((uint8_t*)data.addr, buf,
-				data.len * sizeof(uint8_t));
-		}
+		if (!ret && copy_to_user((uint8_t*)data.addr, buf,
+				data.len * sizeof(uint8_t)))
+			ret = -EFAULT;
 		kvfree(buf);
 		break;
 	}

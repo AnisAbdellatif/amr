@@ -177,6 +177,5 @@ void release_endpoints(endpoints_struct **endpoints)
 
 void release_vsec_mem(endpoints_struct **endpoints)
 {
-	if (!endpoints)
-		release_endpoints(endpoints);
+	release_endpoints(endpoints);
 }

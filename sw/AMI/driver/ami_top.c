@@ -392,6 +392,26 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	if (ret)
 		goto delete_data;
 
+	/*
+	 * AVED and AMR cards have the same PCI ID but need other registers and
+	 * commands, and a wrong command may write to the wrong flash device. So
+	 * find out which one this is before any BAR is touched.
+	 */
+	pf_dev->base = ami_base_detect(pci_resource_len(dev, 0));
+	if (!pf_dev->base) {
+		DEV_ERR(dev,
+			"Unknown base design: BAR0 has 0x%llx bytes, expected 0x10000000 (AVED) or 0x800000 (AMR)",
+			(uint64_t)pci_resource_len(dev, 0));
+		ret = -ENODEV;
+		goto delete_data;
+	}
+	if (pf_dev->base->has_vsec) {
+		DEV_ERR(dev, "The %s base design is not supported yet", pf_dev->base->name);
+		ret = -ENODEV;
+		goto delete_data;
+	}
+	DEV_INFO(dev, "Base design: %s", pf_dev->base->name);
+
 	/* Setting PCIE Config */
 	ret = write_pcie_configuration(dev);
 	if (ret)

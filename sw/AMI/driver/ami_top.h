@@ -92,6 +92,7 @@ enum pf_dev_cache_type {
  * struct pf_dev_struct - Top level struct for a PCI device.
  * @state: Current device state.
  * @pci: PCI device struct.
+ * @base: Base design of the card, set before anything else touches it.
  * @pcie_config: PCI specific data
  * @endpoints: PCI endpoints (UUID, sGCQ, etc...)
  * @amc_ctrl_ctxt: AMC data struct.
@@ -129,6 +130,7 @@ enum pf_dev_cache_type {
 struct pf_dev_struct {
 	enum pf_dev_state           state;
 	struct pci_dev             *pci;
+	const struct ami_base      *base;
 	pcie_config_struct         *pcie_config;
 	endpoints_struct           *endpoints;
 	struct amc_control_ctxt    *amc_ctrl_ctxt;  /* Only applicable for PF0 */

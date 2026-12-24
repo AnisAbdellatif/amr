@@ -480,7 +480,8 @@ static umode_t amc_is_visible(const void *data, enum hwmon_sensor_types type,
  * an unsigned long which will be filled with the address of the respective
  * value buffer. This can then be used like any other C string.
  *
- * Return: 0 on success or negative error code.
+ * Return: 0 on success, -ENODEV if the sensor does not exist or another
+ *         negative error code.
  */
 static int get_sensor_value(struct pf_dev_struct *pf_dev, enum ami_sensor_type type,
 	enum ami_sensor_attribute attr, int sid, void *value)
@@ -574,6 +575,8 @@ static int get_sensor_value(struct pf_dev_struct *pf_dev, enum ami_sensor_type t
 			ret = -EINVAL;
 			break;
 		}
+	} else {
+		ret = -ENODEV;
 	}
 
 	return ret;
@@ -791,17 +794,20 @@ static ssize_t temp_average_show(struct device *dev, struct device_attribute *da
 
 	ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
 			SENSOR_ATTR_UNIT_MOD, sensor_da->index, &unit_mod);
+	if (ret)
+		return ret;
 
-	if (!ret) {
-		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
-			SENSOR_ATTR_AVERAGE, sensor_da->index, &value);
+	ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
+		SENSOR_ATTR_AVERAGE, sensor_da->index, &value);
+	if (ret)
+		return ret;
 
-		/* hwmon expects temp in millidegree Celsius (see `read_sensor_val` function) */
-		if (!ret && !convert_milli_units(unit_mod, value, &mapped_value))
-			return sprintf(buf, "%ld\n", mapped_value);
-	}
+	/* hwmon expects temp in millidegree Celsius (see `read_sensor_val` function) */
+	ret = convert_milli_units(unit_mod, value, &mapped_value);
+	if (ret)
+		return ret;
 
-	return 0;
+	return sprintf(buf, "%ld\n", mapped_value);
 }
 static SENSOR_DEVICE_ATTR_2(temp1_average,  0, temp_average_show, NULL, SENSOR_TYPE_TEMP,  0);
 static SENSOR_DEVICE_ATTR_2(temp2_average,  0, temp_average_show, NULL, SENSOR_TYPE_TEMP,  1);
@@ -862,6 +868,7 @@ static ssize_t sensor_status_show(struct device *dev, struct device_attribute *d
 	struct pf_dev_struct *pf_dev = NULL;
 	struct sensor_device_attribute_2 *sensor_da = NULL;
 	long status = 0;
+	int ret = 0;
 
 	if (!dev || !da || !buf)
 		return 0;
@@ -869,8 +876,10 @@ static ssize_t sensor_status_show(struct device *dev, struct device_attribute *d
 	pf_dev = dev_get_drvdata(dev);
 	sensor_da = to_sensor_dev_attr_2(da);
 
-	get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
+	ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
 		SENSOR_ATTR_STATUS, sensor_da->index, &status);
+	if (ret)
+		return ret;
 
 	return sprintf(buf, "%s\n", convert_sensor_status_name_map(status));
 }
@@ -1031,6 +1040,7 @@ static ssize_t sensor_label_show(struct device *dev, struct device_attribute *da
 	struct pf_dev_struct *pf_dev = NULL;
 	struct sensor_device_attribute_2 *sensor_da = NULL;
 	unsigned long label_addr = 0;
+	int ret = 0;
 
 	if (!dev || !da || !buf)
 		return 0;
@@ -1038,13 +1048,12 @@ static ssize_t sensor_label_show(struct device *dev, struct device_attribute *da
 	pf_dev = dev_get_drvdata(dev);
 	sensor_da = to_sensor_dev_attr_2(da);
 
-	get_sensor_value(pf_dev,(enum ami_sensor_type)sensor_da->nr,
+	ret = get_sensor_value(pf_dev,(enum ami_sensor_type)sensor_da->nr,
 		SENSOR_ATTR_LABEL, sensor_da->index, &label_addr);
+	if (ret)
+		return ret;
 
-	if (label_addr)
-		return snprintf(buf, PAGE_SIZE, "%s\n", (char *)label_addr);
-
-	return 0;
+	return snprintf(buf, PAGE_SIZE, "%s\n", (char *)label_addr);
 }
 static SENSOR_DEVICE_ATTR_2(temp1_label,  0, sensor_label_show, NULL, SENSOR_TYPE_TEMP,     0);
 static SENSOR_DEVICE_ATTR_2(temp2_label,  0, sensor_label_show, NULL, SENSOR_TYPE_TEMP,     1);
@@ -1307,7 +1316,8 @@ int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
 			int limit_err = get_sensor_value(pf_dev, to_ami_sensor_type(type),
 				SENSOR_ATTR_CRIT, channel, &limit);
 
-			if (!limit_err && (value >= limit)) {
+			/* A zero limit means no limit was provided. */
+			if (!limit_err && limit && (value >= limit)) {
 				DEV_CRIT_WARN(pf_dev->pci,
 					"Sensor reading over critical threshold - killing all applications"
 				);

@@ -1064,7 +1064,7 @@ static int read_sensors(struct pf_dev_struct	*pf_dev,
 	);
 
 	if (!repo)
-		return -EINVAL;
+		return -ENODEV;
 
 	stamp = jiffies;
 	delta = (long)stamp - (long)repo->last_update;

@@ -22,6 +22,15 @@ static enum AMI_PCIE_DEVICE_ID SUPPORTED_PCIE_DEVICE_ID[] = {
 	AMI_PCIE_DEVICE_ID_RAVE,
 };
 
+const char PCIE_BAR_NAME[NUM_PCIE_BAR][13] = {
+	"bar region 0",
+	"bar region 1",
+	"bar region 2",
+	"bar region 3",
+	"bar region 4",
+	"bar region 5"
+};
+
 
 void get_pcie_bar_info(struct pci_dev *dev, int bar_idx, struct bar_header_struct *bar)
 {
@@ -138,6 +147,8 @@ int read_pcie_config_header(struct pci_dev *dev, pcie_header_struct **header)
 	return SUCCESS;
 
 fail:
+	/* Config reads return PCIBIOS_* codes, which are positive */
+	ret = pcibios_err_to_errno(ret);
 	release_pcie_config_header(header);
 	DEV_ERR(dev, "Failed to read configuration header");
 	return ret;
@@ -160,8 +171,7 @@ static int read_pcie_capabilities(struct pci_dev	*dev,
 	*capabilties = cap;
 	if (!cap) {
 		DEV_ERR(dev, "Unable to allocate kernel memory");
-		ret = -ENOMEM;
-		goto fail;
+		return -ENOMEM;
 	}
 	cap->cap_count = 0;
 
@@ -512,377 +522,13 @@ static int read_pcie_capabilities(struct pci_dev	*dev,
 	return SUCCESS;
 
 fail:
+	/* Config reads return PCIBIOS_* codes, which are positive */
+	ret = pcibios_err_to_errno(ret);
 	release_pcie_cap_pwr_mgt(&cap->pwr_mgt);
 	release_pcie_cap_msi(&cap->msi);
 	release_pcie_cap_exp(&cap->exp);
 	release_pcie_cap(capabilties);
 	DEV_ERR(dev, "Failed to read PCI Capabilities");
-	return ret;
-}
-
-static int read_pcie_ext_capabilities(struct pci_dev *dev, pcie_ext_cap_struct **ext_cap)
-{
-	int ret = 0;
-	uint32_t ext_header_read_buf = 0;
-	uint16_t ext_cap_ptr = PCIE_EXT_CAP_BASE_ADDR;
-	pcie_ext_header_struct current_ext_header = { 0 };
-	pcie_ext_cap_struct *e_cap = NULL;
-
-	if (!dev || !ext_cap)
-		return -EINVAL;
-
-	e_cap = kzalloc(sizeof(pcie_ext_cap_struct), GFP_KERNEL);
-	*ext_cap = e_cap;
-	if (!e_cap) {
-		DEV_ERR(dev, "Unable to allocate kernel memory");
-		ret = -ENOMEM;
-		goto fail;
-	}
-	e_cap->ari = kmalloc(sizeof(pcie_ext_cap_ari_struct), GFP_KERNEL);
-	if (!e_cap->ari) {
-		DEV_ERR(dev, "Unable to allocate kernel memory");
-		ret = -ENOMEM;
-		goto fail;
-	}
-	e_cap->aer = kmalloc(sizeof(pcie_ext_cap_aer_struct), GFP_KERNEL);
-	if (!e_cap->aer) {
-		DEV_ERR(dev, "Unable to allocate kernel memory");
-		ret = -ENOMEM;
-		goto fail;
-	}
-	e_cap->dlf = kmalloc(sizeof(pcie_ext_cap_dlf_struct), GFP_KERNEL);
-	if (!e_cap->dlf) {
-		DEV_ERR(dev, "Unable to allocate kernel memory");
-		ret = -ENOMEM;
-		goto fail;
-	}
-	e_cap->lane_mar_rec = kmalloc(sizeof(pcie_ext_cap_lane_mar_rec_struct),
-					   GFP_KERNEL);
-	if (!e_cap->lane_mar_rec) {
-		DEV_ERR(dev, "Unable to allocate kernel memory");
-		ret = -ENOMEM;
-		goto fail;
-	}
-	e_cap->phy_16_gts = kmalloc(sizeof(pcie_ext_cap_phy_16_gts_struct),
-								GFP_KERNEL);
-	if (!e_cap->phy_16_gts) {
-		DEV_ERR(dev, "Unable to allocate kernel memory");
-		ret = -ENOMEM;
-		goto fail;
-	}
-	e_cap->secondary_pci = kmalloc(sizeof(pcie_ext_cap_secondary_pci_struct),
-								GFP_KERNEL);
-	if (!e_cap->secondary_pci) {
-		DEV_ERR(dev, "Unable to allocate kernel memory");
-		ret = -ENOMEM;
-		goto fail;
-	}
-	e_cap->vsec_base_addr_found = false;
-
-#ifdef VERBOSE_DEBUG
-	pcie_find_supported_ext_caps(dev);
-#endif
-
-	do {
-		ret = pci_read_config_dword(dev, ext_cap_ptr, &ext_header_read_buf);
-		if (ret)
-			goto fail;
-
-		current_ext_header.id = \
-			get_pcie_capability_ext_cap_id(ext_header_read_buf);
-		current_ext_header.version = \
-			get_pcie_capability_ext_cap_version(ext_header_read_buf);
-		current_ext_header.next = \
-			get_pcie_capability_ext_cap_next(ext_header_read_buf); \
-
-		DEV_VDBG(dev, "\t - ID      : 0x%X", current_ext_header.id);
-		DEV_VDBG(dev, "\t - VERSION : 0x%X", current_ext_header.version);
-		DEV_VDBG(dev, "\t - NEXT    : 0x%X", current_ext_header.next);
-
-		switch (get_pcie_capability_ext_cap_id(ext_header_read_buf)) {
-		case PCI_EXT_CAP_ID_ERR:
-
-			e_cap->aer->aer_header.id = \
-				current_ext_header.id;
-			e_cap->aer->aer_header.version = \
-				current_ext_header.version;
-			e_cap->aer->aer_header.next = \
-				current_ext_header.next;
-
-			DEV_VDBG(dev, "PCI Express Extended Capability - Advanced Error Reporting");
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_UNCOR_ERR_STATUS_OFFSET,
-				&e_cap->aer->aer_uncorrectable_err_status_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_UNCOR_ERR_MASK_OFFSET,
-				&e_cap->aer->aer_uncorrectable_err_mask_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_UNCOR_ERR_SEV_OFFSET,
-				&e_cap->aer->aer_uncorrectable_err_sev_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_COR_ERR_STATUS_OFFSET,
-				&e_cap->aer->aer_correctable_err_status_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_COR_ERR_MASK_OFFSET,
-				&e_cap->aer->aer_correctable_err_mask_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_ADV_ERR_CAP_CNTRL_OFFSET,
-				&e_cap->aer->aer_advanced_err_cap_cntrl_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_HEADER_LOG_REG_DW1_OFFSET,
-				&e_cap->aer->aer_header_log_reg[0]);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_HEADER_LOG_REG_DW2_OFFSET,
-				&e_cap->aer->aer_header_log_reg[1]);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_HEADER_LOG_REG_DW3_OFFSET,
-				&e_cap->aer->aer_header_log_reg[2]);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_HEADER_LOG_REG_DW4_OFFSET,
-				&e_cap->aer->aer_header_log_reg[3]);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_ROOT_ERR_CMD_OFFSET,
-				&e_cap->aer->aer_root_err_cmd_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_ROOT_ERR_STATUS_OFFSET,
-				&e_cap->aer->aer_root_err_status_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_ERR_SRC_ID_OFFSET,
-				&e_cap->aer->aer_err_source_id_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_FIRST_TLP_PREFIX_LOG_OFFSET,
-				&e_cap->aer->aer_first_tlp_prefix_log_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_SECOND_TLP_PREFIX_LOG_OFFSET,
-				&e_cap->aer->aer_second_tlp_prefix_log_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_THIRD_TLP_PREFIX_LOG_OFFSET,
-				&e_cap->aer->aer_third_tlp_prefix_log_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_AER_FOURTH_TLP_PREFIX_LOG_OFFSET,
-				&e_cap->aer->aer_fourth_tlp_prefix_log_reg);
-			if (ret)
-				goto fail;
-
-			break;
-
-		case PCI_EXT_CAP_ID_VNDR:
-			e_cap->vsec_base_addr_found = true;
-			e_cap->vsec_base_addr = ext_cap_ptr;
-			DEV_VDBG(dev,
-				"VSEC base address: 0x%X",
-				e_cap->vsec_base_addr);
-			break;
-
-		case PCI_EXT_CAP_ID_ARI:
-
-			e_cap->ari->ari_header.id = current_ext_header.id;
-			e_cap->ari->ari_header.version = current_ext_header.version;
-			e_cap->ari->ari_header.next = current_ext_header.next;
-
-			ret = pci_read_config_word(dev,
-				ext_cap_ptr +
-				PCIE_EXT_ARI_CAP_OFFSET,
-				&e_cap->ari->ari_cap_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_word(dev,
-				ext_cap_ptr +
-				PCIE_EXT_ARI_CNTRL_OFFSET,
-				&e_cap->ari->ari_cntrl_reg);
-			if (ret)
-				goto fail;
-
-			break;
-
-		case PCI_EXT_CAP_ID_SECPCI:
-			e_cap->secondary_pci->secondary_pci_header.id = \
-				current_ext_header.id;
-			e_cap->secondary_pci->secondary_pci_header.version = \
-				current_ext_header.version;
-			e_cap->secondary_pci->secondary_pci_header.next = \
-				current_ext_header.next;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_SEC_LINK_CNTRL3_OFFSET,
-				&e_cap->secondary_pci->secondary_pci_link_cntrl3_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_SEC_LINK_ERR_STATUS_OFFSET,
-				&e_cap->secondary_pci->secondary_pci_lane_err_status_reg);
-			if (ret)
-				goto fail;
-
-			break;
-
-		case PCI_EXT_CAP_ID_DLF:
-			e_cap->dlf->dlf_header.id = current_ext_header.id;
-			e_cap->dlf->dlf_header.version = current_ext_header.version;
-			e_cap->dlf->dlf_header.next = current_ext_header.next;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_DLF_CAP_OFFSET,
-				&e_cap->dlf->dlf_cap_reg);
-			if (ret)
-				goto fail;
-
-			break;
-
-		case PCI_EXT_CAP_ID_PL_16GT:
-			e_cap->phy_16_gts->phy_16_gts_header.id = \
-				current_ext_header.id;
-			e_cap->phy_16_gts->phy_16_gts_header.version = \
-				current_ext_header.version;
-			e_cap->phy_16_gts->phy_16_gts_header.next = \
-				current_ext_header.next;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr + PCIE_EXT_PHY_16_GTS_CAP_OFFSET,
-				&e_cap->phy_16_gts->phy_16_gts_cap_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr + PCIE_EXT_PHY_16_GTS_CNTRL_OFFSET,
-				&e_cap->phy_16_gts->phy_16_gts_cntrl_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr + PCIE_EXT_PHY_16_GTS_STATUS_OFFSET,
-				&e_cap->phy_16_gts->phy_16_gts_status_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_PHY_16_GTS_LOCAL_PARITY_MISMATCH_STATUS_OFFSET,
-				&e_cap->phy_16_gts->
-				phy_16_gts_local_parity_mismatch_status_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_PHY_16_GTS_FIRST_PARITY_MISMATCH_STATUS_OFFSET,
-				&e_cap->phy_16_gts->
-				phy_16_gts_first_data_parity_mismatch_status_reg);
-			if (ret)
-				goto fail;
-
-			ret = pci_read_config_dword(dev,
-				ext_cap_ptr +
-				PCIE_EXT_PHY_16_GTS_SECOND_PARITY_MISMATCH_STATUS_OFFSET,
-				&e_cap->phy_16_gts->
-				phy_16_gts_second_data_parity_mismatch_status_reg);
-			if (ret)
-				goto fail;
-
-			break;
-
-		case PCIE_LANE_MARGINING_AT_REC_ID:
-			e_cap->lane_mar_rec->lane_mar_rec_header.id = \
-				current_ext_header.id;
-			e_cap->lane_mar_rec->lane_mar_rec_header.version = \
-				current_ext_header.version;
-			e_cap->lane_mar_rec->lane_mar_rec_header.next = \
-				current_ext_header.next;
-			break;
-
-		default:
-			DEV_VDBG(dev,
-				"Extended Capabilities not used - ID : 0x%X",
-				get_pcie_capability_ext_cap_id(ext_header_read_buf));
-			break;
-		}
-
-		ext_cap_ptr = current_ext_header.next;
-	} while (ext_cap_ptr != 0x000);
-
-	DEV_VDBG(dev, "Successfully read PCI Extended Capabilities");
-	return SUCCESS;
-
-fail:
-	release_pcie_ext_cap_secondary_pci(&e_cap->secondary_pci);
-	release_pcie_ext_cap_phy_16_gts(&e_cap->phy_16_gts);
-	release_pcie_ext_cap_lane_mar_rec(&e_cap->lane_mar_rec);
-	release_pcie_ext_cap_dlf(&e_cap->dlf);
-	release_pcie_ext_cap_aer(&e_cap->aer);
-	release_pcie_ext_cap_ari(&e_cap->ari);
-	release_pcie_ext_cap(ext_cap);
-	DEV_ERR(dev, "Failed to read PCI Extended Capabilities");
 	return ret;
 }
 
@@ -903,7 +549,6 @@ int read_pcie_configuration(struct pci_dev *dev, pcie_config_struct **pcie_confi
 	}
 
 	(*pcie_config)->cap = NULL;
-	(*pcie_config)->ext_cap = NULL;
 	(*pcie_config)->header = NULL;
 
 	ret = read_pcie_config_header(dev, &((*pcie_config)->header));
@@ -916,9 +561,9 @@ int read_pcie_configuration(struct pci_dev *dev, pcie_config_struct **pcie_confi
 	if (ret)
 		goto fail;
 
-	ret = read_pcie_ext_capabilities(dev, &((*pcie_config)->ext_cap));
-	if (ret)
-		goto fail;
+#ifdef VERBOSE_DEBUG
+	pcie_find_supported_ext_caps(dev);
+#endif
 
 	print_pcie_stat(dev, (*pcie_config)->cap);
 	DEV_VDBG(dev, "Successfully read PCIe configuration space");
@@ -999,6 +644,10 @@ static int do_bar_transaction(struct pci_dev	*dev,
 	void __iomem *virt_addr = NULL;
 
 	if (!dev || !val || (num == 0) || (bar_idx >= NUM_PCIE_BAR))
+		return -EINVAL;
+
+	/* Registers are accessed 32 bits at a time */
+	if (!IS_ALIGNED(offset, sizeof(uint32_t)))
 		return -EINVAL;
 
 	pf_dev = dev_get_drvdata(&dev->dev);
@@ -1109,65 +758,6 @@ bool is_supported_pcie_device_id(uint16_t pcie_device_id)
 	return false;
 }
 
-void release_pcie_ext_cap_secondary_pci(
-	pcie_ext_cap_secondary_pci_struct **secondary_pci)
-{
-	if (secondary_pci && *secondary_pci) {
-		kfree(*secondary_pci);
-		*secondary_pci = NULL;
-	}
-}
-
-void release_pcie_ext_cap_phy_16_gts(
-	pcie_ext_cap_phy_16_gts_struct **phy_16_gts)
-{
-	if (phy_16_gts && *phy_16_gts) {
-		kfree(*phy_16_gts);
-		*phy_16_gts = NULL;
-	}
-}
-
-void release_pcie_ext_cap_lane_mar_rec(
-	pcie_ext_cap_lane_mar_rec_struct **lane_mar_rec)
-{
-	if (lane_mar_rec && *lane_mar_rec) {
-		kfree(*lane_mar_rec);
-		*lane_mar_rec = NULL;
-	}
-}
-
-void release_pcie_ext_cap_dlf(pcie_ext_cap_dlf_struct **dlf)
-{
-	if (dlf && *dlf) {
-		kfree(*dlf);
-		*dlf = NULL;
-	}
-}
-
-void release_pcie_ext_cap_aer(pcie_ext_cap_aer_struct **aer)
-{
-	if (aer && *aer) {
-		kfree(*aer);
-		*aer = NULL;
-	}
-}
-
-void release_pcie_ext_cap_ari(pcie_ext_cap_ari_struct **ari)
-{
-	if (ari && *ari) {
-		kfree(*ari);
-		*ari = NULL;
-	}
-}
-
-void release_pcie_ext_cap(pcie_ext_cap_struct **ext_cap)
-{
-	if (ext_cap && *ext_cap) {
-		kfree(*ext_cap);
-		*ext_cap = NULL;
-	}
-}
-
 void release_pcie_cap_pwr_mgt(pcie_pwr_mgt_cap_struct **pwr_mgt)
 {
 	if (pwr_mgt && *pwr_mgt) {
@@ -1219,28 +809,6 @@ void release_pcie_config(pcie_config_struct **pcie_config)
 void release_pcie_mem(pcie_config_struct **pcie_config)
 {
 	if (pcie_config && *pcie_config) {
-		if ((*pcie_config)->ext_cap) {
-			release_pcie_ext_cap_secondary_pci(
-				&((*pcie_config)->ext_cap->secondary_pci));
-
-			release_pcie_ext_cap_phy_16_gts(
-				&((*pcie_config)->ext_cap->phy_16_gts));
-
-			release_pcie_ext_cap_lane_mar_rec(
-				&((*pcie_config)->ext_cap->lane_mar_rec));
-
-			release_pcie_ext_cap_dlf(
-				&((*pcie_config)->ext_cap->dlf));
-
-			release_pcie_ext_cap_aer(
-				&((*pcie_config)->ext_cap->aer));
-
-			release_pcie_ext_cap_ari(
-				&((*pcie_config)->ext_cap->ari));
-		}
-
-		release_pcie_ext_cap(&((*pcie_config)->ext_cap));
-
 		if ((*pcie_config)->cap) {
 			release_pcie_cap_pwr_mgt(&((*pcie_config)->cap->pwr_mgt));
 			release_pcie_cap_msi(&((*pcie_config)->cap->msi));

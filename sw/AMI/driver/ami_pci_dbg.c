@@ -266,7 +266,7 @@ void print_pcie_cap_power_management(struct pci_dev *dev, uint16_t cap_pm)
 	DEV_VDBG(dev, "\t- PME_SUPPORT : 0x%X",
 		get_pcie_cap_pm_pme_support(cap_pm));
 
-	print_pcie_cap_pm_pme_support(dev, cap_pm);
+	print_pcie_cap_pm_pme_support(dev, get_pcie_cap_pm_pme_support(cap_pm));
 }
 
 void print_pcie_cap_pm_pme_support(struct pci_dev *dev, uint16_t cap_pm_pme_support)
@@ -340,7 +340,7 @@ void print_pcie_cap_pm_data(struct pci_dev *dev, uint16_t pm_data)
 }
 
 void print_pcie_cap_msi( struct pci_dev *dev, uint16_t msi_config_status,
-	uint16_t msi_msg_addr, uint16_t msi_msg_data, uint32_t msi_msg_uppr_addr)
+	uint32_t msi_msg_addr, uint16_t msi_msg_data, uint32_t msi_msg_uppr_addr)
 {
 	if (!dev)
 		return;
@@ -906,7 +906,7 @@ static void find_pci_ext_capability(struct pci_dev *dev, char *cap_name, int cap
 	if (!dev || !cap_name)
 		return;
 
-	ret = pci_find_ext_capability(dev, PCI_CAP_ID_PM);
+	ret = pci_find_ext_capability(dev, cap);
 	if (ret == CAP_NOT_FOUND)
 		DEV_VDBG(dev, "PCIe extended capability not found: %s", cap_name);
 	else

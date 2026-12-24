@@ -420,6 +420,9 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	} else {
 		if (pf_dev->amc_ctrl_ctxt->compat_mode)
 			pf_dev->state = PF_DEV_STATE_COMPAT;
+
+		/* The AMC has announced itself, the UUID is in place */
+		read_logic_uuid(dev, pf_dev->endpoints, pf_dev->amc_ctrl_ctxt);
 	}
 
 	/*

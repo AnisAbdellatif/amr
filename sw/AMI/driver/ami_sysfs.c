@@ -5,6 +5,7 @@
  * Copyright (c) 2023 - 2026 Advanced Micro Devices, Inc. All rights reserved.
  */
 
+#include <linux/bitfield.h>
 #include <linux/device.h>
 #include <linux/kernel.h>
 
@@ -81,11 +82,15 @@ static ssize_t logic_uuid_show(struct device		*dev,
 	pf_dev = get_pf_dev_entry(dev, PF_DEV_CACHE_DEV);
 
 	if (pf_dev) {
-		ret = sprintf(
-			buf,
-			"%s\n",
-			pf_dev->endpoints->logic_uuid_str
-		);
+		/* The UUID is not known if the AMC is not running */
+		if (pf_dev->endpoints->logic_uuid_str[0])
+			ret = sprintf(
+				buf,
+				"%s\n",
+				pf_dev->endpoints->logic_uuid_str
+			);
+		else
+			ret = -ENODATA;
 		put_pf_dev_entry(pf_dev);
 	} else {
 		ret = -ENODEV;
@@ -149,6 +154,7 @@ static ssize_t link_speed_current_show(struct device		*dev,
 				       char			*buf)
 {
 	int ret = 0;
+	uint16_t lnksta = 0;
 	struct pf_dev_struct *pf_dev = NULL;
 
 	if (!dev || !da || !buf)
@@ -157,11 +163,14 @@ static ssize_t link_speed_current_show(struct device		*dev,
 	pf_dev = get_pf_dev_entry(dev, PF_DEV_CACHE_DEV);
 
 	if (pf_dev) {
-		ret = sprintf(
-			buf,
-			"%hhd\n",
-			pf_dev->pcie_config->cap->current_pcie_link_speed
-		);
+		/* The link can retrain at any time, read it now */
+		ret = pcie_capability_read_word(to_pci_dev(dev),
+			PCI_EXP_LNKSTA, &lnksta);
+		if (ret)
+			ret = pcibios_err_to_errno(ret);
+		else
+			ret = sprintf(buf, "%hhd\n",
+				(uint8_t)FIELD_GET(PCI_EXP_LNKSTA_CLS, lnksta));
 		put_pf_dev_entry(pf_dev);
 	} else {
 		ret = -ENODEV;
@@ -219,6 +228,7 @@ static ssize_t link_width_current_show(struct device		*dev,
 				       char			*buf)
 {
 	int ret = 0;
+	uint16_t lnksta = 0;
 	struct pf_dev_struct *pf_dev = NULL;
 
 	if (!dev || !da || !buf)
@@ -227,11 +237,14 @@ static ssize_t link_width_current_show(struct device		*dev,
 	pf_dev = get_pf_dev_entry(dev, PF_DEV_CACHE_DEV);
 
 	if (pf_dev) {
-		ret = sprintf(
-			buf,
-			"%hhd\n",
-			pf_dev->pcie_config->cap->current_pcie_link_width
-		);
+		/* The link can retrain at any time, read it now */
+		ret = pcie_capability_read_word(to_pci_dev(dev),
+			PCI_EXP_LNKSTA, &lnksta);
+		if (ret)
+			ret = pcibios_err_to_errno(ret);
+		else
+			ret = sprintf(buf, "%hhd\n",
+				(uint8_t)FIELD_GET(PCI_EXP_LNKSTA_NLW, lnksta));
 		put_pf_dev_entry(pf_dev);
 	} else {
 		ret = -ENODEV;

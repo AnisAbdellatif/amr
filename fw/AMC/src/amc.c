@@ -538,6 +538,25 @@ static int iApcCallback(EVLSignal* pxSignal)
 				iAMI_SetPdiProgramCompleteResponse(pxSignal, AMI_PROXY_RESULT_ALREADY_IN_PROGRESS);
 			break;
 
+		case APC_PROXY_DRIVER_E_FPT_FLAGS_UPDATED: {
+			AMIProxyFptFlagsRequest xFptFlagsRequest = { 0 };
+
+			/* The response returns the flags that were set */
+			if (OK == iAMI_GetFptFlagsRequest(pxSignal, &xFptFlagsRequest)) {
+				iStatus = iAMI_SetFptFlagsResponse(pxSignal,
+					AMI_PROXY_RESULT_SUCCESS,
+					xFptFlagsRequest.ulFlags);
+			} else {
+				iStatus =
+					iAMI_SetFptFlagsResponse(pxSignal, AMI_PROXY_RESULT_GET_REQUEST_FAILED, 0);
+			}
+			break;
+		}
+
+		case APC_PROXY_DRIVER_E_FPT_FLAGS_UPDATE_FAILED:
+			iStatus = iAMI_SetFptFlagsResponse(pxSignal, AMI_PROXY_RESULT_FAILURE, 0);
+			break;
+
 		default:
 			break;
 		}

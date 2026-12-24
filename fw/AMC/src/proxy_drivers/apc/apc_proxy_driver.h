@@ -53,6 +53,7 @@ typedef enum {
 	APC_PROXY_DRIVER_E_PROGRAM_FAILED             = 15,
 	APC_PROXY_DRIVER_E_POR_TRIGGERED              = 16,
 	APC_PROXY_DRIVER_E_POR_FAILED                 = 17,
+	APC_PROXY_DRIVER_E_FPT_FLAGS_UPDATE_FAILED    = 18,
 	MAX_APC_PROXY_DRIVER_EVENTS
 
 } APC_PROXY_DRIVER_EVENTS;
@@ -340,6 +341,8 @@ int iAPC_SetFptPartitionFlags(EVLSignal* pxSignal,
  *
  * @note    This function updates the partition in both the cached copy
  *          and the flash storage
+ *          OK only means that the update was queued. The result is reported by the
+ *          APC_PROXY_DRIVER_E_FPT_FLAGS_UPDATED or _FPT_FLAGS_UPDATE_FAILED event
  */
 int iAPC_SetFptPartition(EVLSignal* pxSignal,
 	APC_BOOT_DEVICES xBootDevice,

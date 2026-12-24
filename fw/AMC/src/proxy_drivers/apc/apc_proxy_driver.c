@@ -1423,17 +1423,17 @@ static void vProxyDriverTask(void* pArg)
 
 				if ((OK == iSetFptFlags(&xMBoxData.xUpdateFptFlagsData)) &&
 					(OK == iRefreshFptData(0))) {
+					INC_STAT_COUNTER(APC_PROXY_STATS_FPT_FLAGS_UPDATED)
 					xSignal.ucEventType = APC_PROXY_DRIVER_E_FPT_FLAGS_UPDATED;
-
-					if (OK != iEVL_RaiseEvent(pxThis->pxEvlRecord, &xSignal)) {
-						INC_ERROR_COUNTER(APC_PROXY_ERRORS_FPT_UPDATE_EVENT_FAILED)
-						INC_ERROR_COUNTER(APC_PROXY_ERRORS_RAISE_EVENT_FAILED)
-					} else {
-						INC_STAT_COUNTER(APC_PROXY_STATS_FPT_FLAGS_UPDATED)
-					}
 				} else {
 					INC_ERROR_COUNTER(APC_PROXY_ERRORS_FPT_UPDATE_FAILED)
 					INC_ERROR_COUNTER(APC_PROXY_ERRORS_IMAGE_DOWNLOAD_FAILED)
+					xSignal.ucEventType = APC_PROXY_DRIVER_E_FPT_FLAGS_UPDATE_FAILED;
+				}
+
+				if (OK != iEVL_RaiseEvent(pxThis->pxEvlRecord, &xSignal)) {
+					INC_ERROR_COUNTER(APC_PROXY_ERRORS_FPT_UPDATE_EVENT_FAILED)
+					INC_ERROR_COUNTER(APC_PROXY_ERRORS_RAISE_EVENT_FAILED)
 				}
 				break;
 

@@ -31,6 +31,7 @@
 #endif
 
 #define APP_INVALID_INDEX	(-1)
+#define APP_EEPROM_SIZE		(256)
 #define APP_CONFIRM_PROMPT	"Are you sure you wish to proceed? [Y/n]: "
 
 
@@ -109,6 +110,23 @@ int find_logic_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE]);
 int find_parent_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE]);
 
 /**
+ * parse_number() - Parse a numeric command line argument.
+ * @option: Option name, used in the error message.
+ * @str: Option argument.
+ * @base: Base as understood by strtoull().
+ * @min: Smallest accepted value.
+ * @max: Largest accepted value.
+ * @value: Variable to store the result, only written on success.
+ *
+ * The whole string must be a number within the range. An error message is
+ * printed otherwise.
+ *
+ * Return: EXIT_SUCCESS or EXIT_FAILURE.
+ */
+int parse_number(const char *option, const char *str, int base, uint64_t min,
+	uint64_t max, uint64_t *value);
+
+/**
  * read_hex_data() - Read hex data from a file (to be written).
  * @fname: Full path to data file.
  * @values: Buffer to store values read from file.
@@ -123,6 +141,27 @@ int find_parent_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE]);
  */
 int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 	size_t value_size);
+
+/**
+ * snapshot_file() - Copy a file into an anonymous in-memory file.
+ * @fname: File to copy.
+ * @path: Variable to store the path under which the copy can be opened.
+ *
+ * Use this when a file is checked first and passed on by path later.
+ *
+ * Return: Descriptor of the copy (close it when done) or -1.
+ */
+int snapshot_file(const char *fname, char path[PATH_MAX]);
+
+/**
+ * format_mfg_date() - Format a manufacturing timestamp as a UTC date.
+ * @mins: Minutes since 00:00 UTC on 1 January 1996.
+ * @str: Output string.
+ * @len: Size of the output string.
+ *
+ * Return: EXIT_SUCCESS or EXIT_FAILURE.
+ */
+int format_mfg_date(long mins, char *str, size_t len);
 
 /**
  * write_hex_data() - Write hex data to a file.
@@ -158,8 +197,8 @@ int parse_output_options(struct app_option *options, enum app_out_format *fmt,
  * warn_compat_mode() - Warn the user if a device is running in compatibility mode.
  * @dev: AMI device handle.
  *
- * Return: None.
+ * Return: true if the device is running in compatibility mode.
  */
-void warn_compat_mode(ami_device *dev);
+bool warn_compat_mode(ami_device *dev);
 
 #endif /* AMI_APP_UTILS_H */

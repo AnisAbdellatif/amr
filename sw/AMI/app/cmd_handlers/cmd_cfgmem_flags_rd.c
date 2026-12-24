@@ -107,6 +107,7 @@ static int do_cmd_cfgmem_flags_rd(struct app_option *options, int num_args, char
 	ami_device *dev = NULL;
 	int selected_boot_device = 0;
 	uint32_t partition_number = 0;
+	uint64_t value = 0;
 	struct ami_fpt_partition fpt_partition = { 0 };
 
 	/* Must have at least a device, boot device type, and partition number. */
@@ -136,12 +137,9 @@ static int do_cmd_cfgmem_flags_rd(struct app_option *options, int num_args, char
 	}
 
 	/* Parition Number */
-	partition_number = (uint32_t)strtoul(partition->arg, NULL, 0);
-
-	if (partition_number > 2) {
-		APP_USER_ERROR("Invalid partition number", help_msg);
+	if (parse_number("-p", partition->arg, 0, 0, 2, &value) != EXIT_SUCCESS)
 		return AMI_STATUS_ERROR;
-	}
+	partition_number = (uint32_t)value;
 
 	/* Find device */
 	if (ami_dev_find(device->arg, &dev) != AMI_STATUS_OK) {

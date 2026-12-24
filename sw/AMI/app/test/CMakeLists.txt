@@ -156,6 +156,30 @@ add_test(NAME test_sensors
 
 # unit test coverage setup
 
+add_executable(test_apputils
+	test_apputils.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../apputils.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../json.c
+)
+
+target_include_directories(test_apputils PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}
+	${CMAKE_CURRENT_SOURCE_DIR}/../
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers
+	${CMAKE_CURRENT_SOURCE_DIR}/../../test
+	${CMAKE_CURRENT_SOURCE_DIR}/../../api/include
+	${CMAKE_CURRENT_SOURCE_DIR}/../../ext/CMocka/include
+)
+
+target_link_libraries(test_apputils
+	cmocka
+)
+
+add_test(NAME test_apputils
+	COMMAND test_apputils
+	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
+)
+
 if (COVERAGE_ENABLE)
 	include(${CMAKE_CURRENT_SOURCE_DIR}/../../test/CodeCoverage.cmake)
 	append_coverage_compiler_flags()
@@ -164,6 +188,7 @@ if (COVERAGE_ENABLE)
 		test_table.c
 		test_printer.c
 		test_sensors.c
+		test_apputils.c
 	)
 
 	SETUP_TARGET_FOR_COVERAGE_LCOV(
@@ -173,5 +198,6 @@ if (COVERAGE_ENABLE)
 			test_table
 			test_printer
 			test_sensors
+			test_apputils
 	)
 endif()

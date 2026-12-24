@@ -65,6 +65,7 @@ static const struct option long_options[] = {
 
 static const char help_msg[] = \
 	"cfgmem_flags_wr - Write partition flags\r\n"
+	"\r\nThis command requires root/sudo permissions.\r\n"
 	"\r\nUsage:\r\n"
 	"\t" APP_NAME " cfgmem_flags_wr -d <bdf> -t <type> -p <n> -i <flags>\r\n"
 	"\r\nOptions:\r\n"
@@ -82,7 +83,7 @@ struct app_cmd cmd_cfgmem_flags_wr = {
 	.callback      = &do_cmd_cfgmem_flags_wr,
 	.short_options = short_options,
 	.long_options  = long_options,
-	.root_required = false,
+	.root_required = true,
 	.help_msg      = help_msg
 };
 
@@ -117,6 +118,7 @@ static int do_cmd_cfgmem_flags_wr(struct app_option *options, int num_args, char
 	ami_device *dev = NULL;
 	int selected_boot_device = 0;
 	uint32_t partition_number = 0;
+	uint64_t value = 0;
 	uint32_t flags = 0;
 
 	/* Must have at least a device, boot device type, and partition number. */
@@ -147,12 +149,9 @@ static int do_cmd_cfgmem_flags_wr(struct app_option *options, int num_args, char
 	}
 
 	/* Parition Number */
-	partition_number = (uint32_t)strtoul(partition->arg, NULL, 0);
-
-	if (partition_number > 2) {
-		APP_USER_ERROR("Invalid partition number", help_msg);
+	if (parse_number("-p", partition->arg, 0, 0, 2, &value) != EXIT_SUCCESS)
 		return AMI_STATUS_ERROR;
-	}
+	partition_number = (uint32_t)value;
 
 	/* Parition flags */
 	if (strcmp(partition_flags->arg, "on") == 0) {

@@ -64,6 +64,7 @@ static const struct option long_options[] = {
 
 static const char help_msg[] = \
 	"debug_verbosity - set the AMC debug level\r\n"
+	"\r\nThis command requires root/sudo permissions.\r\n"
 	"\r\nUsage:\r\n"
 	"\t" APP_NAME " debug_verbosity -d <bdf> -l <level>\r\n"
 	"\r\nOptions:\r\n"
@@ -78,7 +79,7 @@ struct app_cmd cmd_debug_verbosity = {
 	.callback      = &do_cmd_debug_verbosity,
 	.short_options = short_options,
 	.long_options  = long_options,
-	.root_required = false,
+	.root_required = true,
 	.help_msg      = help_msg
 };
 

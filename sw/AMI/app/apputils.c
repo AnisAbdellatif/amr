@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#define _GNU_SOURCE	/* memfd_create() */
 /*
  * apputils.c - Utility functions for the AMI command line
  *
@@ -11,8 +12,13 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include <libgen.h>
+#include <ctype.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <time.h>
 #include <unistd.h>
 #include <poll.h>  /* Linux only */
+#include <sys/mman.h>
 
 /* App includes */
 #include "json.h"
@@ -315,8 +321,10 @@ static int parse_logic_uuid(const char *json, char *uuid)
 		if (partition_meta) {
 			uuid_meta = json_find_member(partition_meta, "logic_uuid");
 
-			if (uuid_meta && uuid_meta->string_) {
-				strncpy(uuid, uuid_meta->string_, AMI_LOGIC_UUID_SIZE);
+			/* `string_` is only valid for strings */
+			if (uuid_meta && (uuid_meta->tag == JSON_STRING) &&
+					(strlen(uuid_meta->string_) < AMI_LOGIC_UUID_SIZE)) {
+				strcpy(uuid, uuid_meta->string_);
 				ret = EXIT_SUCCESS;
 			}
 		}
@@ -327,9 +335,59 @@ static int parse_logic_uuid(const char *json, char *uuid)
 	return ret;
 }
 
+/**
+ * str_to_u64() - Convert a whole string to an unsigned number.
+ * @str: String to convert.
+ * @base: Base as understood by strtoull().
+ * @min: Smallest accepted value.
+ * @max: Largest accepted value.
+ * @value: Variable to store the result, only written on success.
+ *
+ * Return: EXIT_SUCCESS or EXIT_FAILURE
+ */
+static int str_to_u64(const char *str, int base, uint64_t min, uint64_t max,
+	uint64_t *value)
+{
+	char *end = NULL;
+	unsigned long long parsed = 0;
+
+	/* strtoull() alone would accept leading space and signs ("-1" wraps) */
+	if (!isdigit((unsigned char)str[0]))
+		return EXIT_FAILURE;
+
+	errno = 0;
+	parsed = strtoull(str, &end, base);
+
+	if (errno || (*end != '\0') || (parsed < min) || (parsed > max))
+		return EXIT_FAILURE;
+
+	*value = parsed;
+	return EXIT_SUCCESS;
+}
+
 /*****************************************************************************/
 /* Public function declarations                                              */
 /*****************************************************************************/
+
+/*
+ * Parse a numeric command line argument.
+ */
+int parse_number(const char *option, const char *str, int base, uint64_t min,
+	uint64_t max, uint64_t *value)
+{
+	if (!option || !str || !value)
+		return EXIT_FAILURE;
+
+	if (str_to_u64(str, base, min, max, value) != EXIT_SUCCESS) {
+		fprintf(stderr,
+			"Error: invalid value '%s' for %s (expected a number from %"
+			PRIu64 " to %" PRIu64 ")\r\n",
+			str, option, min, max);
+		return EXIT_FAILURE;
+	}
+
+	return EXIT_SUCCESS;
+}
 
 /*
  * Read hex data from a file.
@@ -372,7 +430,27 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 				n_lines_allocated += HEX_DATA_REALLOC_BUFFER;
 			}
 
-			buf[n_lines_done++] = (uint32_t)strtoul(line, NULL, 0);
+			char *start = line;
+			size_t end = 0;
+			uint64_t value = 0;
+
+			while (isspace((unsigned char)*start))
+				start++;
+
+			end = strlen(start);
+			while (end && isspace((unsigned char)start[end - 1]))
+				start[--end] = '\0';
+
+			if (str_to_u64(start, 0, 0,
+					(value_size < sizeof(uint32_t)) ?
+					((1ULL << (8 * value_size)) - 1) : UINT32_MAX,
+					&value) != EXIT_SUCCESS) {
+				fprintf(stderr, "Error: invalid value '%s' on line %u of %s\r\n",
+					start, n_lines_done + 1, fname);
+				goto exit;
+			}
+
+			buf[n_lines_done++] = (uint32_t)value;
 		}
 
 		/* Allocate output buffer and populate values */
@@ -523,6 +601,7 @@ int read_file(const char *fname, uint8_t **buf, uint32_t *size)
 
 	len = fread(buffer, sizeof(uint8_t), offset, fp);
 	if (ferror(fp) == AMI_LINUX_STATUS_OK) {
+		buffer[len] = '\0';  /* text files are parsed as strings */
 		*size = (uint32_t)len;
 		*buf = buffer;
 		ret = EXIT_SUCCESS;
@@ -538,6 +617,58 @@ del_buf:
 close:
 	fclose(fp);
 	return ret;
+}
+
+/*
+ * Copy a file into memory so that later changes to it have no effect.
+ */
+int snapshot_file(const char *fname, char path[PATH_MAX])
+{
+	uint8_t *data = NULL;
+	uint32_t size = 0;
+	uint32_t done = 0;
+	int fd = -1;
+
+	if (!fname || !path || (read_file(fname, &data, &size) != EXIT_SUCCESS))
+		return -1;
+
+	fd = memfd_create("ami_snapshot", MFD_CLOEXEC);
+
+	while ((fd >= 0) && (done < size)) {
+		ssize_t n = write(fd, &data[done], size - done);
+
+		if (n <= 0) {
+			close(fd);
+			fd = -1;
+		} else {
+			done += n;
+		}
+	}
+
+	if (fd >= 0)
+		snprintf(path, PATH_MAX, "/proc/self/fd/%d", fd);
+
+	free(data);
+	return fd;
+}
+
+/*
+ * Format a manufacturing timestamp.
+ */
+int format_mfg_date(long mins, char *str, size_t len)
+{
+	/* The EEPROM counts minutes from 00:00 UTC, 1 January 1996 */
+	struct tm info = {
+		.tm_year = 1996 - 1900,
+		.tm_mon  = 0,
+		.tm_mday = 1,
+		.tm_min  = mins,
+	};
+
+	if (!str || (timegm(&info) == -1) || !strftime(str, len, "%c", &info))
+		return EXIT_FAILURE;
+
+	return EXIT_SUCCESS;
 }
 
 /*
@@ -696,16 +827,19 @@ int parse_output_options(struct app_option *options, enum app_out_format *fmt,
 /*
  * Warn the user if a device is running in compatibility mode
  */
-void warn_compat_mode(ami_device *dev)
+bool warn_compat_mode(ami_device *dev)
 {
 	char buf[AMI_DEV_STATE_SIZE] = { 0 };
 
 	if (!dev)
-		return;
+		return false;
 
 	if (ami_dev_get_state(dev, buf) == AMI_STATUS_ERROR) {
 		APP_WARN("could not check device state - you may experience issues!\r\n");
 	} else if (strcmp(buf, APP_DEV_COMPAT_STR) == 0) {
 		APP_WARN("device is running in compatibility mode - you may experience issues!\r\n");
+		return true;
 	}
+
+	return false;
 }

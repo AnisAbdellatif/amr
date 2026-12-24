@@ -55,6 +55,7 @@ static const struct option long_options[] = {
 
 static const char help_msg[] = \
 	"eeprom_wr - Write to the device EEPROM\r\n"
+	"\r\nThis command requires root/sudo permissions.\r\n"
 	"\r\nUsage:\r\n"
 	"\t" APP_NAME " eeprom_wr -d <bdf> -a <addr> (-i|-I) <input>\r\n"
 	"\r\nOptions:\r\n"
@@ -69,7 +70,7 @@ struct app_cmd cmd_eeprom_wr = {
 	.callback      = &do_cmd_eeprom_wr,
 	.short_options = short_options,
 	.long_options  = long_options,
-	.root_required = false,
+	.root_required = true,
 	.help_msg      = help_msg
 };
 
@@ -92,12 +93,14 @@ static int do_cmd_eeprom_wr(struct app_option *options, int num_args, char **arg
 {
 	int ret = EXIT_FAILURE;
 	struct app_option *opt = NULL;
+	struct app_option *device = NULL;
 	ami_device *dev = NULL;
 	uint16_t bdf = 0;
 
 	/* Positional arguments */
 	uint8_t offset = 0;
 	uint8_t num = 0;
+	uint64_t value = 0;
 
 	uint8_t *buf = NULL;
 
@@ -107,25 +110,19 @@ static int do_cmd_eeprom_wr(struct app_option *options, int num_args, char **arg
 	}
 
 	/* device option is required */
-	if (!(opt = find_app_option('d', options))) {
+	if (!(device = find_app_option('d', options))) {
 		APP_USER_ERROR("device not specified", help_msg);
 		return EXIT_FAILURE;
 	}
-
-	/* Find device */
-	if (ami_dev_find(opt->arg, &dev) != AMI_STATUS_OK) {
-		APP_API_ERROR("could not find the requested device");
-		return EXIT_FAILURE;
-	}
-
-	ami_dev_get_pci_bdf(dev, &bdf);
 
 	/* Offset */
 	if (!(opt = find_app_option('a', options))) {
 		APP_USER_ERROR("Offset not specified", help_msg);
 		goto done;
 	} else {
-		offset = (uint8_t)strtoul(opt->arg, NULL, 0);
+		if (parse_number("-a", opt->arg, 0, 0, UINT8_MAX, &value) != EXIT_SUCCESS)
+			goto done;
+		offset = (uint8_t)value;
 	}
 
 	/* Input */
@@ -134,11 +131,14 @@ static int do_cmd_eeprom_wr(struct app_option *options, int num_args, char **arg
 		goto done;
 	} else {
 		if ((opt = find_app_option('i', options))) {
+			if (parse_number("-i", opt->arg, 0, 0, UINT8_MAX, &value) != EXIT_SUCCESS)
+				goto done;
+
 			num = 1;
 			buf = (uint8_t*)calloc(num, sizeof(uint8_t));
 
 			if (buf) {
-				buf[0] = (uint8_t)strtoul(opt->arg, NULL, 0);
+				buf[0] = (uint8_t)value;
 			} else {
 				APP_ERROR("could not allocate memory");
 				goto done;
@@ -149,12 +149,27 @@ static int do_cmd_eeprom_wr(struct app_option *options, int num_args, char **arg
 				APP_ERROR("could not read input file");
 				goto done;
 			}
-			num = (uint8_t)n;  /* Restrict the write to a uint8 */
+
+			/* The firmware wraps around to offset 0 past the end */
+			if ((n > UINT8_MAX) || ((offset + n) > APP_EEPROM_SIZE)) {
+				APP_ERROR("input data does not fit in the EEPROM at this offset "
+					"(255 bytes per write at most)");
+				goto done;
+			}
+			num = (uint8_t)n;
 		} else {
 			APP_USER_ERROR("no input data", help_msg);
 			goto done;
 		}
 	}
+
+	/* Find device */
+	if (ami_dev_find(device->arg, &dev) != AMI_STATUS_OK) {
+		APP_API_ERROR("could not find the requested device");
+		goto done;
+	}
+
+	ami_dev_get_pci_bdf(dev, &bdf);
 
 	printf(
 		"Writing the following data to device %02x:%02x.%01x"

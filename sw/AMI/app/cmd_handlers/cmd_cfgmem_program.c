@@ -85,7 +85,7 @@ static const char help_msg[] = \
 	"\t-t <type>             Specify the boot device type (primary or secondary)\r\n"
 	"\t-i <path>             Path to PDI image file\r\n"
 	"\t-p <partition>        Partition to flash\r\n"
-	"\t-y                    Skip confirmation\r\n"
+	"\t-y                    Skip confirmation (and accept an unrecognised image)\r\n"
 	"\t-q                    Quit after programming\r\n"
 ;
 
@@ -154,7 +154,12 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	ami_device *dev = NULL;
 	int selected_boot_device = 0;
 	uint32_t partition_number = 0;
+	uint64_t value = 0;
+	bool compat_mode = false;
 	struct ami_fpt_partition fpt_partition = { 0 };
+	/* Private copy of the image: what gets checked is what gets flashed */
+	char snapshot[PATH_MAX] = { 0 };
+	int snapshot_fd = -1;
 
 	/* For UUID checks */
 	int found_current_uuid = AMI_STATUS_ERROR;
@@ -188,6 +193,10 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 		return AMI_STATUS_ERROR;
 	}
 
+	if (parse_number("-p", partition->arg, 0, 0, UINT32_MAX, &value) != EXIT_SUCCESS)
+		return EXIT_FAILURE;
+	partition_number = (uint32_t)value;
+
 	/* Check that the provided PDI image exists. */
 	if (access(image->arg, F_OK) != AMI_LINUX_STATUS_OK) {
 		/* File does not exist */
@@ -195,39 +204,65 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 		return AMI_STATUS_ERROR;
 	}
 
+	snapshot_fd = snapshot_file(image->arg, snapshot);
+	if (snapshot_fd < 0) {
+		APP_ERROR("could not read the provided image");
+		return AMI_STATUS_ERROR;
+	}
+
 	/* Find device */
 	if (ami_dev_find(device->arg, &dev) != AMI_STATUS_OK) {
 		APP_API_ERROR("could not find the requested device");
+		close(snapshot_fd);
 		return AMI_STATUS_ERROR;
 	}
 
 	/* Check compatibility mode */
-	warn_compat_mode(dev);
+	compat_mode = warn_compat_mode(dev);
 
 	ami_dev_get_pci_bdf(dev, &bdf);
 
 	found_current_uuid = ami_dev_read_uuid(dev, current_uuid);
 	found_new_uuid = find_logic_uuid(image->arg, new_uuid);
-	partition_number = (uint32_t)strtoul(partition->arg, NULL, 0);
 
 	/* Identify incoming PDI type and validate against target partition */
-	PDI_IMAGE_TYPE pdi_type = find_pdi_image_type(image->arg);
+	PDI_IMAGE_TYPE pdi_type = find_pdi_image_type(snapshot);
 
-	if (ami_prog_get_fpt_partition(dev, selected_boot_device,
-			partition_number, &fpt_partition) == AMI_STATUS_OK) {
-		if ((pdi_type == PDI_IMAGE_TYPE_USER) &&
-		    (fpt_partition.type == AMI_FPT_TYPE_PDI_BOOT ||
-		     fpt_partition.type == AMI_FPT_TYPE_PDI_BOOT_BACKUP)) {
-			APP_ERROR("cannot program a user PDI to a boot partition");
+	if (compat_mode) {
+		/* The driver can't look up partitions here, but this is how a card is recovered */
+		APP_WARN("cannot check if the image matches the partition type in compatibility mode");
+	} else if (ami_prog_get_fpt_partition(dev, selected_boot_device,
+			partition_number, &fpt_partition) != AMI_STATUS_OK) {
+		APP_API_ERROR("could not read partition information");
+		ami_dev_delete(&dev);
+		close(snapshot_fd);
+		return EXIT_FAILURE;
+	}
+
+	if (pdi_type == PDI_IMAGE_TYPE_UNKNOWN) {
+		if (NULL == find_app_option('y', options)) {
+			APP_ERROR("could not identify the PDI type (-y programs it anyway)");
 			ami_dev_delete(&dev);
+			close(snapshot_fd);
 			return EXIT_FAILURE;
 		}
-		if ((pdi_type == PDI_IMAGE_TYPE_BOOT) &&
-		    (fpt_partition.type == AMI_FPT_TYPE_PDI_USER)) {
-			APP_ERROR("cannot program a boot PDI to a user partition");
-			ami_dev_delete(&dev);
-			return EXIT_FAILURE;
-		}
+		APP_WARN("could not identify the PDI type, programming it anyway");
+	}
+
+	if ((pdi_type == PDI_IMAGE_TYPE_USER) &&
+	    (fpt_partition.type == AMI_FPT_TYPE_PDI_BOOT ||
+	     fpt_partition.type == AMI_FPT_TYPE_PDI_BOOT_BACKUP)) {
+		APP_ERROR("cannot program a user PDI to a boot partition");
+		ami_dev_delete(&dev);
+		close(snapshot_fd);
+		return EXIT_FAILURE;
+	}
+	if ((pdi_type == PDI_IMAGE_TYPE_BOOT) &&
+	    (fpt_partition.type == AMI_FPT_TYPE_PDI_USER)) {
+		APP_ERROR("cannot program a boot PDI to a user partition");
+		ami_dev_delete(&dev);
+		close(snapshot_fd);
+		return EXIT_FAILURE;
 	}
 
 	printf(
@@ -240,7 +275,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 		"----------------------------------------------\r\n"
 		"Incoming Configuration\r\n"
 		"----------------------------------------------\r\n"
-		"UUID      | %s\r\n"
+		"UUID      | %s (from version.json)\r\n"
 		"Path      | %s\r\n"
 		"Partition | %d\r\n"
 		"----------------------------------------------\r\n",
@@ -257,7 +292,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 		printf("\r\nUpdating base flash image...\r\n");
 
 		if (ami_prog_download_pdi(dev,
-					  image->arg,
+					  snapshot,
 					  selected_boot_device,
 					  partition_number,
 					  progress_handler) == AMI_STATUS_OK) {
@@ -304,5 +339,6 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	}
 
 	ami_dev_delete(&dev);
+	close(snapshot_fd);
 	return ret;
 }

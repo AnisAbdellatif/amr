@@ -69,7 +69,7 @@ struct app_cmd cmd_device_boot = {
 	.callback      = &do_cmd_device_boot,
 	.short_options = short_options,
 	.long_options  = long_options,
-	.root_required = false,
+	.root_required = true,
 	.help_msg      = help_msg
 };
 
@@ -99,6 +99,7 @@ static int do_cmd_device_boot(struct app_option *options, int num_args, char **a
 	/* Required data */
 	ami_device *dev = NULL;
 	uint32_t partition_number = 0;
+	uint64_t value = 0;
 	struct ami_fpt_partition fpt_partition = { 0 };
 
 	/* Must have at least a device and partition number. */
@@ -116,6 +117,10 @@ static int do_cmd_device_boot(struct app_option *options, int num_args, char **a
 		return AMI_STATUS_ERROR;
 	}
 
+	if (parse_number("-p", partition->arg, 0, 0, UINT32_MAX, &value) != EXIT_SUCCESS)
+		return EXIT_FAILURE;
+	partition_number = (uint32_t)value;
+
 	/* Find device */
 	if (ami_dev_find(device->arg, &dev) != AMI_STATUS_OK) {
 		APP_API_ERROR("could not find the requested device");
@@ -124,8 +129,6 @@ static int do_cmd_device_boot(struct app_option *options, int num_args, char **a
 
 	/* Check compatibility mode */
 	warn_compat_mode(dev);
-
-	partition_number = (uint32_t)strtoul(partition->arg, NULL, 0);
 
 	/* Check that the partition type is BOOT before proceeding */
 	if (ami_prog_get_fpt_partition(dev, AMI_BOOT_DEVICES_PRIMARY,

@@ -11,7 +11,6 @@
 #include <stdbool.h>
 #include <string.h>
 #include <unistd.h>
-#include <time.h>
 
 /* API includes */
 #include "ami.h"
@@ -114,7 +113,6 @@
 
 #define MFG_OEM_ID_BASE			(16)
 #define MFG_TIMESTAMP_BASE		(10)
-#define MFG_DATE_TM_YEAR		(1996 - 1900)
 #define FPGA_CONFIG_MODE_QSPIX4		(7)
 #define FPGA_CONFIG_MODE_OSPI		(8)
 #define MAX_POWER_MODE_75W		(0)
@@ -1675,29 +1673,16 @@ static int populate_mfg_info_values(ami_device *dev, void *values,
 			{
 				/* Number of minutes from 0:00 hrs 1/1/96 in GMT LSbyte first*/
 				char manufacturing_date_str[META_MAX_STR_LEN] = { 0 };
-				struct tm info = { 0 };
 				long manufacturing_date_mins = 0;
 
 				/* convert to long from hex */
 				manufacturing_date_mins = strtol(eeprom_buf, NULL, MFG_TIMESTAMP_BASE);
 
 				if (manufacturing_date_mins) {
-					info.tm_year = MFG_DATE_TM_YEAR;
-					info.tm_mon = 1;
-					info.tm_mday = 1;
-					info.tm_hour = 0;
-					info.tm_min = manufacturing_date_mins;
-					info.tm_sec = 0;
-					info.tm_isdst = -1;
-
-				if(mktime(&info) == AMI_LINUX_STATUS_ERROR)
-					return EXIT_FAILURE;
-
-				if(!strftime(manufacturing_date_str,
-						sizeof(manufacturing_date_str),
-						"%c",
-						&info ))
-					return EXIT_FAILURE;
+					if (format_mfg_date(manufacturing_date_mins,
+							manufacturing_date_str,
+							sizeof(manufacturing_date_str)) != EXIT_SUCCESS)
+						return EXIT_FAILURE;
 				} else {
 					strncpy(manufacturing_date_str, eeprom_buf, META_MAX_STR_LEN - 1);
 				}

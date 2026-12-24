@@ -60,6 +60,7 @@ static const struct option long_options[] = {
 
 static const char help_msg[] = \
 	"module_byte_wr - Write to PCI BAR memory\r\n"
+	"\r\nThis command requires root/sudo permissions.\r\n"
 	"\r\nUsage:\r\n"
 	"\t" APP_NAME " module_byte_wr -d <bdf> -c <n> -p <n> -b <n> -i <val>\r\n"
 	"\r\nOptions:\r\n"
@@ -75,7 +76,7 @@ struct app_cmd cmd_module_byte_wr = {
 	.callback      = &do_cmd_module_byte_wr,
 	.short_options = short_options,
 	.long_options  = long_options,
-	.root_required = false,
+	.root_required = true,
 	.help_msg      = help_msg
 };
 
@@ -107,6 +108,7 @@ static int do_cmd_module_byte_wr(struct app_option *options, int num_args, char 
 	uint8_t page = 0;
 	uint8_t off = 0;
 	uint8_t input = 0;
+	uint64_t value = 0;
 
 	if (!options) {
 		APP_USER_ERROR("not enough options", help_msg);
@@ -126,7 +128,9 @@ static int do_cmd_module_byte_wr(struct app_option *options, int num_args, char 
 		APP_USER_ERROR("cage not specified", help_msg);
 		return EXIT_FAILURE;
 	} else {
-		cage = (uint8_t)strtoul(opt->arg, NULL, 0);
+		if (parse_number("-c", opt->arg, 0, 0, UINT8_MAX, &value) != EXIT_SUCCESS)
+			return EXIT_FAILURE;
+		cage = (uint8_t)value;
 	}
 
 	/* Page */
@@ -134,7 +138,9 @@ static int do_cmd_module_byte_wr(struct app_option *options, int num_args, char 
 		APP_USER_ERROR("page not specified", help_msg);
 		return EXIT_FAILURE;
 	} else {
-		page = (uint8_t)strtoul(opt->arg, NULL, 0);
+		if (parse_number("-p", opt->arg, 0, 0, UINT8_MAX, &value) != EXIT_SUCCESS)
+			return EXIT_FAILURE;
+		page = (uint8_t)value;
 	}
 
 	/* Offset */
@@ -142,7 +148,9 @@ static int do_cmd_module_byte_wr(struct app_option *options, int num_args, char 
 		APP_USER_ERROR("byte offset not specified", help_msg);
 		return EXIT_FAILURE;
 	} else {
-		off = (uint8_t)strtoul(opt->arg, NULL, 0);
+		if (parse_number("-b", opt->arg, 0, 0, UINT8_MAX, &value) != EXIT_SUCCESS)
+			return EXIT_FAILURE;
+		off = (uint8_t)value;
 	}
 
 	/* Input */
@@ -150,7 +158,9 @@ static int do_cmd_module_byte_wr(struct app_option *options, int num_args, char 
 		APP_USER_ERROR("input value not specified", help_msg);
 		return EXIT_FAILURE;
 	} else {
-		input = (uint8_t)strtoul(opt->arg, NULL, 0);
+		if (parse_number("-i", opt->arg, 0, 0, UINT8_MAX, &value) != EXIT_SUCCESS)
+			return EXIT_FAILURE;
+		input = (uint8_t)value;
 	}
 
 	/* Find device */

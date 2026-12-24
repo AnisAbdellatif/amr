@@ -1140,7 +1140,7 @@ static int logging_thread(void *data)
 		log_buffer_addr = (uintptr_t)amc_ctxt->gcq_payload_base_virt_addr +
 				  amc_ctxt->amc_shared_mem.log_msg.log_msg_buf_off;
 
-		memset((void *)log_buffer_addr, 0x0, amc_ctxt->amc_shared_mem.log_msg.log_msg_buf_len);
+		memset_io((void __iomem *)log_buffer_addr, 0x0, amc_ctxt->amc_shared_mem.log_msg.log_msg_buf_len);
 
 		msg_idx_addr = (uintptr_t)amc_ctxt->gcq_payload_base_virt_addr +
 			       offsetof(struct amc_shared_mem, log_msg.log_msg_index);

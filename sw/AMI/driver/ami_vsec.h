@@ -31,7 +31,16 @@ typedef struct {
 	char     logic_uuid_str[XILINX_LOGIC_UUID_SIZE_BYTES*2+1];
 } endpoints_struct;
 
+struct amc_control_ctxt;
+
 int read_vsec(struct pci_dev *dev, endpoints_struct **endpoints);
+
+/*
+ * Read the logic UUID from the AMC shared memory, only valid once setup_amc()
+ * has succeeded. The UUID string stays empty if it cannot be read.
+ */
+void read_logic_uuid(struct pci_dev *dev, endpoints_struct *endpoints,
+		     struct amc_control_ctxt *amc_ctrl_ctxt);
 
 void release_endpoints(endpoints_struct **endpoints);
 void release_vsec_mem(endpoints_struct **endpoints);

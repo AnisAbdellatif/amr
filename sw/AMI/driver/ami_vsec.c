@@ -21,80 +21,85 @@
  * select), the PCIe link can retrain and get re-enumerated by the kernel's
  * hotplug handler within about a second - well before the AMC firmware has
  * finished bringing up the logic behind this BAR. A readback that lands
- * too early sees all-1s (invalid magic number). Retry with a delay instead
- * of failing on the very first read, mirroring the budget used by
+ * too early sees all-1s (invalid magic number). setup_amc() only waits for a
+ * few hundred milliseconds, so wait here first, mirroring the budget used by
  * gcq_attach_consumer() for the equivalent problem later in bring-up.
  */
 #define VSEC_MAGIC_MAX_ATTEMPTS  (30)   /* Roughly 30 seconds */
 #define VSEC_MAGIC_RETRY_MS      (1000)
 
-static int read_logic_uuid(struct pci_dev *dev, endpoints_struct *endpoints)
+/*
+ * Best effort: a card without a running AMC must still probe, so nothing is
+ * returned and setup_amc() decides what state the device ends up in.
+ */
+static void wait_for_amc(struct pci_dev *dev, endpoints_struct *endpoints)
 {
-	int ret = 0;
-	int i = 0;
 	int attempt = 0;
 	void __iomem *virt_addr = NULL;
-	struct amc_shared_mem shared_mem;
 
-	if (!dev || !endpoints)
-		return -EINVAL;
-
-	if (!endpoints->gcq.found) {
-		DEV_ERR(dev, "Endpoint %s not found!!",
-			XILINX_ENDPOINT_NAME_SGCQ);
-		ret = -ENODEV;
-		goto fail;
-	}
-
-	ret = pci_request_region(dev, endpoints->gcq.bar_num,
-			PCIE_BAR_NAME[endpoints->gcq.bar_num]);
-	if (ret) {
+	if (pci_request_region(dev, endpoints->gcq.bar_num,
+			PCIE_BAR_NAME[endpoints->gcq.bar_num])) {
 		DEV_ERR(dev, "Could not request %s region (%s)",
 			PCIE_BAR_NAME[endpoints->gcq.bar_num],
 			endpoints->gcq.name);
-		ret = -EIO;
-		goto fail;
+		return;
 	}
 
+	/* The magic number is the first word of the shared memory */
 	virt_addr = pci_iomap_range(dev, endpoints->gcq.bar_num,
-			endpoints->gcq.start_addr,
-			endpoints->gcq.bar_len);
+			endpoints->gcq.start_addr + XILINX_SGCQ_SIZE_BYTES,
+			sizeof(uint32_t));
 	if (!virt_addr) {
 		DEV_ERR(dev, "Could not map "
 			"%s endpoint into virtual memory at start address 0x%llx",
 			endpoints->gcq.name, endpoints->gcq.start_addr);
-		ret = -EIO;
 		goto release_bar;
 	}
-	virt_addr += XILINX_SGCQ_SIZE_BYTES;
 
-	do {
-		memcpy_fromio(&shared_mem,
-				virt_addr,
-				sizeof(struct amc_shared_mem));
-
-		if (shared_mem.amc_magic_no == AMC_GCQ_MAGIC_NO)
-			break;
-
+	while (ioread32(virt_addr) != AMC_GCQ_MAGIC_NO) {
 		attempt++;
 		if (attempt >= VSEC_MAGIC_MAX_ATTEMPTS) {
 			DEV_ERR(dev, "AMC magic number not found in %s after %d ms",
 				endpoints->gcq.name, attempt * VSEC_MAGIC_RETRY_MS);
-			ret = -EIO;
-			goto release_bar;
+			break;
 		}
 		msleep(VSEC_MAGIC_RETRY_MS);
-	} while (1);
-
-	if ((shared_mem.uuid.amc_uuid_off + shared_mem.uuid.amc_uuid_len)
-		> endpoints->gcq.bar_len) {
-		DEV_ERR(dev, "Could not map %s UUID offset 0x%08x out of range",
-			endpoints->gcq.name, shared_mem.uuid.amc_uuid_off);
-		ret = -EIO;
-		goto release_bar;
 	}
 
-	virt_addr += shared_mem.uuid.amc_uuid_off;
+	pci_iounmap(dev, virt_addr);
+
+release_bar:
+	pci_release_region(dev, endpoints->gcq.bar_num);
+}
+
+void read_logic_uuid(struct pci_dev *dev, endpoints_struct *endpoints,
+		     struct amc_control_ctxt *amc_ctrl_ctxt)
+{
+	int i = 0;
+	uint32_t uuid_off = 0;
+	uint32_t uuid_len = 0;
+	uint64_t shm_len = 0;
+	void __iomem *virt_addr = NULL;
+
+	if (!dev || !endpoints || !amc_ctrl_ctxt)
+		return;
+
+	uuid_off = amc_ctrl_ctxt->amc_shared_mem.uuid.amc_uuid_off;
+	uuid_len = amc_ctrl_ctxt->amc_shared_mem.uuid.amc_uuid_len;
+
+	/* Size of what setup_amc() mapped behind the sGCQ */
+	shm_len = min_t(uint64_t, endpoints->gcq.bar_len,
+			pci_resource_len(dev, endpoints->gcq.bar_num) -
+			endpoints->gcq.start_addr) - XILINX_SGCQ_SIZE_BYTES;
+
+	if ((uuid_len < XILINX_LOGIC_UUID_SIZE_BYTES) ||
+	    (uuid_off > shm_len) || (uuid_len > shm_len - uuid_off)) {
+		DEV_ERR(dev, "Failed to read logic UUID: offset 0x%08x length 0x%08x out of range",
+			uuid_off, uuid_len);
+		return;
+	}
+
+	virt_addr = amc_ctrl_ctxt->gcq_payload_base_virt_addr + uuid_off;
 	endpoints->logic_uuid_str[0] = '\0';
 
 	for (i = ARRAY_SIZE(endpoints->logic_uuid) - 1; i >= 0; i--) {
@@ -107,17 +112,6 @@ static int read_logic_uuid(struct pci_dev *dev, endpoints_struct *endpoints)
 	}
 
 	DEV_INFO(dev, "Logic uuid = %s", endpoints->logic_uuid_str);
-	pci_iounmap(dev, virt_addr);
-	pci_release_region(dev, endpoints->gcq.bar_num);
-
-	return SUCCESS;
-
-release_bar:
-	pci_release_region(dev, endpoints->gcq.bar_num);
-
-fail:
-	DEV_ERR(dev, "Failed to read logic UUID");
-	return ret;
 }
 
 int read_vsec(struct pci_dev *dev, endpoints_struct **endpoints)
@@ -154,9 +148,7 @@ int read_vsec(struct pci_dev *dev, endpoints_struct **endpoints)
 	strcpy(ep->gcq.name, XILINX_ENDPOINT_NAME_SGCQ);
 	print_endpoint_info(dev, ep->gcq);
 
-	ret = read_logic_uuid(dev, ep);
-	if (ret)
-		goto fail;
+	wait_for_amc(dev, ep);
 
 	DEV_VDBG(dev, "Successfully read Vendor Specific Region (VSEC)");
 	return SUCCESS;

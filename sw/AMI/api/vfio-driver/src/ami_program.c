@@ -27,6 +27,14 @@
 #include "ami_ioctl.h"
 
 /*****************************************************************************/
+/* Defines                                                                   */
+/*****************************************************************************/
+
+/* The AMC takes a boot device in 1 bit and a partition in 4 bits */
+#define MAX_DEVICE	(1)
+#define MAX_PARTITION	(15)
+
+/*****************************************************************************/
 /* Private functions                                                         */
 /*****************************************************************************/
 
@@ -358,7 +366,13 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 {
 	int ret = AMI_STATUS_ERROR;
 
-	if (!dev || !path)
+	if (!dev || !path || (boot_device > MAX_DEVICE))
+		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	if ((partition > MAX_PARTITION) && (partition != AMI_IOC_FPT_UPDATE_MAGIC) &&
+	    (partition != AMI_IOC_PDI_PROGRAM_MAGIC) &&
+	    (partition != AMI_IOC_PDI_APU_PROGRAM_MAGIC) &&
+	    (partition != AMI_IOC_PDI_RPU_PROGRAM_MAGIC))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	/* No reset of any card while this one is written */
@@ -576,7 +590,7 @@ int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
 {
 	int ret = AMI_STATUS_ERROR;
 
-	if (!dev || !(*dev))
+	if (!dev || !(*dev) || (partition > MAX_PARTITION))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (ami_pci_lock(true) != AMI_STATUS_OK)
@@ -597,7 +611,8 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 	int ret = AMI_STATUS_ERROR;
 	struct ami_fpt_partition src_partition_info = {0};
 
-	if (!dev)
+	if (!dev || (src_device > MAX_DEVICE) || (src_part > MAX_PARTITION) ||
+	    (dest_device > MAX_DEVICE) || (dest_part > MAX_PARTITION))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
@@ -625,7 +640,7 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 int ami_prog_get_fpt_header(ami_device *dev, uint8_t boot_device,
 	struct ami_fpt_header *header)
 {
-	if (!dev || !header)
+	if (!dev || !header || (boot_device > MAX_DEVICE))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
@@ -660,7 +675,7 @@ int ami_prog_get_fpt_header(ami_device *dev, uint8_t boot_device,
 int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 	uint32_t num, struct ami_fpt_partition *partition)
 {
-	if (!dev || !partition)
+	if (!dev || !partition || (boot_device > MAX_DEVICE) || (num > MAX_PARTITION))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
@@ -693,7 +708,7 @@ int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 int ami_prog_set_fpt_flags(ami_device *dev, uint8_t boot_device,
 	uint32_t num, uint32_t flags)
 {
-	if (!dev)
+	if (!dev || (boot_device > MAX_DEVICE) || (num > MAX_PARTITION))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
@@ -730,7 +745,7 @@ int ami_prog_set_fpt_flags(ami_device *dev, uint8_t boot_device,
 int ami_prog_get_fpt_partition(ami_device *dev, uint8_t boot_device,
 	uint32_t num, struct ami_fpt_partition *partition)
 {
-	if (!dev || !partition)
+	if (!dev || !partition || (boot_device > MAX_DEVICE))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)

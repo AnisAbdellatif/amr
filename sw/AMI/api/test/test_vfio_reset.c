@@ -38,6 +38,7 @@
 #include "ami_sensor_internal.h"
 #include "ami_gcq_common.h"
 #include "ami_mfg_info.h"
+#include "ami_ioctl.h"
 #include "ami_sdr.h"
 #include "metal_compat.h"
 
@@ -928,6 +929,44 @@ static void test_strings(void **state)
 	assert_string_equal(buf, "ALVEO V80");
 }
 
+/* exported by this library only, no header has it */
+int ami_prog_set_fpt_flags(ami_device *dev, uint8_t boot_device, uint32_t num, uint32_t flags);
+
+/* The AMC would get other numbers than the caller asked for */
+static void test_out_of_range(void **state)
+{
+	struct ami_fpt_partition part = { 0 };
+	struct ami_fpt_header hdr = { 0 };
+	ami_device *dev = find();
+	int ret[] = {
+		ami_prog_download_pdi(dev, "/dev/null", 2, 0, NULL),
+		ami_prog_download_pdi(dev, "/dev/null", 0, 16, NULL),
+		ami_prog_update_fpt(dev, "/dev/null", 2, NULL),
+		ami_prog_device_boot(&dev, 17),
+		ami_prog_copy_partition(dev, 2, 0, 0, 0, NULL),
+		ami_prog_copy_partition(dev, 0, 16, 0, 0, NULL),
+		ami_prog_copy_partition(dev, 0, 0, 2, 0, NULL),
+		ami_prog_copy_partition(dev, 0, 0, 0, 16, NULL),
+		ami_prog_get_fpt_header(dev, 2, &hdr),
+		ami_prog_get_fpt_partition(dev, 2, 0, &part),
+		ami_prog_set_fpt_partition(dev, 2, 0, &part),
+		ami_prog_set_fpt_partition(dev, 0, 16, &part),
+		ami_prog_set_fpt_flags(dev, 2, 0, 0),
+		ami_prog_set_fpt_flags(dev, 0, 16, 0),
+	};
+
+	for (size_t i = 0; i < sizeof(ret) / sizeof(ret[0]); i++)
+		assert_int_equal(ret[i], AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	assert_string_equal(events, "");
+
+	assert_int_equal(ami_prog_set_fpt_flags(dev, 1, 15, 0), AMI_STATUS_OK);
+	assert_int_equal(ami_prog_set_fpt_partition(dev, 1, 15, &part), AMI_STATUS_OK);
+	/* with the lock against resets held */
+	assert_string_equal(events, "flash flash");
+	ami_dev_delete(&dev);
+}
+
 /*****************************************************************************/
 
 int main(void)
@@ -945,6 +984,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_device_boot_late, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_device_boot_fails, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_strings, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_out_of_range, setup, teardown),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

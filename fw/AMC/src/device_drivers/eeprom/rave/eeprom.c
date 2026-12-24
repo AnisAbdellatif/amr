@@ -52,6 +52,10 @@
 #define EEPROM_FIELD_NA_SIZE             (0U) /* For non-existent fields */
 #define EEPROM_DEVICE_ID_CHECK_TRY_COUNT (3U)
 
+/* Size of the device in bytes */
+#define EEPROM_DEVICE_SIZE \
+	(pxThis->xEepromCfg.ucEepromPageSize * pxThis->xEepromCfg.usEepromNumPages)
+
 /* Verbose data log - disabled by default */
 /* #define EEPROM_VERBOSE_DEBUG_ENABLE */
 
@@ -989,7 +993,8 @@ int iEEPROM_ReadRawValue(uint8_t* pucData, uint8_t ucSizeBytes, uint8_t ucEeprom
 	if ((UPPER_FIREWALL == pxThis->ulUpperFirewall) &&
 		(LOWER_FIREWALL == pxThis->ulLowerFirewall) && (NULL != pucData) &&
 		(EEPROM_ADDRESS_SIZE_UNINITIALISED != pxThis->xEepromCfg.ucEepromAddressSize) &&
-		(EEPROM_MAX_DATA_SIZE >= ucSizeBytes)) {
+		(EEPROM_MAX_DATA_SIZE >= ucSizeBytes) &&
+		(EEPROM_DEVICE_SIZE >= (ucEepromAddr + ucSizeBytes))) {
 		iStatus = OK;
 		if (OK != ucEepromReadMultiBytes(ucEepromAddr, pucData, ucSizeBytes)) {
 			iStatus = ERROR;
@@ -1011,7 +1016,9 @@ int iEEPROM_WriteRawValue(uint8_t* pucData, uint8_t ucSizeBytes, uint8_t ucEepro
 	if ((UPPER_FIREWALL == pxThis->ulUpperFirewall) &&
 		(LOWER_FIREWALL == pxThis->ulLowerFirewall) && (NULL != pucData) &&
 		(EEPROM_ADDRESS_SIZE_UNINITIALISED != pxThis->xEepromCfg.ucEepromAddressSize) &&
-		(EEPROM_MAX_DATA_SIZE >= ucSizeBytes)) {
+		(EEPROM_MAX_DATA_SIZE >= ucSizeBytes) &&
+		(EEPROM_DEVICE_SIZE >= (ucEepromAddr + ucSizeBytes)) &&
+		(UTIL_MAX_UINT8 >= (ucEepromAddr + ucSizeBytes - 1))) { /* page address is 8 bits */
 		iStatus = OK;
 
 		if (EEPROM_DATA_SINGLE_BYTE == ucSizeBytes) {

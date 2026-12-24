@@ -185,7 +185,7 @@ struct amc_compat_entry {
  * is intentionally not compared.
  *
  * NOTE: Keep this table in sync with the equivalent table in
- * driver/ami_amc_control.c (amc_compat_table).
+ * driver/ami_base.c (amc_compat_table).
  */
 static const struct amc_compat_entry amc_compat_table[] = {
 	{ 3, 1 }, /* AMC 3.1.0 */

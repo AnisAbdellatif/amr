@@ -130,7 +130,6 @@ add_test(NAME test_vfio_gcq
 
 add_executable(test_vfio_open
 	test_vfio_open.c
-	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/gcq_userspace.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_gcq_common.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_sdr.c
 )

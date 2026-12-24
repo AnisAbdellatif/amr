@@ -24,8 +24,10 @@
 #include "cmocka.h"
 
 /* VFIO library includes */
-#include "gcq_userspace.h"
 #include "metal_compat.h"
+#include "ami_gcq_common.h"
+/* For the static functions */
+#include "gcq_userspace.c"
 
 #define MIB		(1024UL * 1024)
 
@@ -155,10 +157,48 @@ static void test_bar0_size(void **state)
 	assert_int_equal(gcq_userspace_deinit(), GCQ_ERRORS_NONE);
 }
 
+/* A card which is off the bus reads as all ones, that is not endless data. */
+static void test_card_off_the_bus(void **state)
+{
+	uint32_t produced = 5;
+	GCQRing ring = { .ullRingProducedAddr = (uintptr_t)&produced, .ulRingConsumed = 5 };
+
+	(void)state;
+	assert_false(gcq_can_consume(&ring, NULL));
+	produced = 6;
+	assert_true(gcq_can_consume(&ring, NULL));
+	produced = UINT32_MAX;
+	assert_false(gcq_can_consume(&ring, NULL));
+}
+
+/* Sessions start at different command IDs. All 4 are equal once in 2^48 runs. */
+static void test_random_first_cid(void **state)
+{
+	uint16_t cid[4];
+	bool differ = false;
+
+	(void)state;
+	assert_int_equal(gcq_userspace_init(), GCQ_ERRORS_NONE);
+
+	for (int i = 0; i < 4; i++) {
+		gcq_metal_ctx *ctx = NULL;
+
+		assert_int_equal(gcq_userspace_create_context(&ctx, 7, false), GCQ_ERRORS_NONE);
+		cid[i] = gcq_userspace_pending(ctx)->last_cid;
+		differ |= (cid[i] != cid[0]);
+		assert_int_equal(gcq_userspace_destroy_context(ctx), GCQ_ERRORS_NONE);
+	}
+
+	assert_true(differ);
+	assert_int_equal(gcq_userspace_deinit(), GCQ_ERRORS_NONE);
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_bar0_size),
+		cmocka_unit_test(test_card_off_the_bus),
+		cmocka_unit_test(test_random_first_cid),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

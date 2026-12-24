@@ -19,6 +19,7 @@
 
 /* For invalidating the first PDI chunk in case the download fails */
 #define INVALID_BOOT_TAG	(0xFFFFFFFF)
+#define BOOT_TAG_OFFSET		(0x14)  /* Same as HAL_APC_PDI_BIT_MASK in the AMC */
 #define BOOT_TAG_CHUNK		(0)
 
 
@@ -114,7 +115,9 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 					eventfd_signal(efd_ctx, bytes_to_write);
 				#endif
 		} else {
-			uint32_t boot_tag = INVALID_BOOT_TAG;
+			/* The first chunk is a full chunk, so the tag is within `buf` */
+			uint32_t *boot_tag = (uint32_t*)&buf[BOOT_TAG_OFFSET];
+			uint32_t valid_boot_tag = *boot_tag;
 
 			AMI_VDBG(
 				amc_ctrl_ctxt,
@@ -123,11 +126,15 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 
 			/*
 			 * If there's more than one chunk we must invalidate the boot
-			 * tag and write the first chunk last.
+			 * tag and write the first chunk last. Send the whole chunk:
+			 * the AMC programs full flash pages, so a shorter write would
+			 * also program stale data from the shared memory.
 			 */
+			*boot_tag = INVALID_BOOT_TAG;
 			ret = submit_gcq_command(amc_ctrl_ctxt, GCQ_SUBMIT_CMD_DOWNLOAD_PDI,
 				MK_PDI_FLAGS(boot_device, part, BOOT_TAG_CHUNK, false),
-				(uint8_t*)&boot_tag, sizeof(uint32_t));
+				buf, bytes_to_write);
+			*boot_tag = valid_boot_tag;
 
 			/*
 			 * Don't signal to the user here but we do increment

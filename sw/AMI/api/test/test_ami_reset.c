@@ -1160,6 +1160,45 @@ void test_boot(void **state)
 	ami_dev_delete(&dev);
 }
 
+/* An AVED card selects the partition and loads it in a hot reset. */
+void test_boot_aved(void **state)
+{
+	ami_device *dev = NULL;
+
+	set_base("aved\n");
+	dev = find("c1:00.0");
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
+	assert_string_equal(events, "boot " REMOVED_AVED " reset release rescan");
+	assert_non_null(dev);
+	assert_false(is_locked(LOCK_EX));
+
+	/* the partition cannot be selected: no reset */
+	events[0] = '\0';
+	fail_ioctl = AMI_IOC_DEVICE_BOOT;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "");
+	assert_non_null(dev);
+
+	/* the GPIO cannot be set: the card stays up with the old image */
+	fail_ioctl = AMI_IOC_WRITE_BAR;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "boot -0000:c1:00.1 rescan");
+	assert_non_null(dev);
+	assert_false(is_locked(LOCK_EX));
+	fail_ioctl = 0;
+	ami_dev_delete(&dev);
+
+	/* a driver which reports AMR is the same as one without the attribute */
+	events[0] = '\0';
+	set_base("amr\n");
+	dev = find("c1:00.0");
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
+	assert_events("boot " REMOVED " rescan");
+	ami_dev_delete(&dev);
+}
+
 void test_boot_errors(void **state)
 {
 	ami_device *dev = find("c1:00.0");
@@ -1388,6 +1427,7 @@ int main(void)
 		RESET_TEST(test_hot_reset_errors),
 		RESET_TEST(test_hot_reset_aved),
 		RESET_TEST(test_boot),
+		RESET_TEST(test_boot_aved),
 		RESET_TEST(test_boot_errors),
 		RESET_TEST(test_lock),
 		RESET_TEST(test_no_lock_file),

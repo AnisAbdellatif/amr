@@ -236,9 +236,11 @@ int ami_prog_update_fpt(ami_device *dev, const char *path, uint8_t boot_device,
 /*
  * Set the device boot partition, with the lock held.
  *
- * FW triggers a full system POR via XilPM after selecting the partition.
- * The POR brings down the PCIe link, so every PF on the slot must be
- * removed from the PCI tree before the link goes down.  Sequence:
+ * On an AVED card the ioctl only selects the partition and a hot reset loads it.
+ *
+ * On an AMR card, FW triggers a full system POR via XilPM after selecting the
+ * partition. The POR brings down the PCIe link, so every PF on the slot must
+ * be removed from the PCI tree before the link goes down.  Sequence:
  *   1. Issue the ioctl (tells FW to select partition + trigger POR)
  *   2. Release our device handle (closes cdev fd)
  *   3. Remove all PFs from the PCI tree via sysfs
@@ -286,6 +288,10 @@ static int device_boot(struct ami_device **dev, uint32_t partition)
 			errno,
 			strerror(errno)
 		);
+
+	/* No POR on an AVED card, the hot reset loads the selected partition */
+	if ((*dev)->base == AMI_BASE_AVED)
+		return ami_dev_hot_reset(dev);
 
 	/* Ioctl succeeded - POR is imminent. Release our device handle. */
 	ami_dev_delete(dev);

@@ -754,14 +754,14 @@ typedef struct {
 #define get_pcie_status_detected_parity(status)  \
 	((status & PCI_STATUS_DETECTED_PARITY) >> PCI_STATUS_DETECTED_PARITY_OFFSET)
 
-#define get_pcie_class_revision_id(class_revisio)           \
-	((class_revision >> PCI_CLASS_REVISION_ID) & PCI_CLASS_REVISION_ID_MASK)
-#define get_pcie_class_revision_prg_int(class_revisio)      \
-	((class_revision >> PCI_CLASS_REVISION_PROG_IF) & PCI_CLASS_REVISION_PROG_IF_MASK)
-#define get_pcie_class_revision_subclass(class_revisio)     \
-	((class_revision >> PCI_CLASS_REVISION_SUBCLASS) & PCI_CLASS_REVISION_SUBCLASS_MASK)
-#define get_pcie_class_revision_classcode(class_revisio)    \
-	((class_revision >> PCI_CLASS_REVISION_CLASSCODE) & PCI_CLASS_REVISION_CLASSCODE_MASK)
+#define get_pcie_class_revision_id(class_revision)           \
+	(((class_revision) >> PCI_CLASS_REVISION_ID) & PCI_CLASS_REVISION_ID_MASK)
+#define get_pcie_class_revision_prg_int(class_revision)      \
+	(((class_revision) >> PCI_CLASS_REVISION_PROG_IF) & PCI_CLASS_REVISION_PROG_IF_MASK)
+#define get_pcie_class_revision_subclass(class_revision)     \
+	(((class_revision) >> PCI_CLASS_REVISION_SUBCLASS) & PCI_CLASS_REVISION_SUBCLASS_MASK)
+#define get_pcie_class_revision_classcode(class_revision)    \
+	(((class_revision) >> PCI_CLASS_REVISION_CLASSCODE) & PCI_CLASS_REVISION_CLASSCODE_MASK)
 
 void get_pcie_bar_info(struct pci_dev *dev, int bar_idx, struct bar_header_struct *bar);
 

@@ -37,6 +37,7 @@
 
 #define GCQ_ALLOC_MAGIC                 (0x5847513F)
 #define GCQ_MIN_NUM_SLOTS               (2)
+#define GCQ_MAX_NUM_SLOTS               (1U << 16)
 
 /* Producer address offsets */
 #define GCQ_PRODUCER_SQ_TAIL_POINTER    (0x0000)  /* RW */
@@ -275,18 +276,18 @@ static inline bool gcq_is_ring_empty(const GCQRing *pxRing)
 static inline uint32_t gcq_get_max_slots(uint64_t ullRingLen,
 	const uint32_t ulSQSlotSize, const uint32_t ulCQSlotSize)
 {
-	uint32_t ulTotalLen = 0;
+	const uint64_t ullSlotLen = (uint64_t)ulSQSlotSize + ulCQSlotSize;
 	uint32_t ulNumSlots = 1;
 
-	while (ulTotalLen <= ullRingLen) {
-		/* Allocate an even number of slots starting at 2 */
+	/*
+	 * Allocate an even number of slots starting at 2. The ring length is based
+	 * on the ring header plus a number of SQ/CQ slots.
+	 */
+	while ((ulNumSlots < GCQ_MAX_NUM_SLOTS) &&
+		(sizeof(GCQHeader) + ((uint64_t)ulNumSlots * 2 * ullSlotLen) <= ullRingLen))
 		ulNumSlots <<= 1;
 
-		/* The ring length is based on the ring header plus a number of SQ/CQ slots */
-		ulTotalLen = sizeof(GCQHeader) + (ulNumSlots * (ulSQSlotSize + ulCQSlotSize));
-	}
-
-	return (ulNumSlots >> 1);
+	return ulNumSlots;
 }
 
 /**

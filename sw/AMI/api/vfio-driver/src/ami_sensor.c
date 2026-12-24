@@ -42,6 +42,28 @@
  * per repo instead of one per sensor value. */
 #define SDR_REPO_CACHE_TTL_MS	(1000)
 
+/*
+ * Repositories to fetch, in the order of dev->sdr_repos. These are the AMI proxy
+ * values, the firmware translates them to its own (0xC1, 0xC2...).
+ */
+static const uint8_t sdr_repo_types[] = {
+	AMC_PROXY_CMD_SENSOR_REPO_TEMP,
+	AMC_PROXY_CMD_SENSOR_REPO_VOLTAGE,
+	AMC_PROXY_CMD_SENSOR_REPO_CURRENT,
+	AMC_PROXY_CMD_SENSOR_REPO_POWER,
+	AMC_PROXY_CMD_SENSOR_REPO_TOTAL_POWER,
+	AMC_PROXY_CMD_SENSOR_REPO_FPT,
+};
+#define NUM_SDR_REPOS	((int)(sizeof(sdr_repo_types) / sizeof(sdr_repo_types[0])))
+
+/*
+ * There are two repositories with power sensors and their record IDs overlap, so
+ * the sensor ID holds the index of the repository above the 8-bit record ID.
+ */
+#define SDR_SID(repo, id)	(((repo) << 8) | (id))
+#define SDR_SID_REPO(sid)	((sid) >> 8)
+#define SDR_SID_ID(sid)		((sid) & 0xFF)
+
 /*****************************************************************************/
 /* Local function declarations                                               */
 /*****************************************************************************/
@@ -117,7 +139,6 @@ static int read_sensor_attr(struct ami_sensor_attr *attr);
 /**
  * get_single_sensor_val() - Get a single sensor value.
  * @dev: Device handle.
- * @sensor_type: Sensor type.
  * @sid: Sensor ID.
  * @attr: Pointer to sensor attribute to populate.
  * @status_attr: Pointer to status attribute to populate.
@@ -130,8 +151,8 @@ static int read_sensor_attr(struct ami_sensor_attr *attr);
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
  */
-static int get_single_sensor_val(ami_device *dev, enum ami_sensor_type sensor_type,
-	int sid, struct ami_sensor_attr *attr, struct ami_sensor_attr *status_attr, bool *fresh);
+static int get_single_sensor_val(ami_device *dev, int sid,
+	struct ami_sensor_attr *attr, struct ami_sensor_attr *status_attr, bool *fresh);
 
 /**
  * find_sensor_data() - Find a specific data struct for a given sensor.
@@ -261,10 +282,13 @@ static int read_hwmon(const char *hwmon, int hwmon_num, const char *attr, char *
 	if (!buf || (!hwmon && !attr))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
+	/* read() does not terminate the string. */
+	memset(buf, 0x00, AMI_HWMON_MAX_STR);
+
 	file = open_hwmon(hwmon, hwmon_num, attr, O_RDONLY);
 
 	if (file != AMI_INVALID_FD) {
-		if (AMI_LINUX_STATUS_ERROR != read(file, buf, AMI_HWMON_MAX_STR))
+		if (AMI_LINUX_STATUS_ERROR != read(file, buf, AMI_HWMON_MAX_STR - 1))
 			ret = AMI_STATUS_OK;
 		else
 			ret = AMI_API_ERROR(AMI_ERROR_EIO);
@@ -433,13 +457,12 @@ static uint64_t sensor_monotonic_ms(void)
 /*
  * Fetch a single sensor value over IOCTL.
  */
-static int get_single_sensor_val(ami_device *dev, enum ami_sensor_type sensor_type,
-	int sid, struct ami_sensor_attr *attr, struct ami_sensor_attr *status_attr, bool *fresh)
+static int get_single_sensor_val(ami_device *dev, int sid,
+	struct ami_sensor_attr *attr, struct ami_sensor_attr *status_attr, bool *fresh)
 {
 	extern struct sdr_record *ami_find_sdr_record(struct sdr_repo *repo, uint8_t sensor_id);
 	extern long ami_make_val(enum sdr_value_type type, uint8_t size, uint8_t *data);
-	int repo_index = -1;
-	int sdr_type = -1;
+	int repo_index = SDR_SID_REPO(sid);
 	uint64_t age_ms;
 	int ret;
 	struct sdr_record *rec;
@@ -450,29 +473,6 @@ static int get_single_sensor_val(ami_device *dev, enum ami_sensor_type sensor_ty
 
 	if (ami_open_cdev(dev) != AMI_STATUS_OK) {
 		return AMI_STATUS_ERROR;
-	}
-
-	/* Map sensor type to repo index and SDR type */
-	switch (sensor_type) {
-		case AMI_SENSOR_TYPE_TEMP:
-			repo_index = 0;
-			sdr_type = AMC_PROXY_CMD_SENSOR_REPO_TEMP;
-			break;
-		case AMI_SENSOR_TYPE_VOLTAGE:
-			repo_index = 1;
-			sdr_type = AMC_PROXY_CMD_SENSOR_REPO_VOLTAGE;
-			break;
-		case AMI_SENSOR_TYPE_CURRENT:
-			repo_index = 2;
-			sdr_type = AMC_PROXY_CMD_SENSOR_REPO_CURRENT;
-			break;
-		case AMI_SENSOR_TYPE_POWER:
-			repo_index = 3;
-			sdr_type = AMC_PROXY_CMD_SENSOR_REPO_POWER;
-			break;
-		default:
-			fprintf(stderr, "[SENSOR_READ] ERROR: Unsupported sensor type %d\n", sensor_type);
-			return AMI_STATUS_ERROR;
 	}
 
 	if (repo_index >= dev->num_sdr_repos) {
@@ -489,7 +489,8 @@ static int get_single_sensor_val(ami_device *dev, enum ami_sensor_type sensor_ty
 	if ((dev->sdr_repo_fetch_ms[repo_index] == 0) ||
 	    (age_ms >= SDR_REPO_CACHE_TTL_MS)) {
 		ami_free_sdr_repo(&dev->sdr_repos[repo_index]);
-		ret = ami_gcq_get_sdr(dev->gcq_ctx, sdr_type, &dev->sdr_repos[repo_index]);
+		ret = ami_gcq_get_sdr(dev->gcq_ctx, sdr_repo_types[repo_index],
+			&dev->sdr_repos[repo_index]);
 		if (ret != 0) {
 			/* SDR fetch failed - sensor not available on this hardware */
 			/* Silently skip - this is expected for optional sensor types */
@@ -499,9 +500,10 @@ static int get_single_sensor_val(ami_device *dev, enum ami_sensor_type sensor_ty
 	}
 
 	/* Find the sensor record in the refreshed SDR */
-	rec = ami_find_sdr_record(&dev->sdr_repos[repo_index], sid);
+	rec = ami_find_sdr_record(&dev->sdr_repos[repo_index], SDR_SID_ID(sid));
 	if (!rec) {
-		fprintf(stderr, "[SENSOR_READ] ERROR: Sensor id=%d not found in repo %d\n", sid, repo_index);
+		fprintf(stderr, "[SENSOR_READ] ERROR: Sensor id=%d not found in repo %d\n",
+			SDR_SID_ID(sid), repo_index);
 		return AMI_STATUS_ERROR;
 	}
 
@@ -774,7 +776,7 @@ static int get_value(ami_device *dev, const char *sensor_name,
 			/* If user requested status, use IOCTL instead. */
 			if (status) {
 				bool f = false;
-				ret = get_single_sensor_val(dev, type, data->sid,
+				ret = get_single_sensor_val(dev, data->sid,
 					&data->value, &data->status, &f);
 
 				if (!ret) {
@@ -928,38 +930,25 @@ int ami_sensor_discover(ami_device *dev)
 		/* ami_gcq_get_sdr is declared in ami_gcq_common.h */
 		/* ami_free_sdr_repo is declared in ami_sdr.h */
 
-		/* Sensor types to fetch
-		 * Use AMI proxy values (2, 3, 4...) which firmware translates to ASDM values (0xC1, 0xC2...)
-		 */
-		uint8_t repo_types[] = {
-			AMC_PROXY_CMD_SENSOR_REPO_TEMP,        /* 2 -> ASDM maps to 0xC1 */
-			AMC_PROXY_CMD_SENSOR_REPO_VOLTAGE,     /* 3 -> ASDM maps to 0xC2 */
-			AMC_PROXY_CMD_SENSOR_REPO_CURRENT,     /* 4 -> ASDM maps to 0xC3 */
-			AMC_PROXY_CMD_SENSOR_REPO_POWER,       /* 5 -> ASDM maps to 0xC4 */
-			AMC_PROXY_CMD_SENSOR_REPO_TOTAL_POWER, /* 6 -> ASDM maps to 0xC6 */
-			AMC_PROXY_CMD_SENSOR_REPO_FPT          /* 8 -> FPT info */
-		};
-		int num_repo_types = sizeof(repo_types) / sizeof(repo_types[0]);
-
 		/* Allocate SDR repo array, an earlier discovery may have left one */
 		if (!dev->sdr_repos)
-			dev->sdr_repos = (struct sdr_repo *)calloc(num_repo_types, sizeof(struct sdr_repo));
+			dev->sdr_repos = (struct sdr_repo *)calloc(NUM_SDR_REPOS, sizeof(struct sdr_repo));
 		if (!dev->sdr_repos) {
 			return AMI_API_ERROR(AMI_ERROR_ENOMEM);
 		}
 
-		dev->num_sdr_repos = num_repo_types;
+		dev->num_sdr_repos = NUM_SDR_REPOS;
 
 		/* Fetch each SDR type and track which ones succeeded */
 		int sdr_ok = 0;
 		int sdr_not_supported = 0;
 		int sdr_genuine_fail = 0;
-		bool repo_available[num_repo_types];
+		bool repo_available[NUM_SDR_REPOS];
 		memset(repo_available, 0, sizeof(repo_available));
 
-		for (int i = 0; i < num_repo_types; i++) {
+		for (int i = 0; i < NUM_SDR_REPOS; i++) {
 			ami_free_sdr_repo(&dev->sdr_repos[i]);
-			int ret = ami_gcq_get_sdr(dev->gcq_ctx, repo_types[i], &dev->sdr_repos[i]);
+			int ret = ami_gcq_get_sdr(dev->gcq_ctx, sdr_repo_types[i], &dev->sdr_repos[i]);
 			if (ret == 0) {
 				/* Success - mark this repo as available */
 				sdr_ok++;
@@ -1068,7 +1057,7 @@ int ami_sensor_discover(ami_device *dev)
 				sdata = (struct ami_sensor_data*)calloc(1, sizeof(struct ami_sensor_data));
 				if (!sdata) continue;
 
-				sdata->sid = rec->id;
+				sdata->sid = SDR_SID(repo_idx, rec->id);
 				sdata->type = ami_type;
 				sdata->mod = (rec->unit_mod == -3) ? AMI_SENSOR_UNIT_MOD_MILLI :
 				             (rec->unit_mod == -6) ? AMI_SENSOR_UNIT_MOD_MICRO :
@@ -1093,6 +1082,8 @@ int ami_sensor_discover(ami_device *dev)
 						sensor->sensor_data->current = sdata;
 						break;
 					case AMI_SENSOR_TYPE_POWER:
+						/* The total replaces a power sensor of the same name. */
+						free(sensor->sensor_data->power);
 						sensor->sensor_data->power = sdata;
 						break;
 					default:
@@ -1246,7 +1237,7 @@ int ami_sensor_discover(ami_device *dev)
 
 		attribute->valid = true;
 		attribute->type = attr;
-		memcpy(attribute->hwmon, *sensor_files, AMI_HWMON_MAX_STR);
+		snprintf(attribute->hwmon, sizeof(attribute->hwmon), "%s", *sensor_files);
 
 		/*
 		 * Read only the sensor name.

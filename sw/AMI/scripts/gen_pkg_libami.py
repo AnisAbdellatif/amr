@@ -276,6 +276,7 @@ def main(args):
 
         # For VFIO driver, also include vfio-driver sources
         if opt.driver == 'vfio':
+            api_srcs.append('driver/ami_shared.h')
             vfio_driver_dir = join(PROJECT_DIR, 'api', 'vfio-driver')
             if os.path.exists(vfio_driver_dir):
                 for path, _, files in walk(vfio_driver_dir):

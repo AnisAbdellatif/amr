@@ -28,6 +28,7 @@
 #include "metal_compat.h"
 #include "ami_mfg_info.h"
 #include "ami_sdr.h"
+#include "../../../driver/ami_shared.h"
 
 /* For VFIO mmap support */
 #include <sys/mman.h>
@@ -74,7 +75,6 @@
 static uint64_t ami_monotonic_ms(void);
 static void ami_format_logic_uuid(const uint8_t uuid[16], char out[33]);
 static void cache_shared_mem_info(ami_device *dev);
-static bool amc_version_is_compatible(uint8_t major, uint8_t minor);
 
 /**
  * open_sysfs() - Open a sysfs node for either reading or writing (or both).
@@ -168,49 +168,6 @@ static int find_dev(ami_device **dev, uint32_t domain, int b, int d, int f,
 /*****************************************************************************/
 /* Local function definitions                                                */
 /*****************************************************************************/
-
-/**
- * struct amc_compat_entry - a single AMC version entry in the compatibility table.
- * @major: AMC major version.
- * @minor: AMC minor version.
- */
-struct amc_compat_entry {
-	uint8_t major;
-	uint8_t minor;
-};
-
-/*
- * Table of AMC firmware versions considered compatible with this AMI build
- * (GIT_TAG_VER_MAJOR.GIT_TAG_VER_MINOR, see ami_api_version.h). Patch version
- * is intentionally not compared.
- *
- * NOTE: Keep this table in sync with the equivalent table in
- * driver/ami_base.c (amc_compat_table).
- */
-static const struct amc_compat_entry amc_compat_table[] = {
-	{ 3, 1 }, /* AMC 3.1.0 */
-	{ 3, 0 }, /* AMC 3.0.0 */
-	{ 2, 0 }, /* AMC 2.0.0 */
-};
-
-/**
- * amc_version_is_compatible() - look up an AMC version in the compatibility table.
- * @major: the AMC major version number
- * @minor: the AMC minor version number
- *
- * Return: true if the given AMC version is listed as compatible.
- */
-static bool amc_version_is_compatible(uint8_t major, uint8_t minor)
-{
-	size_t i;
-
-	for (i = 0; i < (sizeof(amc_compat_table) / sizeof(amc_compat_table[0])); i++) {
-		if ((amc_compat_table[i].major == major) && (amc_compat_table[i].minor == minor))
-			return true;
-	}
-
-	return false;
-}
 
 /*
  * ami_format_logic_uuid() - Format 16-byte AMC UUID for display.
@@ -799,7 +756,7 @@ int ami_open_cdev(ami_device *dev)
 					dev->amc_ver_minor = amc_min;
 					dev->amc_ver_patch = amc_pat;
 					dev->amc_ver_cache_ms = ami_monotonic_ms();
-					heartbeat = amc_version_is_compatible(amc_maj, amc_min);
+					heartbeat = amr_amc_is_supported(amc_maj, amc_min);
 				}
 			}
 
@@ -1745,7 +1702,7 @@ int ami_dev_open_ready(ami_device *dev)
 	if (!dev->amc_version_cached && !ami_dev_is_amc_responsive(dev))
 		return AMI_API_ERROR_M(AMI_ERROR_EIO, "the AMC does not answer");
 
-	if (!amc_version_is_compatible(dev->amc_ver_major, dev->amc_ver_minor))
+	if (!amr_amc_is_supported(dev->amc_ver_major, dev->amc_ver_minor))
 		return AMI_API_ERROR_M(
 			AMI_ERROR_EVER,
 			"not possible with AMC version %d.%d.%d",
@@ -1822,10 +1779,10 @@ int ami_dev_get_state(ami_device *dev, char buf[AMI_DEV_STATE_SIZE])
 		}
 
 		/*
-		 * Determine state based on version compatibility against the
-		 * amc_compat_table (major.minor match; patch is ignored).
+		 * Determine state based on version compatibility (major.minor
+		 * match; patch is ignored).
 		 */
-		if (amc_version_is_compatible(ver.major, ver.minor)) {
+		if (amr_amc_is_supported(ver.major, ver.minor)) {
 			strncpy(buf, "READY", AMI_DEV_STATE_SIZE - 1);
 		} else {
 			strncpy(buf, "COMPAT", AMI_DEV_STATE_SIZE - 1);

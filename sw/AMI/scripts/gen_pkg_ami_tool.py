@@ -285,6 +285,7 @@ def main(args):
         # Include the recovery helper and VFIO driver sources for userspace installs.
         if opt.driver == 'vfio':
             ami_tool_srcs.append('scripts/recover_vfio_device.sh')
+            ami_tool_srcs.append('driver/ami_shared.h')
             vfio_driver_dir = join(PROJECT_DIR, 'api', 'vfio-driver')
             if os.path.exists(vfio_driver_dir):
                 for path, _, files in walk(vfio_driver_dir):

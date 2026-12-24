@@ -15,11 +15,7 @@
 #endif
 
 #include "ami_base.h"
-
-#define BOOT_TAG_OFFSET		(0x14)  /* Same as HAL_APC_PDI_BIT_MASK in the AMC */
-#define PDI_HEADER_OFFSET	(0x10)
-#define PDI_ALIGNMENT		(0x8000)  /* The PMC looks for a PDI at every 32K */
-#define PDI_LAST_POSITION	(0x80000)  /* Behind the FPT of an AMR image, AVED: 0x8000 */
+#include "ami_shared.h"
 
 /*****************************************************************************/
 /* Structs                                                                   */
@@ -108,31 +104,9 @@ _Static_assert(sizeof(struct amc_shared_mem) == 48, "wrong shared memory table s
 _Static_assert(offsetof(struct amc_shared_mem, uuid) == 20, "wrong shared memory table offset");
 _Static_assert(offsetof(struct amc_shared_mem, log_msg) == 28, "wrong shared memory table offset");
 
-/**
- * struct amc_compat_entry - a single AMC version entry in the compatibility table.
- * @major: AMC major version.
- * @minor: AMC minor version.
- */
-struct amc_compat_entry {
-	uint16_t major;
-	uint16_t minor;
-};
-
 /*****************************************************************************/
 /* Local Variables                                                           */
 /*****************************************************************************/
-
-/*
- * AMC versions of the AMR base design which work with this driver.
- *
- * NOTE: Keep this table in sync with the equivalent table in
- * api/vfio-driver/src/ami_device.c (amc_compat_table).
- */
-static const struct amc_compat_entry amc_compat_table[] = {
-	{ 3, 1 }, /* AMC 3.1.0 */
-	{ 3, 0 }, /* AMC 3.0.0 */
-	{ 2, 0 }, /* AMC 2.0.0 */
-};
 
 static const struct ami_base aved_base = {
 	.name			= "aved",
@@ -163,8 +137,8 @@ static const struct ami_base amr_base = {
 	.bar0_len		= 8 * 1024 * 1024,
 	.gcq_major		= 1,
 	.gcq_minor		= 0,
-	.amc_major		= 3,
-	.amc_minor		= 1,
+	.amc_major		= AMR_AMC_MAJOR,
+	.amc_minor		= AMR_AMC_MINOR,
 	.pdi_chunk_bytes	= 6144 * 1024,
 	/* HAL_RPU_MEMORY_BUFFER_BASE, 32 MiB to 128 MiB, not in the shared memory */
 	.pdi_buffer_bytes	= 96 * 1024 * 1024,
@@ -205,18 +179,11 @@ const struct ami_base *ami_base_detect(uint64_t bar0_len)
  */
 bool ami_base_amc_is_supported(const struct ami_base *base, uint16_t major, uint16_t minor)
 {
-	size_t i;
-
 	/* Same rule as in the driver of the AVED releases */
 	if (base == &aved_base)
 		return (major == base->amc_major) && (minor <= base->amc_minor);
 
-	for (i = 0; i < sizeof(amc_compat_table) / sizeof(amc_compat_table[0]); i++) {
-		if ((amc_compat_table[i].major == major) && (amc_compat_table[i].minor == minor))
-			return true;
-	}
-
-	return false;
+	return amr_amc_is_supported(major, minor);
 }
 
 /*
@@ -316,20 +283,7 @@ int ami_base_parse_shared_mem(const struct ami_base *base, const uint8_t *raw, s
 void ami_base_boot_tag(const struct ami_base *base, const uint8_t *img, uint32_t size,
 	uint32_t *chunk, uint32_t *offset)
 {
-	/* Bus width detection word and the boot tag "XLNX", both little endian */
-	static const uint8_t header[] = { 0x66, 0x55, 0x99, 0xAA, 0x58, 0x4E, 0x4C, 0x58 };
-	uint32_t tag = BOOT_TAG_OFFSET;
-	uint32_t pos;
-
-	for (pos = 0; pos <= PDI_LAST_POSITION; pos += PDI_ALIGNMENT) {
-		if (size < pos + PDI_HEADER_OFFSET + sizeof(header))
-			break;
-
-		if (memcmp(&img[pos + PDI_HEADER_OFFSET], header, sizeof(header)) == 0) {
-			tag = pos + BOOT_TAG_OFFSET;
-			break;
-		}
-	}
+	uint32_t tag = pdi_boot_tag(img, size);
 
 	*chunk = tag / base->pdi_chunk_bytes;
 	*offset = tag % base->pdi_chunk_bytes;

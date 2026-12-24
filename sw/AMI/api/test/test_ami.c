@@ -11,6 +11,9 @@
 #include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/resource.h>
 
 /* Test includes */
 #include "test_harness.h"
@@ -333,6 +336,35 @@ void test_fail_ami_parse_bdf(void **state)
 	);
 }
 
+static void count_events(enum ami_event_status status, uint64_t ctr, void *data)
+{
+}
+
+void test_fail_ami_watch_driver_events(void **state)
+{
+	struct ami_event_data evt = { 0 };
+	struct rlimit old = { 0 };
+	struct rlimit none = { 0 };
+	int ret = AMI_STATUS_OK;
+
+	/* Failure path - no descriptor left for the eventfd */
+	assert_int_equal(getrlimit(RLIMIT_NOFILE, &old), 0);
+	none = old;
+	none.rlim_cur = 0;
+	assert_int_equal(setrlimit(RLIMIT_NOFILE, &none), 0);
+	ret = ami_watch_driver_events(&evt, count_events, NULL);
+	assert_int_equal(setrlimit(RLIMIT_NOFILE, &old), 0);
+
+	assert_int_equal(ret, AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EBADF);
+	assert_int_equal(evt.efd, AMI_INVALID_FD);
+
+	/* Stopping a watcher that never started must not close stdin */
+	ret = fcntl(STDIN_FILENO, F_GETFD);
+	assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
+	assert_int_equal(fcntl(STDIN_FILENO, F_GETFD), ret);
+}
+
 /*****************************************************************************/
 
 int main(void)
@@ -348,6 +380,7 @@ int main(void)
 		cmocka_unit_test(test_happy_ami_get_last_error),
 		cmocka_unit_test(test_happy_ami_parse_bdf),
 		cmocka_unit_test(test_fail_ami_parse_bdf),
+		cmocka_unit_test(test_fail_ami_watch_driver_events),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

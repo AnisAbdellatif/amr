@@ -419,9 +419,13 @@ int ami_watch_driver_events(struct ami_event_data *event_data,
 	if (!event_data || !callback)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
+	/* Callers check these even when this function fails */
+	event_data->efd = AMI_INVALID_FD;
+	event_data->thread_created = false;
+
 	/* Setup eventfd */
 	if ((efd = eventfd(0, 0)) == AMI_INVALID_FD)
-		return AMI_API_ERROR(EBADF);
+		return AMI_API_ERROR(AMI_ERROR_EBADF);
 
 	/* Initialise thread data */
 	event_data->quit = false;
@@ -437,8 +441,11 @@ int ami_watch_driver_events(struct ami_event_data *event_data,
 		(void*)event_data
 	);
 
-	if (ret)
+	if (ret) {
+		close(efd);
+		event_data->efd = AMI_INVALID_FD;
 		return AMI_API_ERROR(AMI_ERROR_ERET);
+	}
 
 	event_data->thread_created = true;
 	return AMI_STATUS_OK;
@@ -452,13 +459,14 @@ int ami_stop_watching_events(struct ami_event_data *event_data)
 	if (!event_data)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
+	/* The descriptor is only open while the thread exists */
 	if (event_data->thread_created) {
 		event_data->quit = true;
 		pthread_join(event_data->event_thread, NULL);
-	}
-
-	if (event_data->efd != AMI_INVALID_FD)
 		close(event_data->efd);
+		event_data->efd = AMI_INVALID_FD;
+		event_data->thread_created = false;
+	}
 
 	return AMI_STATUS_OK;
 }

@@ -1730,8 +1730,13 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 	mutex_unlock(&amc_ctrl_ctxt->gcq_cmd_lock);
 
+	if (ret) {
+		AMI_ERR(amc_ctrl_ctxt, "Failed to submit command [%d]: %d", cmd_id, ret);
+		goto done;
+	}
+
 	/* Wait for command completion */
-	if (ret || wait_for_completion_killable(req_complete)) {
+	if (wait_for_completion_killable(req_complete)) {
 		ret = -ERESTARTSYS;
 		AMI_ERR(amc_ctrl_ctxt, "Submitted command killed, abort.");
 		amc_proxy_request_abort(amc_proxy_cmd);

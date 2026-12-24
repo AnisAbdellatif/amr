@@ -232,8 +232,9 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf);
  * do not have any other open device handles pointing to the same device - this
  * could lead to stability issues!
  *
- * It is an error if a function of the card does not come back or if the device
- * is not READY afterwards.
+ * It is an error if a function of the card does not come back, if the driver
+ * does not take the device again, or if the device was READY before and is not
+ * any more.
  *
  * After an error, `*dev` is either a valid handle (the old one or a new one),
  * which must still be deleted with `ami_dev_delete`, or NULL.

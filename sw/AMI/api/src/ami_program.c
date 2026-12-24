@@ -176,8 +176,6 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
  * find_ready() - Get a handle for a card that was reset.
  * @dev: Pointer to device handle.
  * @addr: PCI address of the device.
- * @funcs: All functions of the card.
- * @n_funcs: Number of functions.
  *
  * Finding the cdev is not sufficient: the kernel driver's probe() binds
  * successfully even when the AMC/GCQ bring-up inside it fails (e.g. because of
@@ -185,21 +183,10 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
  * concurrently), leaving the device in PF_DEV_STATE_NO_AMC while still
  * "present" on the bus. So check the driver-reported state too.
  *
- * Return: AMI_STATUS_OK if every function is back and the device is READY.
+ * Return: AMI_STATUS_OK if the device is READY.
  */
-static int find_ready(ami_device **dev, const struct ami_pci_addr *addr,
-	const struct ami_pci_addr *funcs, int n_funcs)
+static int find_ready(ami_device **dev, const struct ami_pci_addr *addr)
 {
-	for (int i = 0; i < n_funcs; i++) {
-		char name[AMI_PCI_NAME_MAX] = { 0 };
-
-		if (ami_pci_present(&funcs[i]))
-			continue;
-
-		ami_pci_name(&funcs[i], name);
-		return AMI_API_ERROR_M(AMI_ERROR_ENODEV, "%s did not come back", name);
-	}
-
 	if (ami_dev_check_state(addr, true) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;
 
@@ -340,7 +327,8 @@ static int device_boot(struct ami_device **dev, uint32_t partition)
 
 		ami_msleep(POR_POST_RESCAN_MS);
 
-		step = find_ready(dev, &addr, funcs, n_funcs);
+		/* the other functions may differ, this can be another image */
+		step = find_ready(dev, &addr);
 
 		if ((step == AMI_STATUS_OK) && (removed == AMI_STATUS_OK))
 			return AMI_STATUS_OK;

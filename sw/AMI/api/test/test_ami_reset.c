@@ -781,9 +781,16 @@ void test_state_after_reset(void **state)
 	assert_non_null(strstr(ami_get_last_error(), "0000:c1:00.0 is in state NO_AMC"));
 	assert_non_null(dev);
 
-	/* for a reload that is as good as before, for a reset it is not */
+	/* that is as good as before */
 	fail_probes = 1;
 	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_OK);
+	fail_probes = 1;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_non_null(dev);
+
+	/* the same for a hot reset */
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_string_equal(f->state, "READY\n");
 	fail_probes = 1;
 	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
 	assert_int_equal(ami_last_error, AMI_ERROR_ERET);
@@ -986,13 +993,18 @@ void test_boot_errors(void **state)
 	assert_non_null(strstr(ami_get_last_error(), "ami_pci_remove"));
 	assert_null(dev);
 
-	/* a function that does not come back */
+	/* the other image does not have the second function */
 	fail_write = NULL;
 	dev = find("c1:00.0");
 	get_func("0000:c1:00.1")->lost = true;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
+	assert_non_null(dev);
+
+	/* nor the one for the driver */
+	get_func("0000:c1:00.0")->lost = true;
 	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
 	assert_int_equal(ami_last_error, AMI_ERROR_ENODEV);
-	assert_non_null(strstr(ami_get_last_error(), "0000:c1:00.1"));
+	assert_non_null(strstr(ami_get_last_error(), "0000:c1:00.0"));
 	assert_null(dev);
 	assert_int_equal(n_cdev, 0);
 }

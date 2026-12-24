@@ -744,6 +744,9 @@ static int hot_reset(ami_device **dev)
 	struct ami_pci_addr addr = ami_dev_get_addr(*dev);
 	bool has_sensors = ((*dev)->sensors != NULL);
 
+	/* As for a reload: a card that was not READY may stay so */
+	bool ready = (ami_dev_check_state(&addr, true) == AMI_STATUS_OK);
+
 	/* Need the port so we can write to PCI config space. */
 	ret = ami_pci_port(&addr, port);
 
@@ -790,7 +793,7 @@ static int hot_reset(ami_device **dev)
 	if (*dev && (n_removed == 0))
 		return ret;
 
-	return bring_back(dev, &addr, funcs, n_funcs, has_sensors, true, true, ret);
+	return bring_back(dev, &addr, funcs, n_funcs, has_sensors, true, ready, ret);
 }
 
 /*

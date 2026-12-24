@@ -320,8 +320,10 @@ static int parse_logic_uuid(const char *json, char *uuid)
 		if (partition_meta) {
 			uuid_meta = json_find_member(partition_meta, "logic_uuid");
 
-			if (uuid_meta && uuid_meta->string_) {
-				strncpy(uuid, uuid_meta->string_, AMI_LOGIC_UUID_SIZE);
+			/* `string_` is only valid for strings */
+			if (uuid_meta && (uuid_meta->tag == JSON_STRING) &&
+					(strlen(uuid_meta->string_) < AMI_LOGIC_UUID_SIZE)) {
+				strcpy(uuid, uuid_meta->string_);
 				ret = EXIT_SUCCESS;
 			}
 		}
@@ -598,6 +600,7 @@ int read_file(const char *fname, uint8_t **buf, uint32_t *size)
 
 	len = fread(buffer, sizeof(uint8_t), offset, fp);
 	if (ferror(fp) == AMI_LINUX_STATUS_OK) {
+		buffer[len] = '\0';  /* text files are parsed as strings */
 		*size = (uint32_t)len;
 		*buf = buffer;
 		ret = EXIT_SUCCESS;

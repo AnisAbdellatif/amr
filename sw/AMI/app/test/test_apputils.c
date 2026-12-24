@@ -106,12 +106,49 @@ static void test_snapshot_file(void **state)
 	close(copy);
 }
 
+static int uuid_from_json(const char *json, char uuid[AMI_LOGIC_UUID_SIZE])
+{
+	char dir[] = "/tmp/test_apputils_XXXXXX";
+	char pdi[PATH_MAX] = { 0 };
+	char path[PATH_MAX] = { 0 };
+	FILE *fp = NULL;
+	int ret = EXIT_FAILURE;
+
+	assert_non_null(mkdtemp(dir));
+	snprintf(pdi, PATH_MAX, "%s/design.pdi", dir);
+	snprintf(path, PATH_MAX, "%s/version.json", dir);
+	fp = fopen(path, "w");
+	assert_non_null(fp);
+	fputs(json, fp);
+	fclose(fp);
+	ret = find_logic_uuid(pdi, uuid);
+	unlink(path);
+	rmdir(dir);
+	return ret;
+}
+
+#define UUID_JSON(value)	"{\"design\": {\"logic_uuid\": " value "}}"
+#define UUID_32			"0123456789abcdef0123456789abcdef"
+
+static void test_find_logic_uuid(void **state)
+{
+	char uuid[AMI_LOGIC_UUID_SIZE] = { 0 };
+
+	assert_int_equal(uuid_from_json(UUID_JSON("\"" UUID_32 "\""), uuid),
+		EXIT_SUCCESS);
+	assert_string_equal(uuid, UUID_32);
+	assert_int_equal(uuid_from_json(UUID_JSON("\"" UUID_32 "0\""), uuid),
+		EXIT_FAILURE);
+	assert_int_equal(uuid_from_json(UUID_JSON("12"), uuid), EXIT_FAILURE);
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_parse_number),
 		cmocka_unit_test(test_read_hex_data),
 		cmocka_unit_test(test_snapshot_file),
+		cmocka_unit_test(test_find_logic_uuid),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

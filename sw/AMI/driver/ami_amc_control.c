@@ -40,6 +40,7 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 #define REQUEST_DOWNLOAD_TIMEOUT        (msecs_to_jiffies(150000))  /* 150 seconds */
 #define REQUEST_COPY_TIMEOUT            (msecs_to_jiffies(3600000)) /* 60 minutes - based on example max parition size of 64MB */
 #define REQUEST_HEARTBEAT_TIMEOUT       (msecs_to_jiffies(500))     /* 0.5 seconds */
+#define REQUEST_IDENTIFY_TIMEOUT        (msecs_to_jiffies(3000))    /* 3 seconds */
 #define HEARTBEAT_REQUEST_INTERVAL      (500)
 #define LOGGING_SLEEP_INTERVAL          (500)
 /*
@@ -51,7 +52,8 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
  * concurrently and contend for a shared upstream PCIe bridge during
  * rescan. Retry a bounded number of times rather than failing setup_amc()
  * (and leaving the device stuck in PF_DEV_STATE_NO_AMC) on a single
- * transient failure.
+ * transient failure. The request has its own short timeout, so that a card
+ * that never answers can't block the probe for more than about 40 seconds.
  */
 #define GCQ_VERSION_MAX_ATTEMPTS        (10)
 #define GCQ_VERSION_RETRY_DELAY_MS      (1000)
@@ -1616,6 +1618,8 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 	switch (cmd_id) {
 	case AMC_CMD_ID_IDENTIFY:
+		/* Only sent during setup, which must not wait for long */
+		amc_proxy_cmd->cmd_timeout_jiffies = jiffies + REQUEST_IDENTIFY_TIMEOUT;
 		ret = amc_proxy_request_identity(amc_proxy_cmd);
 		break;
 

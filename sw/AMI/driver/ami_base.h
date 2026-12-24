@@ -34,7 +34,6 @@
  * @amc_major: Newest AMC major version which is supported
  * @amc_minor: Newest AMC minor version which is supported
  * @pdi_chunk_bytes: Size of one PDI download chunk
- * @fpt_pdi_offset: Offset of the PDI in an FPT image
  * @pdi_buffer_bytes: Size of the AMC memory for a partition copy, 0 if it uses the shared memory
  * @request_timeout_ms: Timeout of a normal request
  * @download_timeout_ms: Timeout of one PDI download chunk
@@ -57,7 +56,6 @@ struct ami_base {
 	uint8_t		amc_major;
 	uint8_t		amc_minor;
 	uint32_t	pdi_chunk_bytes;
-	uint32_t	fpt_pdi_offset;
 	uint32_t	pdi_buffer_bytes;
 	uint32_t	request_timeout_ms;
 	uint32_t	download_timeout_ms;
@@ -280,14 +278,18 @@ int ami_base_parse_shared_mem(const struct ami_base *base, const uint8_t *raw, s
 
 /**
  * ami_base_boot_tag() - Get the position of the boot tag in an image.
- * @base: The base design.
- * @fpt: The image starts with an FPT.
+ * @base: The base design of the card.
+ * @img: The image. With an FPT, it can be for the other base design.
+ * @size: Size of the image.
  * @chunk: Download chunk which contains the tag.
  * @offset: Offset of the tag in this chunk.
  *
+ * An image without a bootable PDI gets the position for a PDI at its start.
+ *
  * Return: None.
  */
-void ami_base_boot_tag(const struct ami_base *base, bool fpt, uint32_t *chunk, uint32_t *offset);
+void ami_base_boot_tag(const struct ami_base *base, const uint8_t *img, uint32_t size,
+	uint32_t *chunk, uint32_t *offset);
 
 /**
  * ami_base_parse_vsec_entry() - Decode one entry of the VSEC table.

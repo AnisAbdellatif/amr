@@ -34,6 +34,9 @@
 #define MAX_DEVICE	(1)
 #define MAX_PARTITION	(15)
 
+/* Matches HAL_APC_PDI_BIT_MASK in the AMC */
+#define AMI_PDI_BOOT_TAG_OFFSET	(0x14)
+
 /*****************************************************************************/
 /* Private functions                                                         */
 /*****************************************************************************/
@@ -112,6 +115,31 @@ close:
 }
 
 /**
+ * find_boot_tag() - Get the offset of the boot tag in an image.
+ * @img: Start of the image, at least 1 MiB.
+ *
+ * An FPT image can be for the other base design (PDI at 0x8000 for AVED, at
+ * 0x80000 for AMR), so look for the PDI like the PMC does, at every 32K.
+ *
+ * NOTE: Keep this in sync with ami_base_boot_tag() in driver/ami_base.c.
+ *
+ * Return: The offset, for an image without a bootable PDI that of a PDI at its start.
+ */
+static uint32_t find_boot_tag(const uint8_t *img)
+{
+	/* Bus width detection word and the boot tag "XLNX", both little endian */
+	static const uint8_t header[] = { 0x66, 0x55, 0x99, 0xAA, 0x58, 0x4E, 0x4C, 0x58 };
+	uint32_t pos;
+
+	for (pos = 0; pos <= 0x80000; pos += 0x8000) {
+		if (memcmp(&img[pos + 0x10], header, sizeof(header)) == 0)
+			return pos + AMI_PDI_BOOT_TAG_OFFSET;
+	}
+
+	return AMI_PDI_BOOT_TAG_OFFSET;
+}
+
+/**
  * do_image_download_vfio() - Perform image download via VFIO/GCQ (chunked transfer)
  * @dev: Device handle.
  * @path: Path to image file.
@@ -158,10 +186,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 	uint32_t bytes_sent = 0;
 	bool rewrite_boot_tag = false;
 
-	/* Boot tag invalidation (matches APC HAL_APC_PDI_BIT_MASK in firmware) */
 	#define INVALID_BOOT_TAG       0xFFFFFFFF
-	#define AMI_PDI_BOOT_TAG_OFFSET 0x14
-	#define AMI_FPT_BOOT_TAG_OFFSET (0x80000 + AMI_PDI_BOOT_TAG_OFFSET)
 	#define BOOT_TAG_CHUNK          0
 
 	if (!dev || !path)
@@ -192,7 +217,6 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 	bool is_live_load = (partition == AMI_IOC_PDI_PROGRAM_MAGIC ||
 	                     partition == AMI_IOC_PDI_APU_PROGRAM_MAGIC ||
 	                     partition == AMI_IOC_PDI_RPU_PROGRAM_MAGIC);
-	bool is_fpt_update = (partition == AMI_IOC_FPT_UPDATE_MAGIC);
 
 	chunk_size = is_live_load ? LIVELOAD_CHUNK_SIZE : FLASH_CHUNK_SIZE;
 	num_chunks = (img_size + chunk_size - 1) / chunk_size;
@@ -224,8 +248,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 		}
 
 		memcpy(chunk0_inv, img_data, chunk0_len);
-		*(uint32_t *)(chunk0_inv + (is_fpt_update ? AMI_FPT_BOOT_TAG_OFFSET :
-			AMI_PDI_BOOT_TAG_OFFSET)) = INVALID_BOOT_TAG;
+		*(uint32_t *)(chunk0_inv + find_boot_tag(img_data)) = INVALID_BOOT_TAG;
 
 		ret = ami_gcq_pdi_download_chunk(
 			dev->gcq_ctx,

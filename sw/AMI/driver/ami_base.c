@@ -17,6 +17,9 @@
 #include "ami_base.h"
 
 #define BOOT_TAG_OFFSET		(0x14)  /* Same as HAL_APC_PDI_BIT_MASK in the AMC */
+#define PDI_HEADER_OFFSET	(0x10)
+#define PDI_ALIGNMENT		(0x8000)  /* The PMC looks for a PDI at every 32K */
+#define PDI_LAST_POSITION	(0x80000)  /* Behind the FPT of an AMR image, AVED: 0x8000 */
 
 /*****************************************************************************/
 /* Structs                                                                   */
@@ -139,8 +142,6 @@ static const struct ami_base aved_base = {
 	.amc_major		= 2,
 	.amc_minor		= 4,
 	.pdi_chunk_bytes	= 32 * 1024,
-	/* The table is padded to 32K */
-	.fpt_pdi_offset		= 0x8000,
 	.pdi_buffer_bytes	= 0,
 	.request_timeout_ms	= 30000,
 	.download_timeout_ms	= 30000,
@@ -165,8 +166,6 @@ static const struct ami_base amr_base = {
 	.amc_major		= 3,
 	.amc_minor		= 1,
 	.pdi_chunk_bytes	= 6144 * 1024,
-	/* The table is a header and 3 entries of 128K each */
-	.fpt_pdi_offset		= 0x80000,
 	/* HAL_RPU_MEMORY_BUFFER_BASE, 32 MiB to 128 MiB, not in the shared memory */
 	.pdi_buffer_bytes	= 96 * 1024 * 1024,
 	.request_timeout_ms	= 150000,
@@ -314,9 +313,23 @@ int ami_base_parse_shared_mem(const struct ami_base *base, const uint8_t *raw, s
 /*
  * Get the position of the boot tag in an image.
  */
-void ami_base_boot_tag(const struct ami_base *base, bool fpt, uint32_t *chunk, uint32_t *offset)
+void ami_base_boot_tag(const struct ami_base *base, const uint8_t *img, uint32_t size,
+	uint32_t *chunk, uint32_t *offset)
 {
-	uint32_t tag = (fpt ? base->fpt_pdi_offset : 0) + BOOT_TAG_OFFSET;
+	/* Bus width detection word and the boot tag "XLNX", both little endian */
+	static const uint8_t header[] = { 0x66, 0x55, 0x99, 0xAA, 0x58, 0x4E, 0x4C, 0x58 };
+	uint32_t tag = BOOT_TAG_OFFSET;
+	uint32_t pos;
+
+	for (pos = 0; pos <= PDI_LAST_POSITION; pos += PDI_ALIGNMENT) {
+		if (size < pos + PDI_HEADER_OFFSET + sizeof(header))
+			break;
+
+		if (memcmp(&img[pos + PDI_HEADER_OFFSET], header, sizeof(header)) == 0) {
+			tag = pos + BOOT_TAG_OFFSET;
+			break;
+		}
+	}
 
 	*chunk = tag / base->pdi_chunk_bytes;
 	*offset = tag % base->pdi_chunk_bytes;

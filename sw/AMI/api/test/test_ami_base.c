@@ -418,22 +418,56 @@ static void test_shared_mem_too_short(void **state)
 /* Boot tag                                                                  */
 /*****************************************************************************/
 
-static void check_boot_tag(const struct ami_base *base, bool fpt, uint32_t chunk, uint32_t offset)
+static uint8_t image[0x90000];
+
+static void check_boot_tag(const struct ami_base *base, uint32_t size, uint32_t chunk, uint32_t offset)
 {
 	uint32_t tag_chunk = 0xA5A5A5A5, tag_offset = 0xA5A5A5A5;
 
-	ami_base_boot_tag(base, fpt, &tag_chunk, &tag_offset);
+	ami_base_boot_tag(base, image, size, &tag_chunk, &tag_offset);
 	assert_int_equal(tag_chunk, chunk);
 	assert_int_equal(tag_offset, offset);
+}
+
+/* The start of a PDI, as in the images of both base designs */
+static void put_pdi(uint32_t pos)
+{
+	memcpy(&image[pos], "\xDD\0\0\0\x44\x33\x22\x11" "\0\0\0\0\0\0\0\0"
+		"\x66\x55\x99\xAA" "XNLX", 24);
 }
 
 static void test_boot_tag(void **state)
 {
 	(void)state;
-	check_boot_tag(aved(), false, 0, 0x14);
-	check_boot_tag(aved(), true, 1, 0x14);
-	check_boot_tag(amr(), false, 0, 0x14);
-	check_boot_tag(amr(), true, 0, 0x80014);
+	/* No bootable PDI, for example the PL of an AMR image */
+	memset(image, 0, sizeof(image));
+	check_boot_tag(aved(), sizeof(image), 0, 0x14);
+	check_boot_tag(amr(), sizeof(image), 0, 0x14);
+	check_boot_tag(aved(), 1, 0, 0x14);
+
+	/* AMR image with an FPT, on both cards */
+	put_pdi(0x80000);
+	check_boot_tag(aved(), sizeof(image), 16, 0x14);
+	check_boot_tag(amr(), sizeof(image), 0, 0x80014);
+	check_boot_tag(amr(), 0x80018, 0, 0x80014);
+	/* Cut off in the header */
+	check_boot_tag(amr(), 0x80017, 0, 0x14);
+
+	/* AVED image with an FPT, the PMC takes the first PDI */
+	put_pdi(0x8000);
+	check_boot_tag(aved(), sizeof(image), 1, 0x14);
+	check_boot_tag(amr(), sizeof(image), 0, 0x8014);
+
+	/* Image without an FPT */
+	put_pdi(0);
+	check_boot_tag(aved(), sizeof(image), 0, 0x14);
+	check_boot_tag(amr(), sizeof(image), 0, 0x14);
+
+	/* Only the boot tag, or not at a position where the PMC looks */
+	memset(image, 0, sizeof(image));
+	memcpy(&image[0x8014], "XNLX", 4);
+	put_pdi(0x4000);
+	check_boot_tag(aved(), sizeof(image), 0, 0x14);
 }
 
 /*****************************************************************************/

@@ -87,7 +87,7 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 		memset(amc_ctrl_ctxt->pdi_md5, 0, sizeof(amc_ctrl_ctxt->pdi_md5));
 	amc_ctrl_ctxt->pdi_size = pdi_size;
 
-	ami_base_boot_tag(amc_ctrl_ctxt->base, part == FPT_UPDATE_FLAG, &tag_chunk, &tag_offset);
+	ami_base_boot_tag(amc_ctrl_ctxt->base, buf, size, &tag_chunk, &tag_offset);
 
 	while (bytes_written < size) {
 		if (chunk_bytes > (size - bytes_written))

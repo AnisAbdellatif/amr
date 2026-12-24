@@ -93,6 +93,7 @@ static int late;               /* so many times, opening the device times out */
 static bool fail_boot;
 static bool fail_sensors;
 static int fail_chunk;         /* writing this chunk fails */
+static uint32_t pdi_pos;       /* position of the PDI in the image */
 static int n_commands;         /* sent to the AMC, without IDENTIFY */
 static long slept;
 
@@ -214,6 +215,7 @@ static int setup(void **state)
 	fail_boot = false;
 	fail_sensors = false;
 	fail_chunk = -1;
+	pdi_pos = 0;
 	n_commands = 0;
 	slept = 0;
 
@@ -619,11 +621,10 @@ int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t
 {
 	char what[64] = { 0 };
 
-	/* number, boot tag (of a partition 0 behind a table, or of the PDI), length */
+	/* number, boot tag, last */
 	snprintf(what, sizeof(what), "%u%s%s", num,
 		(num > 0) ? "" :
-		(*(const uint32_t *)&data[(partition == AMI_IOC_FPT_UPDATE_MAGIC) ?
-			0x80014 : 0x14] == 0xffffffff) ? "-notag" : "-tag",
+		(*(const uint32_t *)&data[pdi_pos + 0x14] == 0xffffffff) ? "-notag" : "-tag",
 		last ? "-last" : "");
 	if (progress)
 		progress(AMI_EVENT_STATUS_OK, len, cb_data);
@@ -1041,6 +1042,18 @@ static void on_progress(enum ami_event_status status, uint64_t ctr, void *data)
 	written += ctr;
 }
 
+/* Put the header of a bootable PDI into the image */
+static void put_pdi(const char *image, uint32_t pos)
+{
+	FILE *f = fopen(image, "r+");
+
+	assert_non_null(f);
+	assert_int_equal(fseek(f, pos + 0x10, SEEK_SET), 0);
+	assert_int_equal(fwrite("\x66\x55\x99\xAA" "XNLX", 1, 8, f), 8);
+	fclose(f);
+	pdi_pos = pos;
+}
+
 /* The boot tag is written last, so that a partial image does not boot */
 static void test_flash_order(void **state)
 {
@@ -1056,11 +1069,16 @@ static void test_flash_order(void **state)
 	assert_string_equal(events, "0-notag 1 2 0-tag-last");
 	assert_int_equal(written, size);
 
-	events[0] = '\0';
-	written = 0;
-	assert_int_equal(ami_prog_update_fpt(dev, image, 0, on_progress), AMI_STATUS_OK);
-	assert_string_equal(events, "0-notag 1 2 0-tag-last");
-	assert_int_equal(written, size);
+	/* with a table, for this base design and for the other one */
+	for (size_t i = 0; i < 2; i++) {
+		make_file("/run", "image", size);
+		put_pdi(image, i ? 0x8000 : 0x80000);
+		events[0] = '\0';
+		written = 0;
+		assert_int_equal(ami_prog_update_fpt(dev, image, 0, on_progress), AMI_STATUS_OK);
+		assert_string_equal(events, "0-notag 1 2 0-tag-last");
+		assert_int_equal(written, size);
+	}
 
 	events[0] = '\0';
 	fail_chunk = 1;

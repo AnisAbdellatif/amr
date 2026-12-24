@@ -327,24 +327,14 @@ uint32_t gcq_userspace_get_amc_version_from_log(gcq_metal_ctx *ctx,
                                                   uint8_t *patch);
 
 /**
- * gcq_userspace_pause_logging() - Pause the logging thread
+ * gcq_userspace_stop_logging() - Stop the logging thread and wait for its end
  * @ctx: GCQ context
  *
- * Pauses the logging thread to avoid errors during device resets.
+ * Call this before the card goes away; gcq_userspace_close() does it as well.
  *
  * @return GCQ_ERRORS_NONE on success, GCQ_ERRORS_INVALID_ARG if ctx is NULL
  */
-uint32_t gcq_userspace_pause_logging(gcq_metal_ctx *ctx);
-
-/**
- * gcq_userspace_resume_logging() - Resume the logging thread
- * @ctx: GCQ context
- *
- * Resumes the logging thread after device reset.
- *
- * @return GCQ_ERRORS_NONE on success, GCQ_ERRORS_INVALID_ARG if ctx is NULL
- */
-uint32_t gcq_userspace_resume_logging(gcq_metal_ctx *ctx);
+uint32_t gcq_userspace_stop_logging(gcq_metal_ctx *ctx);
 
 #ifdef __cplusplus
 }

@@ -296,7 +296,7 @@ static void dump_amc_log(gcq_metal_ctx *ctx)
     current_log_idx = lm->log_msg_index;
     __sync_synchronize();
 
-    if (current_log_idx > AMC_LOG_MAX_RECS) {
+    if (current_log_idx >= AMC_LOG_MAX_RECS) {
         if (!ctx->log_idx_warned) {
             fprintf(stderr,
                     "[GCQ] Logging thread error - invalid PCI data read!\n");
@@ -368,7 +368,7 @@ static void gcq_log_load_index(gcq_metal_ctx *ctx)
     if (!fp)
         return;
 
-    if (fscanf(fp, "%u", &saved) == 1 && saved <= AMC_LOG_MAX_RECS)
+    if (fscanf(fp, "%u", &saved) == 1 && saved < AMC_LOG_MAX_RECS)
         ctx->last_log_index = saved;
 
     fclose(fp);
@@ -1540,7 +1540,10 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
      */
     if (ctx->amc_wait_sec != 0) {
         ctx->log_running = true;
-        pthread_create(&ctx->log_thread, NULL, gcq_log_thread, ctx);
+        if (pthread_create(&ctx->log_thread, NULL, gcq_log_thread, ctx) != 0) {
+            ctx->log_running = false;
+            syslog(LOG_ERR, "Failed to start the AMC logging thread");
+        }
     }
 
     GCQ_DEBUG("=== GCQ Opened Successfully ===\n");
@@ -1594,8 +1597,7 @@ uint32_t gcq_userspace_close(gcq_metal_ctx *ctx)
         pthread_join(ctx->hb_thread, NULL);
     }
     if (ctx->log_running) {
-        ctx->log_running = false;
-        pthread_join(ctx->log_thread, NULL);
+        (void)gcq_userspace_stop_logging(ctx);
         dump_amc_log(ctx);
         gcq_log_save_index(ctx);
     }
@@ -2036,35 +2038,20 @@ uint32_t gcq_userspace_get_amc_version_from_log(gcq_metal_ctx *ctx,
 }
 
 /**
- * gcq_userspace_pause_logging() - Pause the logging thread to avoid errors during resets
+ * gcq_userspace_stop_logging() - Stop the logging thread and wait for its end
  * @ctx: GCQ context
  *
  * Return: GCQ_ERRORS_NONE on success
  */
-uint32_t gcq_userspace_pause_logging(gcq_metal_ctx *ctx)
+uint32_t gcq_userspace_stop_logging(gcq_metal_ctx *ctx)
 {
-    struct gcq_metal_ctx_internal *pxCtx = (struct gcq_metal_ctx_internal *)ctx;
-
-    if (!pxCtx)
+    if (!ctx)
         return GCQ_ERRORS_INVALID_ARG;
 
-    pxCtx->log_running = false;
-    return GCQ_ERRORS_NONE;
-}
+    if (ctx->log_running) {
+        ctx->log_running = false;
+        pthread_join(ctx->log_thread, NULL);
+    }
 
-/**
- * gcq_userspace_resume_logging() - Resume the logging thread after reset
- * @ctx: GCQ context
- *
- * Return: GCQ_ERRORS_NONE on success
- */
-uint32_t gcq_userspace_resume_logging(gcq_metal_ctx *ctx)
-{
-    struct gcq_metal_ctx_internal *pxCtx = (struct gcq_metal_ctx_internal *)ctx;
-
-    if (!pxCtx)
-        return GCQ_ERRORS_INVALID_ARG;
-
-    pxCtx->log_running = true;
     return GCQ_ERRORS_NONE;
 }

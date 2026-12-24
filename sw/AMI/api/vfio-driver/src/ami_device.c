@@ -1207,13 +1207,13 @@ int ami_dev_hot_reset(ami_device **dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	/*
-	 * For VFIO userspace driver: Pause logging thread to avoid invalid
+	 * For VFIO userspace driver: Stop the logging thread to avoid invalid
 	 * PCI reads during reset. Do NOT send BOOT_SEL - SBR performs a
 	 * complete hardware reset that resets AMC, so BOOT_SEL is not needed
 	 * and may interfere with the reset sequence.
 	 */
 	if ((*dev)->use_userspace_gcq && (*dev)->gcq_ctx) {
-		gcq_userspace_pause_logging((*dev)->gcq_ctx);
+		gcq_userspace_stop_logging((*dev)->gcq_ctx);
 	}
 
 	/* Need the port so we can write to PCI config space. */

@@ -198,7 +198,8 @@ int ami_dev_request_access(ami_device *dev);
  * the handle once the reload is complete. If both arguments are provided,
  * an error will be returned. Unlike the other reloading functions, here
  * we allow a string BDF to be given in case a device is no longer attached
- * to the AMI driver and must be recovered. It is important that you
+ * to the AMI driver and must be recovered. If it is missing from the PCI tree,
+ * the bus is rescanned first to find it. It is important that you
  * do not have any open device handles pointing to the same device - this
  * could lead to stability issues!
  *

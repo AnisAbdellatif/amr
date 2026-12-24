@@ -52,12 +52,14 @@
  * @port: sysfs name of the port above
  * @state: AMI device state, NULL if the function is not bound to the ami driver
  * @present: is it in the PCI tree?
+ * @lost: a rescan does not bring it back
  */
 struct fake_func {
 	const char *name;
 	const char *port;
 	const char *state;
 	bool        present;
+	bool        lost;
 };
 
 static struct fake_func funcs[6];
@@ -170,7 +172,7 @@ static void add_func(const char *name, const char *port, const char *state)
 	unlink(path);
 	assert_int_equal(symlink(target, path), 0);
 
-	funcs[n_funcs++] = (struct fake_func) { name, port, state, true };
+	funcs[n_funcs++] = (struct fake_func) { name, port, state, true, false };
 	update_tree();
 }
 
@@ -331,7 +333,7 @@ ssize_t __wrap_write(int fd, const void *buf, size_t size)
 	} else if (!strcmp(file, "rescan")) {
 		event("rescan", "");
 		for (int i = 0; i < n_funcs; i++)
-			funcs[i].present = true;
+			funcs[i].present |= !funcs[i].lost;
 	} else if (!strcmp(file, "config")) {
 		event((*(const uint16_t*)buf & 0x40) ? "reset" : "release", "");
 		return __real_write(fd, buf, size);
@@ -611,6 +613,34 @@ void test_reload(void **state)
 	assert_string_equal(events, "-0000:c1:00.1 rescan");
 }
 
+/* The device is missing from the tree, with or without the other function. */
+void test_reload_missing(void **state)
+{
+	struct fake_func *f = get_func("0000:c1:00.0");
+
+	f->present = false;
+	update_tree();
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+	assert_string_equal(events, "rescan " REMOVED " rescan");
+	assert_true(f->present);
+
+	events[0] = '\0';
+	f->present = false;
+	get_func("0000:c1:00.1")->present = false;
+	update_tree();
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+	assert_string_equal(events, "rescan " REMOVED " rescan");
+
+	/* it does not come back: the other function is left alone */
+	events[0] = '\0';
+	f->present = false;
+	f->lost = true;
+	update_tree();
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ENODEV);
+	assert_string_equal(events, "rescan");
+}
+
 /* Without a rescan nothing comes back, so do not wait for it. */
 void test_rescan_error(void **state)
 {
@@ -722,6 +752,7 @@ int main(void)
 		RESET_TEST(test_domain),
 		RESET_TEST(test_two_domains),
 		RESET_TEST(test_reload),
+		RESET_TEST(test_reload_missing),
 		RESET_TEST(test_rescan_error),
 		RESET_TEST(test_first_error),
 		RESET_TEST(test_scan_error),

@@ -607,7 +607,17 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf)
 	}
 
 	/* every function of the card, while it is still there */
-	if ((ret = ami_pci_find_card(&addr, funcs, &n_funcs)) != AMI_STATUS_OK)
+	ret = ami_pci_find_card(&addr, funcs, &n_funcs);
+
+	/* a device lost by an earlier reset or removal comes back with a rescan */
+	if ((ret != AMI_STATUS_OK) && (ami_last_error == AMI_ERROR_ENODEV)) {
+		ret = ami_pci_rescan();
+
+		if (ret == AMI_STATUS_OK)
+			ret = ami_pci_find_card(&addr, funcs, &n_funcs);
+	}
+
+	if (ret != AMI_STATUS_OK)
 		return ret;
 
 	/* siblings first (e.g. QDMA at .1), so none keeps a stale binding */

@@ -587,7 +587,7 @@ int read_file(const char *fname, uint8_t **buf, uint32_t *size)
 		goto close;
 
 	offset = ftell(fp);
-	if (offset == AMI_LINUX_STATUS_ERROR)
+	if ((offset < 0) || ((uint64_t)offset > UINT32_MAX))
 		goto close;
 
 	buffer = (uint8_t*)malloc(sizeof(uint8_t) * (offset + 1));

@@ -130,6 +130,21 @@ static int uuid_from_json(const char *json, char uuid[AMI_LOGIC_UUID_SIZE])
 #define UUID_JSON(value)	"{\"design\": {\"logic_uuid\": " value "}}"
 #define UUID_32			"0123456789abcdef0123456789abcdef"
 
+static void test_read_file_too_large(void **state)
+{
+	char path[] = "/tmp/ami_test_XXXXXX";
+	uint8_t *buf = NULL;
+	uint32_t size = 0;
+	int fd = mkstemp(path);
+
+	/* A sparse file; its size does not fit into 32 bits. */
+	assert_true(fd >= 0);
+	assert_int_equal(ftruncate(fd, 0x100000014L), 0);
+	assert_int_equal(read_file(path, &buf, &size), EXIT_FAILURE);
+	close(fd);
+	unlink(path);
+}
+
 static void test_find_logic_uuid(void **state)
 {
 	char uuid[AMI_LOGIC_UUID_SIZE] = { 0 };
@@ -159,6 +174,7 @@ int main(void)
 		cmocka_unit_test(test_parse_number),
 		cmocka_unit_test(test_read_hex_data),
 		cmocka_unit_test(test_snapshot_file),
+		cmocka_unit_test(test_read_file_too_large),
 		cmocka_unit_test(test_find_logic_uuid),
 		cmocka_unit_test(test_format_mfg_date),
 	};

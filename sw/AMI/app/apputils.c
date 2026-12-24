@@ -24,6 +24,9 @@
 #include "json.h"
 #include "apputils.h"
 
+/* API includes */
+#include "ami_program.h"
+
 /*****************************************************************************/
 /* Defines                                                                   */
 /*****************************************************************************/
@@ -38,6 +41,13 @@
 #define PDI_VERSION_FILE	"version.json"
 
 #define APP_DEV_COMPAT_STR	"COMPAT"
+
+/* The estimate for a partition copy: chunk size and duration per chunk */
+#define COPY_CHUNK_SIZE_AMR	(PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER)
+#define COPY_CHUNK_DUR_MS_AMR	(10396)
+#define COPY_CHUNK_SIZE_AVED	(32 * 1024)
+#define COPY_CHUNK_DUR_MS_AVED	(800)
+#define SECOND_IN_MS		(1000)
 
 /*****************************************************************************/
 /* Local function definitions                                                */
@@ -842,4 +852,28 @@ bool warn_compat_mode(ami_device *dev)
 	}
 
 	return false;
+}
+
+/*
+ * Check if a device is an AVED card.
+ */
+bool is_aved_card(ami_device *dev)
+{
+	const char *base = NULL;
+
+	return (ami_dev_get_base(dev, &base) == AMI_STATUS_OK) &&
+		(strcmp(base, "aved") == 0);
+}
+
+/*
+ * Estimate how long it takes to copy a partition.
+ */
+uint32_t calc_copy_time(ami_device *dev, uint32_t part_size)
+{
+	bool aved = is_aved_card(dev);
+	uint32_t chunk_size = aved ? COPY_CHUNK_SIZE_AVED : COPY_CHUNK_SIZE_AMR;
+	uint32_t chunk_dur = aved ? COPY_CHUNK_DUR_MS_AVED : COPY_CHUNK_DUR_MS_AMR;
+	uint32_t num_chunks = (part_size + (chunk_size - 1)) / chunk_size;
+
+	return ((num_chunks * chunk_dur) / SECOND_IN_MS) + 1;
 }

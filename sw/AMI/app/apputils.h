@@ -201,4 +201,21 @@ int parse_output_options(struct app_option *options, enum app_out_format *fmt,
  */
 bool warn_compat_mode(ami_device *dev);
 
+/**
+ * is_aved_card() - Check if a device is an AVED card.
+ * @dev: AMI device handle.
+ *
+ * Return: true for an AVED card, false for an AMR card.
+ */
+bool is_aved_card(ami_device *dev);
+
+/**
+ * calc_copy_time() - Estimate how long it takes to copy a partition.
+ * @dev: AMI device handle.
+ * @part_size: Size of the source partition in bytes.
+ *
+ * Return: Estimated duration in seconds.
+ */
+uint32_t calc_copy_time(ami_device *dev, uint32_t part_size);
+
 #endif /* AMI_APP_UTILS_H */

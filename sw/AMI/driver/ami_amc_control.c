@@ -1098,10 +1098,12 @@ static int heartbeat_health_thread(void *data)
 		} else {
 			if (!fatal_event_raised) {
 				PR_ERR("Heartbeat fail count above threshold! Raising fatal event...");
-				amc_ctxt->event_cb(
-					AMC_EVENT_ID_HEARTBEAT_FATAL,
-					amc_ctxt->event_cb_data
-				);
+				if (amc_ctxt && amc_ctxt->event_cb) {
+					amc_ctxt->event_cb(
+						AMC_EVENT_ID_HEARTBEAT_FATAL,
+						amc_ctxt->event_cb_data
+					);
+				}
 				fatal_event_raised = true;
 			}
 		}

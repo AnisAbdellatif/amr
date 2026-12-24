@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
 #include <unistd.h>
 #include <cmocka.h>
 
@@ -161,11 +162,16 @@ static void test_format_mfg_date(void **state)
 {
 	char str[64] = { 0 };
 
-	assert_int_equal(setenv("TZ", "Asia/Kolkata", 1), 0);
+	/* Local time skips 02:00 to 03:00 on 7 April 1996, UTC does not. */
+	assert_int_equal(setenv("TZ", "EST5EDT,M4.1.0,M10.5.0", 1), 0);
+	tzset();
 	assert_int_equal(format_mfg_date(1, str, sizeof(str)), EXIT_SUCCESS);
 	assert_string_equal(str, "Mon Jan  1 00:01:00 1996");
 	assert_int_equal(format_mfg_date(31 * 24 * 60, str, sizeof(str)), EXIT_SUCCESS);
 	assert_string_equal(str, "Thu Feb  1 00:00:00 1996");
+	assert_int_equal(format_mfg_date((97 * 24 + 2) * 60 + 30, str, sizeof(str)),
+		EXIT_SUCCESS);
+	assert_string_equal(str, "Sun Apr  7 02:30:00 1996");
 }
 
 int main(void)

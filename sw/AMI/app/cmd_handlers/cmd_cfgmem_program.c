@@ -85,7 +85,7 @@ static const char help_msg[] = \
 	"\t-t <type>             Specify the boot device type (primary or secondary)\r\n"
 	"\t-i <path>             Path to PDI image file\r\n"
 	"\t-p <partition>        Partition to flash\r\n"
-	"\t-y                    Skip confirmation\r\n"
+	"\t-y                    Skip confirmation (and accept an unrecognised image)\r\n"
 	"\t-q                    Quit after programming\r\n"
 ;
 
@@ -218,20 +218,33 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	PDI_IMAGE_TYPE pdi_type = find_pdi_image_type(image->arg);
 
 	if (ami_prog_get_fpt_partition(dev, selected_boot_device,
-			partition_number, &fpt_partition) == AMI_STATUS_OK) {
-		if ((pdi_type == PDI_IMAGE_TYPE_USER) &&
-		    (fpt_partition.type == AMI_FPT_TYPE_PDI_BOOT ||
-		     fpt_partition.type == AMI_FPT_TYPE_PDI_BOOT_BACKUP)) {
-			APP_ERROR("cannot program a user PDI to a boot partition");
+			partition_number, &fpt_partition) != AMI_STATUS_OK) {
+		APP_API_ERROR("could not read partition information");
+		ami_dev_delete(&dev);
+		return EXIT_FAILURE;
+	}
+
+	if (pdi_type == PDI_IMAGE_TYPE_UNKNOWN) {
+		if (NULL == find_app_option('y', options)) {
+			APP_ERROR("could not identify the PDI type (-y programs it anyway)");
 			ami_dev_delete(&dev);
 			return EXIT_FAILURE;
 		}
-		if ((pdi_type == PDI_IMAGE_TYPE_BOOT) &&
-		    (fpt_partition.type == AMI_FPT_TYPE_PDI_USER)) {
-			APP_ERROR("cannot program a boot PDI to a user partition");
-			ami_dev_delete(&dev);
-			return EXIT_FAILURE;
-		}
+		APP_WARN("could not identify the PDI type, programming it anyway");
+	}
+
+	if ((pdi_type == PDI_IMAGE_TYPE_USER) &&
+	    (fpt_partition.type == AMI_FPT_TYPE_PDI_BOOT ||
+	     fpt_partition.type == AMI_FPT_TYPE_PDI_BOOT_BACKUP)) {
+		APP_ERROR("cannot program a user PDI to a boot partition");
+		ami_dev_delete(&dev);
+		return EXIT_FAILURE;
+	}
+	if ((pdi_type == PDI_IMAGE_TYPE_BOOT) &&
+	    (fpt_partition.type == AMI_FPT_TYPE_PDI_USER)) {
+		APP_ERROR("cannot program a boot PDI to a user partition");
+		ami_dev_delete(&dev);
+		return EXIT_FAILURE;
 	}
 
 	printf(

@@ -885,7 +885,6 @@ int ami_sensor_discover(ami_device *dev)
 	struct ami_sensor_data *sensors = NULL;
 	struct ami_sensor_data *sensors_tail = NULL;
 	char hwmon_sensors[AMI_HWMON_PATH_MAX_SIZE] = { 0 };
-	FILE *log;
 	struct ami_sensor *sensor_list;
 	struct ami_sensor *sensor_tail;
 	int total_measurements;
@@ -899,38 +898,15 @@ int ami_sensor_discover(ami_device *dev)
 	struct ami_sensor *current;
 	struct ami_sensor_data *sdata;
 
-	log = fopen("/tmp/ami_sensor_debug.log", "a");
-	if (log) {
-		fprintf(log, "[DISCOVER] Entry: dev=%p\n", dev);
-		fclose(log);
-	}
-
 	if (!dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	/* Open debug log once for the entire function */
-	log = fopen("/tmp/ami_sensor_debug.log", "a");
-
-	if (log) {
-		fprintf(log, "[DISCOVER] BDF=%04x use_userspace_gcq=%d info_cached=%d cached_state='%s'\n",
-			dev->bdf, dev->use_userspace_gcq, dev->info_cached,
-			dev->info_cached ? dev->cached_state : "N/A");
-	}
-
 	/* For userspace GCQ path, fetch SDRs from firmware (proper implementation) */
 	if (dev->use_userspace_gcq) {
-		if (log)
-			fprintf(log, "[DISCOVER] BDF=%04x userspace GCQ path - fetching SDRs from firmware\n", dev->bdf);
-
 		/* Check device state first - if AMC is not ready, silently skip
 		 * cached_state is "READY" if AMC magic is valid, otherwise it's
 		 * a hex value (e.g. "0x0") or "UNKNOWN" */
 		if (dev->info_cached && strcmp(dev->cached_state, "READY") != 0) {
-			if (log) {
-				fprintf(log, "[DISCOVER] BDF=%04x Device state is '%s' (not READY) - skipping sensor discovery\n",
-					dev->bdf, dev->cached_state);
-				fclose(log);
-			}
 			/* Return error but without printing - app should skip this device */
 			return AMI_STATUS_ERROR;
 		}
@@ -944,11 +920,6 @@ int ami_sensor_discover(ami_device *dev)
 		dev->quick_open = saved_quick_open;
 
 		if (open_ret != AMI_STATUS_OK) {
-			if (log) {
-				fprintf(log, "[DISCOVER] BDF=%04x ami_open_cdev failed (AMC likely not ready) - skipping\n",
-					dev->bdf);
-				fclose(log);
-			}
 			/* Silently return error - caller should continue to next device */
 			return AMI_STATUS_ERROR;
 		}
@@ -974,8 +945,6 @@ int ami_sensor_discover(ami_device *dev)
 		if (!dev->sdr_repos)
 			dev->sdr_repos = (struct sdr_repo *)calloc(num_repo_types, sizeof(struct sdr_repo));
 		if (!dev->sdr_repos) {
-			if (log)
-				fclose(log);
 			return AMI_API_ERROR(AMI_ERROR_ENOMEM);
 		}
 
@@ -1009,8 +978,6 @@ int ami_sensor_discover(ami_device *dev)
 		}
 
 		if (sdr_ok == 0) {
-			if (log)
-				fclose(log);
 			fprintf(stderr,
 				"[AMI] No sensor repositories from AMC (%d genuine errors, %d not supported). "
 				"GCQ may be open but AMC is not ready — check AMC console, "
@@ -1141,8 +1108,6 @@ int ami_sensor_discover(ami_device *dev)
 		dev->last_sensor = NULL; /* invalidate cache - list rebuilt above */
 
 		if (unique_sensors == 0) {
-			if (log)
-				fclose(log);
 			fprintf(stderr,
 				"[AMI] GET_SDR succeeded for %d repo(s) but parsed 0 sensors "
 				"(%d genuine errors, %d not supported). AMC SDR may be empty or not initialized yet.\n",
@@ -1150,8 +1115,6 @@ int ami_sensor_discover(ami_device *dev)
 			return AMI_STATUS_ERROR;
 		}
 
-		if (log)
-			fclose(log);
 		return AMI_STATUS_OK;
 	}
 

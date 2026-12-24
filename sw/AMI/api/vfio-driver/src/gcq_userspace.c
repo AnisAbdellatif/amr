@@ -27,6 +27,7 @@
 #include <pthread.h>
 #include <time.h>
 #include <errno.h>
+#include <limits.h>
 #include <stddef.h>
 #include <signal.h>
 #include <setjmp.h>
@@ -74,6 +75,7 @@
  * to re-enable the old behaviour for debugging. Firmware logs are still sent
  * to the standard userspace logging path (syslog/journald). */
 #define AMI_FW_LOG_STDERR_ENV           "AMI_FW_LOG_STDERR"
+#define AMI_FW_LOG_STATE_DIR_ENV        "AMI_FW_LOG_STATE_DIR"
 #define AMI_SYSLOG_IDENT                 "ami_tool"
 
 /* Debug */
@@ -333,93 +335,63 @@ static void dump_amc_log(gcq_metal_ctx *ctx)
     pthread_mutex_unlock(&ctx->log_drain_lock);
 }
 
-static void gcq_log_index_path(gcq_metal_ctx *ctx, char *path, size_t path_len)
+/*
+ * File with the log index of a device, in the directory the user names with
+ * AMI_FW_LOG_STATE_DIR. Return: false if there is none.
+ */
+static bool gcq_log_index_path(const char *bdf, char *path, size_t path_len)
 {
-    char tag[40];
-    size_t i;
+    const char *dir = getenv(AMI_FW_LOG_STATE_DIR_ENV);
+    int len;
 
-    if (!ctx || !path || path_len == 0)
-        return;
+    if (!dir || dir[0] == '\0' || !bdf || bdf[0] == '\0')
+        return false;
 
-    if (ctx->bdf_str[0] != '\0') {
-        snprintf(tag, sizeof(tag), "%s", ctx->bdf_str);
-        for (i = 0; tag[i] != '\0'; i++) {
-            if (tag[i] == ':')
-                tag[i] = '_';
-        }
-    } else {
-        snprintf(tag, sizeof(tag), "uio%d", ctx->uio_num);
-    }
-
-    snprintf(path, path_len, "/tmp/ami_log_idx_%s", tag);
+    len = snprintf(path, path_len, "%s/ami_log_idx_%s", dir, bdf);
+    return (len > 0) && ((size_t)len < path_len);
 }
 
+/* Continue after the last forwarded record, without a saved index after the newest one. */
 static void gcq_log_load_index(gcq_metal_ctx *ctx)
 {
-    char path[128];
+    char path[PATH_MAX];
     FILE *fp;
-    uint32_t saved = 0;
+    uint32_t saved = ctx->amc_shared_mem.log_msg.log_msg_index;
 
-    if (!ctx)
-        return;
+    if (gcq_log_index_path(ctx->bdf_str, path, sizeof(path))) {
+        fp = fopen(path, "r");
+        if (fp) {
+            if (fscanf(fp, "%u", &saved) != 1)
+                saved = 0;
+            fclose(fp);
+        }
+    }
 
-    gcq_log_index_path(ctx, path, sizeof(path));
-    fp = fopen(path, "r");
-    if (!fp)
-        return;
-
-    if (fscanf(fp, "%u", &saved) == 1 && saved < AMC_LOG_MAX_RECS)
-        ctx->last_log_index = saved;
-
-    fclose(fp);
+    ctx->last_log_index = (saved < AMC_LOG_MAX_RECS) ? saved : 0;
 }
 
 static void gcq_log_save_index(gcq_metal_ctx *ctx)
 {
-    char path[128];
+    char path[PATH_MAX];
     FILE *fp;
 
-    if (!ctx)
+    if (!gcq_log_index_path(ctx->bdf_str, path, sizeof(path)))
         return;
 
-    gcq_log_index_path(ctx, path, sizeof(path));
     fp = fopen(path, "w");
     if (!fp)
         return;
 
     fprintf(fp, "%u\n", ctx->last_log_index);
-    fflush(fp);
     fclose(fp);
-}
-
-static void gcq_log_clear_saved_index(gcq_metal_ctx *ctx)
-{
-    char path[128];
-
-    if (!ctx)
-        return;
-
-    gcq_log_index_path(ctx, path, sizeof(path));
-    unlink(path);
 }
 
 void gcq_userspace_clear_log_index_for_bdf(const char *bdf)
 {
-    char tag[40];
-    char path[128];
-    size_t i;
+    char path[PATH_MAX];
 
-    if (!bdf || bdf[0] == '\0')
-        return;
-
-    snprintf(tag, sizeof(tag), "%s", bdf);
-    for (i = 0; tag[i] != '\0'; i++) {
-        if (tag[i] == ':')
-            tag[i] = '_';
-    }
-
-    snprintf(path, sizeof(path), "/tmp/ami_log_idx_%s", tag);
-    unlink(path);
+    if (gcq_log_index_path(bdf, path, sizeof(path)))
+        unlink(path);
 }
 
 static bool gcq_log_flush_ring_enabled(void)
@@ -868,8 +840,9 @@ static void *gcq_heartbeat_thread(void *arg)
  * gcq_log_thread() - Background thread: forward AMC firmware log messages.
  *
  * Legacy ami.ko kept last_printed_msg_index for the lifetime of the driver.
- * Short-lived ami_tool sessions persist that offset per BDF under /tmp so each
- * command only forwards records not already emitted.  AMI_FW_LOG_FLUSH_RING=1
+ * Here a session forwards the records written while it is open; with
+ * AMI_FW_LOG_STATE_DIR set the offset is kept per BDF in that directory, so
+ * nothing written between two ami_tool commands is missed.  AMI_FW_LOG_FLUSH_RING=1
  * clears the ring and saved offset (legacy first-probe flush).
  */
 static void *gcq_log_thread(void *arg)
@@ -893,7 +866,7 @@ static void *gcq_log_thread(void *arg)
             lm->log_msg_index = 0;
             __sync_synchronize();
             ctx->last_log_index = 0;
-            gcq_log_clear_saved_index(ctx);
+            gcq_userspace_clear_log_index_for_bdf(ctx->bdf_str);
         }
     }
 
@@ -1138,7 +1111,6 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     volatile uint8_t *preview_src;
     uint8_t *preview_dest;
     size_t i;
-    int log_fd;
     uint32_t drained_count;
     uint8_t dummy_resp[512];
 
@@ -1420,22 +1392,6 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
 
     GCQ_DEBUG("SQ Ring:\n");
 
-    /* Log addresses to file for analysis */
-    log_fd = open("/tmp/gcq_addresses.txt", O_WRONLY | O_CREAT | O_APPEND, 0666);
-    if (log_fd >= 0) {
-        char logbuf[512];
-        int len = snprintf(logbuf, sizeof(logbuf),
-            "[INIT] BAR0=%p gcq_ring_buf_base=%p\n"
-            "[INIT] SQ produced_addr=0x%lx\n"
-            "[INIT] SQ slot_array=0x%lx\n"
-            "[INIT] Expected slot at BAR0+0x202C, calculated offset=0x%lx\n",
-            ctx->bar_base, ctx->gcq_ring_buf_base_virt_addr,
-            ullSQProduced,
-            (uint64_t)ctx->gcq_ring_buf_base_virt_addr + sizeof(GCQHeader),
-            ((uint64_t)ctx->gcq_ring_buf_base_virt_addr + sizeof(GCQHeader)) - (uint64_t)ctx->bar_base);
-        write(log_fd, logbuf, len);
-        close(log_fd);
-    }
     gcq_init_ring(&ctx->sq,
                   ullSQProduced,  /* Header[9] - where WE write our produced pointer */
                   (uint64_t)ctx->gcq_ring_buf_base_virt_addr + offsetof(GCQHeader, ulHdrSQConsumed),  /* Header[6] - where firmware writes */
@@ -1522,9 +1478,9 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     /* Resume log drain offset (legacy last_printed_msg_index). */
     if (gcq_log_flush_ring_enabled()) {
         ctx->last_log_index = 0;
-        gcq_log_clear_saved_index(ctx);
+        gcq_userspace_clear_log_index_for_bdf(ctx->bdf_str);
     } else if (amc_boot_waited > 0) {
-        gcq_log_clear_saved_index(ctx);
+        gcq_userspace_clear_log_index_for_bdf(ctx->bdf_str);
         ctx->last_log_index = 0;
     } else {
         gcq_log_load_index(ctx);

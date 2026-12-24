@@ -500,36 +500,18 @@ int ami_open_cdev(ami_device *dev)
 	int ret = AMI_STATUS_ERROR;
 	int fd = AMI_INVALID_FD;
 	char path[AMI_DEV_NAME_MAX] = { 0 };
-	FILE *log = NULL;
 	GCQCfg gcq_cfg;
 	void *bar0;
 	char product_name_buf[AMI_MFG_INFO_MAX_STR] = {0};
-
-	log = fopen("/tmp/ami_sensor_debug.log", "a");
-	if (log) {
-		fprintf(log, "[OPEN_CDEV] Entry: dev=%p cdev=%d\n", dev, dev ? dev->cdev : -999);
-		fclose(log);
-	}
 
 	if (!dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (dev->use_userspace_gcq && dev->gcq_ctx) {
-		log = fopen("/tmp/ami_sensor_debug.log", "a");
-		if (log) {
-			fprintf(log, "[OPEN_CDEV] Userspace GCQ already opened, ctx=%p\n",
-				dev->gcq_ctx);
-			fclose(log);
-		}
 		return AMI_STATUS_OK;
 	}
 
 	if (dev->cdev != AMI_INVALID_FD) {
-		log = fopen("/tmp/ami_sensor_debug.log", "a");
-		if (log) {
-			fprintf(log, "[OPEN_CDEV] Already opened, cdev=%d\n", dev->cdev);
-			fclose(log);
-		}
 		return AMI_STATUS_OK;  /* Device already opened */
 	}
 
@@ -555,14 +537,6 @@ int ami_open_cdev(ami_device *dev)
 			vfio_bound = (strstr(driver_target, "vfio-pci") != NULL);
 		}
 
-		log = fopen("/tmp/ami_sensor_debug.log", "a");
-		if (log) {
-			fprintf(log, "[OPEN_CDEV] bdf=%s vfio_bound=%d driver=%s\n",
-				bdf_str, vfio_bound,
-				link_len > 0 ? driver_target : "(none)");
-			fclose(log);
-		}
-
 		if (!vfio_bound) {
 			fprintf(stderr,
 				"[AMI] Device %s is not bound to vfio-pci.\n"
@@ -573,35 +547,19 @@ int ami_open_cdev(ami_device *dev)
 		}
 
 		if (vfio_bound) {
-			/* Open debug log once for all VFIO operations */
-			log = fopen("/tmp/ami_sensor_debug.log", "a");
-
-			if (log)
-				fprintf(log, "[OPEN_CDEV] VFIO path for %s\n", bdf_str);
-
 			dev->use_userspace_gcq = true;
 
 			/* Initialize GCQ userspace */
 			ret = gcq_userspace_init();
-			if (log)
-				fprintf(log, "[OPEN_CDEV] gcq_userspace_init returned %d\n", ret);
 
 			if (ret != GCQ_ERRORS_NONE && ret != GCQ_ERRORS_DRIVER_IN_USE) {
-				if (log)
-					fclose(log);
 				return AMI_STATUS_ERROR;
 			}
 
 			/* Create GCQ context (use_metal=true → VFIO backend) */
 			ret = gcq_userspace_create_context(&dev->gcq_ctx, 0, true);
-			if (log)
-				fprintf(log,
-					"[OPEN_CDEV] gcq_userspace_create_context returned %d, ctx=%p\n",
-					ret, dev->gcq_ctx);
 
 			if (ret != GCQ_ERRORS_NONE) {
-				if (log)
-					fclose(log);
 				return AMI_STATUS_ERROR;
 			}
 
@@ -617,16 +575,10 @@ int ami_open_cdev(ami_device *dev)
 			/* Open GCQ — hardware layout discovered automatically */
 			memset(&gcq_cfg, 0, sizeof(gcq_cfg));
 			ret = gcq_userspace_open(dev->gcq_ctx, &gcq_cfg);
-			if (log)
-				fprintf(log, "[OPEN_CDEV] gcq_userspace_open returned %d\n", ret);
 
 			if (ret != GCQ_ERRORS_NONE) {
 				static bool gcq_open_warned;
 
-				if (log)
-					fprintf(log,
-						"[OPEN_CDEV] ERROR: gcq_userspace_open failed with %d\n",
-						ret);
 				/* Suppress verbose errors for quick_open (overview/enumeration) */
 				if (!dev->quick_open && !gcq_open_warned) {
 					gcq_open_warned = true;
@@ -639,8 +591,6 @@ int ami_open_cdev(ami_device *dev)
 				gcq_userspace_destroy_context(dev->gcq_ctx);
 				dev->gcq_ctx = NULL;
 				gcq_userspace_deinit();
-				if (log)
-					fclose(log);
 				/* For quick_open (enumeration/sensor discovery), return error silently */
 				if (dev->quick_open)
 					return AMI_STATUS_ERROR;
@@ -729,10 +679,6 @@ int ami_open_cdev(ami_device *dev)
 				strncpy(dev->cached_name, "UNKNOWN",
 					sizeof(dev->cached_name) - 1);
 			}
-
-			/* Close debug log */
-			if (log)
-				fclose(log);
 
 			return AMI_STATUS_OK;
 		}

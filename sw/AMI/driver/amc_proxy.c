@@ -663,7 +663,8 @@ static int submit_cmd(struct amc_proxy_instance *inst,
 		list_add_tail(&cmd->cmd_list, &inst->submitted_cmds);
 		ret = 0;
 	} else {
-		PR_ERR("write request failed: %d", ret);
+		if (!cmd->cmd_quiet)
+			PR_ERR("write request failed: %d", ret);
 		ret = -EIO;
 	}
 	mutex_unlock(&inst->lock);
@@ -722,7 +723,8 @@ static void submitted_cmd_check_timeout(struct amc_proxy_instance *inst)
 		/* Finding timed out cmds, the callback marks them so that each is reported once */
 		if (!cmd->timed_out && time_before(cmd->cmd_timeout_jiffies, jiffies)) {
 
-			PR_CRIT_WARN("cmd id: %d timed out(timeout), hot reset is required", cmd->cmd_cid);
+			if (!cmd->cmd_quiet)
+				PR_CRIT_WARN("cmd id: %d timed out(timeout), hot reset is required", cmd->cmd_cid);
 			cmd->cmd_rcode = -ETIME;
 			if (inst->event_cb) {
 				inst->event_cb(inst->proxy_id,

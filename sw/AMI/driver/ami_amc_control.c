@@ -67,6 +67,8 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 
 /* Number of permitted failures before raising a fatal event */
 #define HEARTBEAT_FAIL_THRESHOLD        (3)
+/* After the fatal event only every 20th interval is used, i.e. every 10 seconds */
+#define HEARTBEAT_RETRY_INTERVALS       (20)
 
 
 /*****************************************************************************/
@@ -1120,6 +1122,7 @@ static int heartbeat_health_thread(void *data)
 	uint8_t response_id = 0;
 	int ret = 0;
 	int fail_count = 0;
+	int skipped = 0;
 	bool fatal_event_raised = false;
 
 	if (!data) {
@@ -1134,7 +1137,28 @@ static int heartbeat_health_thread(void *data)
 	}
 
 	while (1) {
-		if (!fatal_event_raised && (fail_count < HEARTBEAT_FAIL_THRESHOLD)) {
+		if (fatal_event_raised) {
+			/* The AMC may only have been busy, so check now and then if it is back */
+			if (amc_ctxt && (++skipped >= HEARTBEAT_RETRY_INTERVALS)) {
+				skipped = 0;
+				ret = submit_gcq_command(amc_ctxt,
+							 GCQ_SUBMIT_CMD_GET_HEARTBEAT,
+							 request_id,
+							 &response_id,
+							 sizeof(response_id));
+				if (!ret && (response_id == request_id)) {
+					if (amc_ctxt->event_cb) {
+						amc_ctxt->event_cb(
+							AMC_EVENT_ID_HEARTBEAT_RECOVERED,
+							amc_ctxt->event_cb_data
+						);
+					}
+					fail_count = 0;
+					fatal_event_raised = false;
+				}
+				request_id += 1;
+			}
+		} else if (fail_count < HEARTBEAT_FAIL_THRESHOLD) {
 			ret = submit_gcq_command(amc_ctxt,
 						 GCQ_SUBMIT_CMD_GET_HEARTBEAT,
 						 request_id,
@@ -1166,16 +1190,15 @@ static int heartbeat_health_thread(void *data)
 			/* Increment or rollover counter */
 			request_id += 1;
 		} else {
-			if (!fatal_event_raised) {
-				PR_ERR("Heartbeat fail count above threshold! Raising fatal event...");
-				if (amc_ctxt && amc_ctxt->event_cb) {
-					amc_ctxt->event_cb(
-						AMC_EVENT_ID_HEARTBEAT_FATAL,
-						amc_ctxt->event_cb_data
-					);
-				}
-				fatal_event_raised = true;
+			PR_ERR("Heartbeat fail count above threshold! Raising fatal event...");
+			if (amc_ctxt && amc_ctxt->event_cb) {
+				amc_ctxt->event_cb(
+					AMC_EVENT_ID_HEARTBEAT_FATAL,
+					amc_ctxt->event_cb_data
+				);
 			}
+			skipped = 0;
+			fatal_event_raised = true;
 		}
 
 		msleep_interruptible(HEARTBEAT_REQUEST_INTERVAL);
@@ -1375,7 +1398,8 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		return -EINVAL;
 
 
-	if (amc_ctrl_ctxt->gcq_halted) {
+	/* The heartbeat is still allowed, to find out if the AMC is back */
+	if (amc_ctrl_ctxt->gcq_halted && (cmd_req != GCQ_SUBMIT_CMD_GET_HEARTBEAT)) {
 		AMI_ERR(amc_ctrl_ctxt, "Service is halted");
 		ret = -EIO;
 		goto done;
@@ -1439,6 +1463,7 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		goto done;
 	}
 	amc_proxy_cmd->cmd_arg = amc_ctrl_ctxt;
+	amc_proxy_cmd->cmd_quiet = amc_ctrl_ctxt->gcq_halted;
 
 	/* Payload formation */
 	switch (cmd_id) {
@@ -1811,7 +1836,8 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	mutex_unlock(&amc_ctrl_ctxt->gcq_cmd_lock);
 
 	if (ret) {
-		AMI_ERR(amc_ctrl_ctxt, "Failed to submit command [%d]: %d", cmd_id, ret);
+		if (!amc_proxy_cmd->cmd_quiet)
+			AMI_ERR(amc_ctrl_ctxt, "Failed to submit command [%d]: %d", cmd_id, ret);
 		goto done;
 	}
 
@@ -1824,7 +1850,8 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	}
 
 	if (amc_proxy_cmd->timed_out) {
-		AMI_ERR(amc_ctrl_ctxt, "Submitted command timed out");
+		if (!amc_proxy_cmd->cmd_quiet)
+			AMI_ERR(amc_ctrl_ctxt, "Submitted command timed out");
 		orphaned = amc_proxy_request_abort(amc_proxy_cmd);
 		ret = -ETIMEDOUT;
 		goto done;
@@ -1953,6 +1980,19 @@ void stop_gcq_services(struct amc_control_ctxt *amc_ctrl_ctxt)
 	}
 }
 
+
+/*
+ * Accept commands again
+ */
+void resume_gcq_services(struct amc_control_ctxt *amc_ctrl_ctxt)
+{
+	if (!amc_ctrl_ctxt)
+		return;
+
+	mutex_lock(&(amc_ctrl_ctxt->lock));
+	amc_ctrl_ctxt->gcq_halted = false;
+	mutex_unlock(&(amc_ctrl_ctxt->lock));
+}
 
 /*
  * Stop the sGCQ service and abort all commands

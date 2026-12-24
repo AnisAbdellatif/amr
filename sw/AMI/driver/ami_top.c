@@ -125,13 +125,18 @@ static void amc_event_cb(enum amc_event_id id, void *data)
 		PR_ERR("AMC Heartbeat validation event received");
 		break;
 
-	/* This event will only be raised once */
+	/* These events are raised once each time the AMC is lost or answers again */
 	case AMC_EVENT_ID_HEARTBEAT_FATAL:
+	case AMC_EVENT_ID_HEARTBEAT_RECOVERED:
 	{
 		struct pci_dev *dev = NULL;
 		struct pf_dev_struct *pf_dev = NULL;
 
-		PR_ERR("AMC Heartbeat fatal event received, stopping sGCQ...");
+		if (id == AMC_EVENT_ID_HEARTBEAT_FATAL)
+			PR_ERR("AMC Heartbeat fatal event received, stopping sGCQ until the AMC answers again. "
+				"If the AMC was reset, the driver has to be reloaded.");
+		else
+			PR_INFO("AMC answers heartbeats again, restarting sGCQ");
 
 		if (!data) {
 			PR_ERR("AMC Heartbeat callback received invalid data!");
@@ -139,12 +144,18 @@ static void amc_event_cb(enum amc_event_id id, void *data)
 			dev = (struct pci_dev*)data;
 			pf_dev = pci_get_drvdata(dev);
 
-			if (!pf_dev) {
+			if (!pf_dev || !pf_dev->amc_ctrl_ctxt) {
 				PR_ERR("AMC Heartbeat callback cannot recover!");
-			} else {
+			} else if (pf_dev->state == PF_DEV_STATE_SHUTDOWN) {
+				break;
+			} else if (id == AMC_EVENT_ID_HEARTBEAT_FATAL) {
 				stop_gcq_services(pf_dev->amc_ctrl_ctxt);
 				/* Overwrite the device state */
+				pf_dev->amc_ctrl_ctxt->halted_dev_state = pf_dev->state;
 				pf_dev->state = PF_DEV_STATE_NO_AMC;
+			} else {
+				resume_gcq_services(pf_dev->amc_ctrl_ctxt);
+				pf_dev->state = pf_dev->amc_ctrl_ctxt->halted_dev_state;
 			}
 		}
 	}

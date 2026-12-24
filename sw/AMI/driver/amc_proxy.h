@@ -297,6 +297,7 @@ struct amc_proxy_heartbeat_response {
  * @timed_out: boolean indicating if this command timed out
  * @cmd_page_sema: semaphore of the shared memory page used by the command or NULL
  * @orphaned: nobody waits for this command any more
+ * @cmd_quiet: don't log errors - the AMC is already known not to answer
  *
  * The caller that created a command owns it and releases it with its id and
  * page. If the caller stops waiting while the command is still in the list of
@@ -321,6 +322,7 @@ struct amc_proxy_cmd_struct {
 	bool			timed_out;
 	struct semaphore	*cmd_page_sema;
 	bool			orphaned;
+	bool			cmd_quiet;
 };
 
 

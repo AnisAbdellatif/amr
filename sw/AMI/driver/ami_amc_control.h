@@ -386,11 +386,13 @@ enum amc_cmd_id {
  * @AMC_EVENT_ID_HEARTBEAT_EXPIRED: heartbeat expired
  * @AMC_EVENT_ID_HEARTBEAT_VALIDATION: heartbeat validated
  * @AMC_EVENT_ID_HEARTBEAT_FATAL: heartbeat failure count has reached threshold
+ * @AMC_EVENT_ID_HEARTBEAT_RECOVERED: heartbeat was answered again after the fatal event
  */
 enum amc_event_id {
 	AMC_EVENT_ID_HEARTBEAT_EXPIRED = 0,
 	AMC_EVENT_ID_HEARTBEAT_VALIDATION,
 	AMC_EVENT_ID_HEARTBEAT_FATAL,
+	AMC_EVENT_ID_HEARTBEAT_RECOVERED,
 	AMC_EVENT_ID_MAX,
 };
 
@@ -693,6 +695,7 @@ struct amc_version {
  * @lock: lock to protect cid creation
  * @gcq_cmd_lock: protect concurrent gcq commands
  * @gcq_halted: block/allow request messages
+ * @halted_dev_state: device state (enum pf_dev_state) from before the fatal event
  * @gcq_log_page_sema: log page access semaphore
  * @gcq_data_sema: data access semaphore
  * @version: AMC version
@@ -719,6 +722,7 @@ struct amc_control_ctxt {
 	struct mutex		lock;
 	struct mutex		gcq_cmd_lock;
 	bool			gcq_halted;
+	int			halted_dev_state;
 	struct semaphore	gcq_log_page_sema;
 	struct semaphore	gcq_data_sema;
 	struct amc_version	version;
@@ -780,6 +784,16 @@ int submit_gcq_command(struct amc_control_ctxt *amc_ctrl_ctxt,
  * Return: None.
  */
 void stop_gcq_services(struct amc_control_ctxt *amc_ctrl_ctxt);
+
+/**
+ * resume_gcq_services() - accept commands again after stop_gcq_services().
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ *
+ * This doesn't set up the ring buffer again.
+ *
+ * Return: None.
+ */
+void resume_gcq_services(struct amc_control_ctxt *amc_ctrl_ctxt);
 
 /**
  * abort_gcq_commands() - stop the service and abort all commands.

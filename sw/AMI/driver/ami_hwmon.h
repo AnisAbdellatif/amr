@@ -28,10 +28,11 @@ int register_hwmon(struct device *dev, struct pf_dev_struct *pf_dev);
 
 /**
  * remove_hwmon() - Unregister a hwmon device.
- * @dev: The hwmon device struct.
+ * @dev: The hwmon device struct (may be NULL if hwmon was never registered).
  *
- * Note that this function should normally not be called as hwmon
- * is registered using managed memory.
+ * This waits for all running hwmon callbacks. It must be called before the
+ * sensor data or the pf_dev is freed, and without holding any lock which the
+ * callbacks may take.
  *
  * Return: None.
  */

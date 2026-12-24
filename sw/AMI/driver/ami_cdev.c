@@ -67,28 +67,46 @@ static char *devnode(struct device *dev, umode_t *mode)
  */
 int dev_open(struct inode *inode, struct file *filp)
 {
+	struct pf_dev_application *app = NULL;
+
 	if (!inode || !filp)
 		return -EINVAL;
 
+	app = kzalloc(sizeof(struct pf_dev_application), GFP_KERNEL);
+
+	if (!app)
+		return -ENOMEM;
+
 	/* This already checks the minor number */
-	filp->private_data = get_pf_dev_entry((void*)inode, PF_DEV_CACHE_INODE);
+	app->pf_dev = get_pf_dev_entry((void*)inode, PF_DEV_CACHE_INODE);
 
-	if (!filp->private_data)
+	if (!app->pf_dev) {
+		kfree(app);
 		return -ENODEV;
+	}
 
+	filp->private_data = app;
 	return 0;
 }
 
 /*
- * Close a device file - this decrements the pf_dev refcount.
+ * Close a device file - this drops the registration made through this file
+ * and decrements the pf_dev refcount.
  */
 int dev_close(struct inode *inode, struct file *filp)
 {
+	struct pf_dev_application *app = NULL;
+
 	if (!inode || !filp)
 		return -EINVAL;
 
-	if (filp->private_data)
-		put_pf_dev_entry((struct pf_dev_struct*)filp->private_data);
+	app = filp->private_data;
+
+	if (app) {
+		delete_pf_dev_app(app);
+		put_pf_dev_entry(app->pf_dev);
+		kfree(app);
+	}
 
 	return 0;
 }
@@ -151,6 +169,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	int ret = 0;
 	struct pf_dev_struct *pf_dev = NULL;
+	struct pf_dev_application *app = NULL;
 	/* eventfd is used for sending notifications to the user */
 	struct eventfd_ctx *efd_ctx = NULL;
 	uint32_t eeprom_req_data = 0;
@@ -173,14 +192,16 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	if (ioctl_needs_admin(cmd) && !capable(CAP_SYS_ADMIN))
 		return -EPERM;
 
-	/* This is is already reference counted  */
-	pf_dev = filp->private_data;
+	app = filp->private_data;
 
 	/* Check device data */
-	if (!pf_dev) {
+	if (!app) {
 		PR_ERR("dev_unlocked_ioctl: unable to find card");
 		return -ENODEV;
 	}
+
+	/* This is is already reference counted  */
+	pf_dev = app->pf_dev;
 
 	/* Acquire semaphore */
 	if (down_interruptible(&(pf_dev->ioctl_sema)))
@@ -725,11 +746,11 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case AMI_IOC_APP_SETUP:
 		switch ((enum ami_ioc_app_setup)arg) {
 			case IOC_APP_SETUP_REGISTER:
-				ret = add_pf_dev_app(pf_dev, get_current());
+				ret = add_pf_dev_app(app, get_current());
 				break;
 
 			case IOC_APP_SETUP_DEREGISTER:
-				ret = delete_pf_dev_app(pf_dev, get_current());
+				delete_pf_dev_app(app);
 				break;
 
 			default:
@@ -859,12 +880,11 @@ done:
  * Create a character device.
  */
 int create_cdev(unsigned baseminor, struct drv_cdev_struct *drv_cdev,
-	struct device *parent, const struct file_operations *fops)
+	const struct file_operations *fops)
 {
 	int ret = 0;
 	bool cls_created = false;
 
-	/* parent may be NULL */
 	if (!drv_cdev || !fops) {
 		return -EINVAL;
 	}
@@ -909,42 +929,26 @@ int create_cdev(unsigned baseminor, struct drv_cdev_struct *drv_cdev,
 		drv_cdev->dev_class->devnode = devnode;
 	}
 
-	/* Create device */
-	if(parent == NULL) {
-		snprintf(drv_cdev->dev_name, DEV_NAME_SIZE, "%s%d", DEFAULT_DEVICE_NAME, baseminor);
-	}
-	drv_cdev->device = device_create(drv_cdev->dev_class, NULL,
-		drv_cdev->cdev_num, NULL, drv_cdev->dev_name);
-
-	if (IS_ERR(drv_cdev->device)) {
-		ret = PTR_ERR(drv_cdev->device);
-		PR_ERR("Failed to create device %s. ret : %d", drv_cdev->dev_name, ret);
-		goto del_class;
-	}
-
 	/* Initialize the cdev structure */
 	cdev_init(&(drv_cdev->cdev), fops);
 	drv_cdev->cdev.owner = THIS_MODULE;
 	drv_cdev->cdev.ops = fops;
 
 	/*
-	 * Setting the parent is necessary so that the kobject is referenced
-	 * appropriately and the parent is not freed before the cdev.
+	 * Register the cdev to the kernel and create the device after that, so
+	 * the device file can be opened as soon as it exists. This also makes the
+	 * device the parent of the cdev, so it is not freed before the cdev.
 	 */
-	if (parent)
-		cdev_set_parent(&drv_cdev->cdev, &parent->kobj);
+	drv_cdev->device.class = drv_cdev->dev_class;
+	drv_cdev->device.devt = drv_cdev->cdev_num;
 
-	/* Register cdev to the kernel */
-	ret = cdev_add(&(drv_cdev->cdev), drv_cdev->cdev_num, drv_cdev->count);
+	ret = cdev_device_add(&drv_cdev->cdev, &drv_cdev->device);
 	if (ret) {
-		PR_ERR("Failed to register cdev to the kernel, err_code : %d", ret);
-		goto del_device;
+		PR_ERR("Failed to create device %s. ret : %d", dev_name(&drv_cdev->device), ret);
+		goto del_class;
 	}
 
 	return SUCCESS;
-
-del_device:
-	device_destroy(drv_cdev->dev_class, drv_cdev->cdev_num);
 
 del_class:
 	if (cls_created)
@@ -954,5 +958,6 @@ unreg_cdev_reg:
 	unregister_chrdev_region(drv_cdev->cdev_num, DEFAULT_CDEV_COUNT);
 
 fail:
+	drv_cdev->count = 0;
 	return ret;
 }

@@ -19,7 +19,6 @@
 #include "ami.h"
 
 #define DEFAULT_CDEV_COUNT		1
-#define DEV_NAME_SIZE			50
 #define CLS_STR_SIZE			30
 #define DEFAULT_CLS_NAME		KBUILD_MODNAME
 #define DEFAULT_DEVICE_NAME		KBUILD_MODNAME
@@ -267,22 +266,22 @@ enum ami_ioc_app_setup {
 /**
  * struct drv_cdev_struct - character device data.
  *
- * @dev_name: Character device name.
  * @drv_cls_str: Character device class name.
  * @count: Number of minor numbers corresponding to this device. Should be 1.
  * @cdev_num: Character device number.
- * @cdev: Character device struct.
+ * @cdev: Character device struct. It holds a reference to `device` until the last
+ *   open file is closed.
  * @dev_class: Pointer to character device class struct.
- * @device: Pointer to character device struct.
+ * @device: Device of the character device. This struct, and whatever it is embedded
+ *   in, must not be freed before the release callback of the device is called.
  */
 struct drv_cdev_struct {
-	char		dev_name[DEV_NAME_SIZE];
 	char		drv_cls_str[CLS_STR_SIZE];
 	unsigned	count;
 	dev_t		cdev_num;
 	struct cdev	cdev;
 	struct class	*dev_class;
-	struct device	*device;
+	struct device	device;
 };
 
 /* Standard Linux callbacks */
@@ -293,8 +292,8 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg);
 /**
  * create_cdev() - Create a character device file.
  * @baseminor: The minor number to use for this device
- * @drv_cdev: The drv_cdev object for this device
- * @parent: Parent device - this is used to set the parent kobj of the cdev
+ * @drv_cdev: The drv_cdev object for this device. The caller must have initialised
+ *   its device and set the name and the release callback of the device.
  * @fops: file operations struct
  *
  * Note that this will only ever create a single character device.
@@ -302,11 +301,13 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg);
  *      * Alloc / register chrdev region
  *      * If first device, create class
  *      * cdev init
- *      * cdev add
+ *      * cdev and device add
+ *
+ * The reference of the caller to the device is not dropped on failure.
  *
  * Return: 0 or negative error code
  */
 int create_cdev(unsigned baseminor, struct drv_cdev_struct *drv_cdev,
-	struct device *parent, const struct file_operations *fops);
+	const struct file_operations *fops);
 
 #endif /* AMI_CDEV_H */

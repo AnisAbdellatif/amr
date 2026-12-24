@@ -143,6 +143,17 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 	size_t value_size);
 
 /**
+ * snapshot_file() - Copy a file into an anonymous in-memory file.
+ * @fname: File to copy.
+ * @path: Variable to store the path under which the copy can be opened.
+ *
+ * Use this when a file is checked first and passed on by path later.
+ *
+ * Return: Descriptor of the copy (close it when done) or -1.
+ */
+int snapshot_file(const char *fname, char path[PATH_MAX]);
+
+/**
  * write_hex_data() - Write hex data to a file.
  * @fname: Full path to data file.
  * @values: Buffer containing values which were read.

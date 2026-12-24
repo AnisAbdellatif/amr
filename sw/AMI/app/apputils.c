@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#define _GNU_SOURCE	/* memfd_create() */
 /*
  * apputils.c - Utility functions for the AMI command line
  *
@@ -16,6 +17,7 @@
 #include <inttypes.h>
 #include <unistd.h>
 #include <poll.h>  /* Linux only */
+#include <sys/mman.h>
 
 /* App includes */
 #include "json.h"
@@ -611,6 +613,39 @@ del_buf:
 close:
 	fclose(fp);
 	return ret;
+}
+
+/*
+ * Copy a file into memory so that later changes to it have no effect.
+ */
+int snapshot_file(const char *fname, char path[PATH_MAX])
+{
+	uint8_t *data = NULL;
+	uint32_t size = 0;
+	uint32_t done = 0;
+	int fd = -1;
+
+	if (!fname || !path || (read_file(fname, &data, &size) != EXIT_SUCCESS))
+		return -1;
+
+	fd = memfd_create("ami_snapshot", MFD_CLOEXEC);
+
+	while ((fd >= 0) && (done < size)) {
+		ssize_t n = write(fd, &data[done], size - done);
+
+		if (n <= 0) {
+			close(fd);
+			fd = -1;
+		} else {
+			done += n;
+		}
+	}
+
+	if (fd >= 0)
+		snprintf(path, PATH_MAX, "/proc/self/fd/%d", fd);
+
+	free(data);
+	return fd;
 }
 
 /*

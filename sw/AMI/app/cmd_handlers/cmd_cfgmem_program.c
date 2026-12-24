@@ -156,6 +156,9 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	uint32_t partition_number = 0;
 	uint64_t value = 0;
 	struct ami_fpt_partition fpt_partition = { 0 };
+	/* Private copy of the image: what gets checked is what gets flashed */
+	char snapshot[PATH_MAX] = { 0 };
+	int snapshot_fd = -1;
 
 	/* For UUID checks */
 	int found_current_uuid = AMI_STATUS_ERROR;
@@ -200,6 +203,12 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 		return AMI_STATUS_ERROR;
 	}
 
+	snapshot_fd = snapshot_file(image->arg, snapshot);
+	if (snapshot_fd < 0) {
+		APP_ERROR("could not read the provided image");
+		return AMI_STATUS_ERROR;
+	}
+
 	/* Find device */
 	if (ami_dev_find(device->arg, &dev) != AMI_STATUS_OK) {
 		APP_API_ERROR("could not find the requested device");
@@ -215,7 +224,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	found_new_uuid = find_logic_uuid(image->arg, new_uuid);
 
 	/* Identify incoming PDI type and validate against target partition */
-	PDI_IMAGE_TYPE pdi_type = find_pdi_image_type(image->arg);
+	PDI_IMAGE_TYPE pdi_type = find_pdi_image_type(snapshot);
 
 	if (ami_prog_get_fpt_partition(dev, selected_boot_device,
 			partition_number, &fpt_partition) != AMI_STATUS_OK) {
@@ -257,7 +266,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 		"----------------------------------------------\r\n"
 		"Incoming Configuration\r\n"
 		"----------------------------------------------\r\n"
-		"UUID      | %s\r\n"
+		"UUID      | %s (from version.json)\r\n"
 		"Path      | %s\r\n"
 		"Partition | %d\r\n"
 		"----------------------------------------------\r\n",
@@ -274,7 +283,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 		printf("\r\nUpdating base flash image...\r\n");
 
 		if (ami_prog_download_pdi(dev,
-					  image->arg,
+					  snapshot,
 					  selected_boot_device,
 					  partition_number,
 					  progress_handler) == AMI_STATUS_OK) {
@@ -321,5 +330,6 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	}
 
 	ami_dev_delete(&dev);
+	close(snapshot_fd);
 	return ret;
 }

@@ -81,11 +81,37 @@ static void test_read_hex_data(void **state)
 	assert_int_equal(read_lines("0x100\n", &values, &num), EXIT_FAILURE);
 }
 
+static void test_snapshot_file(void **state)
+{
+	char path[] = "/tmp/test_apputils_XXXXXX";
+	char snapshot[PATH_MAX] = { 0 };
+	char buf[8] = { 0 };
+	int src = mkstemp(path);
+	int copy = -1;
+	FILE *fp = NULL;
+
+	assert_true(src >= 0);
+	assert_int_equal(write(src, "before", 6), 6);
+	copy = snapshot_file(path, snapshot);
+	assert_true(copy >= 0);
+	assert_int_equal(pwrite(src, "after!", 6, 0), 6);
+	close(src);
+	unlink(path);
+
+	fp = fopen(snapshot, "rb");
+	assert_non_null(fp);
+	assert_int_equal(fread(buf, 1, sizeof(buf), fp), 6);
+	assert_string_equal(buf, "before");
+	fclose(fp);
+	close(copy);
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_parse_number),
 		cmocka_unit_test(test_read_hex_data),
+		cmocka_unit_test(test_snapshot_file),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

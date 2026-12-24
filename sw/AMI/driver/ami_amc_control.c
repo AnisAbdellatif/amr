@@ -1128,13 +1128,13 @@ static int logging_thread(void *data)
 	bool logging_failed = false;
 	uintptr_t log_buffer_addr = 0;
 	uintptr_t msg_idx_addr = 0;
+	uint32_t log_idx = 0;
 
 	if (!data) {
 		PR_ERR("AMC Logging thread null data arg");
 		logging_failed = true;
 	} else {
 		amc_ctxt = (struct amc_control_ctxt *)data;
-		amc_ctxt->last_printed_msg_index = 0;
 
 		/* Flush stale logs */
 		log_buffer_addr = (uintptr_t)amc_ctxt->gcq_payload_base_virt_addr +
@@ -1145,7 +1145,9 @@ static int logging_thread(void *data)
 		msg_idx_addr = (uintptr_t)amc_ctxt->gcq_payload_base_virt_addr +
 			       offsetof(struct amc_shared_mem, log_msg.log_msg_index);
 
-		iowrite32(0x0, (void *)msg_idx_addr);
+		/* The index belongs to the AMC, so only read it and start from there */
+		log_idx = ioread32((void __iomem *)msg_idx_addr);
+		amc_ctxt->last_printed_msg_index = (log_idx < AMC_LOG_MAX_RECS) ? log_idx : 0;
 	}
 
 	while (1) {

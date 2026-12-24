@@ -78,6 +78,7 @@ void read_logic_uuid(struct pci_dev *dev, endpoints_struct *endpoints,
 	int i = 0;
 	uint32_t uuid_off = 0;
 	uint32_t uuid_len = 0;
+	uint64_t shm_off = 0;
 	uint64_t shm_len = 0;
 	void __iomem *virt_addr = NULL;
 
@@ -87,10 +88,12 @@ void read_logic_uuid(struct pci_dev *dev, endpoints_struct *endpoints,
 	uuid_off = amc_ctrl_ctxt->amc_shared_mem.uuid.amc_uuid_off;
 	uuid_len = amc_ctrl_ctxt->amc_shared_mem.uuid.amc_uuid_len;
 
-	/* Size of what setup_amc() mapped behind the sGCQ */
-	shm_len = min_t(uint64_t, endpoints->gcq.bar_len,
-			pci_resource_len(dev, endpoints->gcq.bar_num) -
-			endpoints->gcq.start_addr) - XILINX_SGCQ_SIZE_BYTES;
+	/* Size of what setup_amc() mapped behind the sGCQ; 0 if the BAR is too small */
+	shm_off = endpoints->gcq.start_addr + XILINX_SGCQ_SIZE_BYTES;
+	if (pci_resource_len(dev, endpoints->gcq.bar_num) > shm_off)
+		shm_len = min_t(uint64_t,
+				endpoints->gcq.bar_len - XILINX_SGCQ_SIZE_BYTES,
+				pci_resource_len(dev, endpoints->gcq.bar_num) - shm_off);
 
 	if ((uuid_len < XILINX_LOGIC_UUID_SIZE_BYTES) ||
 	    (uuid_off > shm_len) || (uuid_len > shm_len - uuid_off)) {

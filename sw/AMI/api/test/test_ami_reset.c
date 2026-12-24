@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * test_ami_reset.c - Unit test file for device lookup, reload and reset
+ *
+ * The library runs unchanged against a fake PCI tree in a temporary directory:
+ * the wrappers below redirect its paths there and act as the kernel, i.e. a
+ * write to a "remove" or "rescan" file takes functions away or brings them back.
+ *
+ * Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+/* Standard includes */
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <errno.h>
+#include <limits.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <ftw.h>
+#include <sys/stat.h>
+
+/* External includes */
+#include "cmocka.h"
+
+/* AMI API includes */
+#include "ami_internal.h"
+#include "ami_device.h"
+#include "ami_device_internal.h"
+#include "ami_sensor_internal.h"
+#include "ami_ioctl.h"
+#include "ami_api_version.h"
+
+/*****************************************************************************/
+/* Fake PCI tree                                                             */
+/*****************************************************************************/
+
+/**
+ * struct fake_func - one PCI function
+ * @name: sysfs name
+ * @port: sysfs name of the port above
+ * @state: AMI device state, NULL if the function is not bound to the ami driver
+ * @present: is it in the PCI tree?
+ */
+struct fake_func {
+	const char *name;
+	const char *port;
+	const char *state;
+	bool        present;
+};
+
+static struct fake_func funcs[4];
+static int              n_funcs;
+static char             root[PATH_MAX];      /* the fake tree is below this */
+static char             events[1024];        /* what the "kernel" was told to do */
+static char             cdev_path[PATH_MAX]; /* last device file opened */
+static const char      *fail_write;          /* writes to paths containing this fail */
+static bool             fail_sensors;
+static long             slept;               /* ms */
+
+static void event(const char *what, const char *name)
+{
+	strcat(strcat(strcat(events, events[0] ? " " : ""), what), name);
+}
+
+static void make_path(char *path, const char *fmt, ...)
+{
+	va_list args;
+	int n = snprintf(path, PATH_MAX, "%s", root);
+
+	va_start(args, fmt);
+	vsnprintf(path + n, PATH_MAX - n, fmt, args);
+	va_end(args);
+}
+
+static void make_file(const char *content, size_t len, const char *path)
+{
+	FILE *f = NULL;
+	char full[PATH_MAX] = { 0 };
+
+	make_path(full, "%s", path);
+	f = fopen(full, "w");
+	assert_non_null(f);
+	assert_int_equal(fwrite(content, 1, len, f), len);
+	fclose(f);
+}
+
+static void make_dir(const char *fmt, const char *a, const char *b)
+{
+	char path[PATH_MAX] = { 0 };
+
+	make_path(path, fmt, a, b);
+	for (char *c = path + strlen(root) + 1; *c; c++) {
+		if (*c != '/')
+			continue;
+		*c = '\0';
+		mkdir(path, 0755);
+		*c = '/';
+	}
+	mkdir(path, 0755);
+}
+
+/* Bring links and the driver's device list in line with `funcs`. */
+static void update_tree(void)
+{
+	char link[PATH_MAX] = { 0 };
+	char target[256] = { 0 };
+	char map[512] = { 0 };
+	int n = 0;
+
+	for (int i = 0; i < n_funcs; i++) {
+		struct fake_func *f = &funcs[i];
+
+		make_path(link, "/sys/bus/pci/devices/%s", f->name);
+		unlink(link);
+		snprintf(target, sizeof(target), "../../../devices/%s/%s", f->port, f->name);
+		if (f->present)
+			assert_int_equal(symlink(target, link), 0);
+
+		make_path(link, "/sys/bus/pci/drivers/ami/%s", f->name);
+		unlink(link);
+		if (!f->present || !f->state)
+			continue;
+
+		snprintf(target, sizeof(target), "../../../../devices/%s/%s", f->port, f->name);
+		assert_int_equal(symlink(target, link), 0);
+
+		snprintf(target, sizeof(target), "/sys/devices/%s/%s/dev_state", f->port, f->name);
+		make_file(f->state, strlen(f->state), target);
+
+		/* minor i + 1, hwmon i + 11 */
+		snprintf(map + strlen(map), sizeof(map) - strlen(map), "%s %d %d\n",
+			f->name + 5, i + 1, i + 11);
+		n++;
+	}
+
+	snprintf(target, sizeof(target), "%d\n", n);
+	memmove(map + strlen(target), map, strlen(map) + 1);
+	memcpy(map, target, strlen(target));
+	make_file(map, strlen(map), "/sys/bus/pci/drivers/ami/devices");
+}
+
+static void add_func(const char *name, const char *port, const char *state)
+{
+	char path[PATH_MAX] = { 0 };
+	char target[256] = { 0 };
+	const char config[256] = { 0 };
+
+	make_dir("/sys/devices/%s/%s", port, name);
+	snprintf(path, sizeof(path), "/sys/devices/%s/%s/remove", port, name);
+	make_file("", 0, path);
+	snprintf(path, sizeof(path), "/sys/devices/%s/config", port);
+	make_file(config, sizeof(config), path);
+	snprintf(target, sizeof(target), "../../../devices/%s", port);
+	make_path(path, "/sys/bus/pci/devices/%s", port);
+	unlink(path);
+	assert_int_equal(symlink(target, path), 0);
+
+	funcs[n_funcs++] = (struct fake_func) { name, port, state, true };
+	update_tree();
+}
+
+static struct fake_func *get_func(const char *name)
+{
+	for (int i = 0; i < n_funcs; i++)
+		if (!strcmp(funcs[i].name, name))
+			return &funcs[i];
+	return NULL;
+}
+
+/* A card with the AMI function and a QDMA function. */
+static int setup(void **state)
+{
+	char dir[] = "test_ami_reset.XXXXXX";
+
+	assert_non_null(mkdtemp(dir));
+	assert_non_null(realpath(dir, root));
+	n_funcs = 0;
+	events[0] = '\0';
+	cdev_path[0] = '\0';
+	fail_write = NULL;
+	fail_sensors = false;
+	slept = 0;
+
+	make_dir("/sys/bus/pci/devices", "", "");
+	make_dir("/sys/bus/pci/drivers/ami", "", "");
+	make_file("", 0, "/sys/bus/pci/rescan");
+
+	add_func("0000:c1:00.0", "0000:c0:01.0", "READY\n");
+	add_func("0000:c1:00.1", "0000:c0:01.0", NULL);
+	return 0;
+}
+
+static int remove_entry(const char *path, const struct stat *st, int type, struct FTW *ftw)
+{
+	return remove(path);
+}
+
+static int teardown(void **state)
+{
+	return nftw(root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+}
+
+/*****************************************************************************/
+/* Redefinitions/Wrapping                                                    */
+/*****************************************************************************/
+
+/* Move the library's absolute paths below `root`. */
+static const char *redirect(const char *path, char buf[PATH_MAX])
+{
+	if (strncmp(path, "/sys/", 5) && strncmp(path, "/run/", 5))
+		return path;
+
+	make_path(buf, "%s", path);
+	return buf;
+}
+
+extern int __real_open(const char *path, int flags, ...);
+
+int __wrap_open(const char *path, int flags, ...)
+{
+	char buf[PATH_MAX] = { 0 };
+	int mode = 0;
+
+	if (flags & O_CREAT) {
+		va_list args;
+
+		va_start(args, flags);
+		mode = va_arg(args, int);
+		va_end(args);
+	}
+
+	if (!strncmp(path, "/dev/ami", 8)) {
+		snprintf(cdev_path, sizeof(cdev_path), "%s", path);
+		path = "/dev/null";
+	}
+
+	return __real_open(redirect(path, buf), flags, mode);
+}
+
+extern FILE *__real_fopen(const char *path, const char *mode);
+
+FILE *__wrap_fopen(const char *path, const char *mode)
+{
+	char buf[PATH_MAX] = { 0 };
+
+	return __real_fopen(redirect(path, buf), mode);
+}
+
+extern DIR *__real_opendir(const char *path);
+
+DIR *__wrap_opendir(const char *path)
+{
+	char buf[PATH_MAX] = { 0 };
+
+	return __real_opendir(redirect(path, buf));
+}
+
+extern int __real_access(const char *path, int mode);
+
+int __wrap_access(const char *path, int mode)
+{
+	char buf[PATH_MAX] = { 0 };
+
+	return __real_access(redirect(path, buf), mode);
+}
+
+extern ssize_t __real_readlink(const char *path, char *out, size_t size);
+
+ssize_t __wrap_readlink(const char *path, char *out, size_t size)
+{
+	char buf[PATH_MAX] = { 0 };
+
+	return __real_readlink(redirect(path, buf), out, size);
+}
+
+extern ssize_t __real_write(int fd, const void *buf, size_t size);
+
+ssize_t __wrap_write(int fd, const void *buf, size_t size)
+{
+	char link[64] = { 0 };
+	char path[PATH_MAX] = { 0 };
+	char *file = NULL;
+
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+	if (__real_readlink(link, path, sizeof(path) - 1) <= 0 ||
+	    strncmp(path, root, strlen(root)))
+		return __real_write(fd, buf, size);
+
+	if (fail_write && strstr(path, fail_write)) {
+		errno = EIO;
+		return -1;
+	}
+
+	file = strrchr(path, '/');
+	*file++ = '\0';
+
+	if (!strcmp(file, "remove")) {
+		struct fake_func *f = get_func(strrchr(path, '/') + 1);
+
+		event("-", f->name);
+		f->present = false;
+	} else if (!strcmp(file, "rescan")) {
+		event("rescan", "");
+		for (int i = 0; i < n_funcs; i++)
+			funcs[i].present = true;
+	} else if (!strcmp(file, "config")) {
+		event((*(const uint16_t*)buf & 0x40) ? "reset" : "release", "");
+		return __real_write(fd, buf, size);
+	}
+
+	update_tree();
+	return size;
+}
+
+int __wrap_ioctl(int fd, unsigned long request, ...)
+{
+	return 0;
+}
+
+int __wrap_ami_msleep(long msec)
+{
+	slept += msec;
+	return AMI_STATUS_OK;
+}
+
+int __wrap_ami_get_driver_version(struct ami_version *ami_version)
+{
+	ami_version->major = GIT_TAG_VER_MAJOR;
+	ami_version->minor = GIT_TAG_VER_MINOR;
+	return AMI_STATUS_OK;
+}
+
+int __wrap_ami_sensor_discover(ami_device *dev)
+{
+	if (fail_sensors)
+		return AMI_API_ERROR(AMI_ERROR_ERET);
+
+	dev->sensors = calloc(1, sizeof(struct ami_sensor));
+	dev->sensors->sensor_data = calloc(1, sizeof(struct ami_sensor_internal));
+	return AMI_STATUS_OK;
+}
+
+/*****************************************************************************/
+/* Tests                                                                     */
+/*****************************************************************************/
+
+/* What removing and resetting the default card looks like */
+#define REMOVED		"-0000:c1:00.1 -0000:c1:00.0"
+
+static ami_device *find(const char *bdf)
+{
+	ami_device *dev = NULL;
+
+	assert_int_equal(ami_dev_find(bdf, &dev), AMI_STATUS_OK);
+	assert_non_null(dev);
+	return dev;
+}
+
+void test_find_next(void **state)
+{
+	ami_device *dev = NULL;
+	ami_device *next = NULL;
+
+	add_func("0000:21:03.0", "0000:20:01.0", "READY\n");
+
+	assert_int_equal(ami_dev_find_next(&dev, AMI_ANY_DEV, AMI_ANY_DEV, AMI_ANY_DEV, NULL), AMI_STATUS_OK);
+	assert_int_equal(dev->bdf, AMI_MK_BDF(0xc1, 0, 0));
+	assert_int_equal(dev->cdev_num, 1);
+	assert_int_equal(dev->hwmon_num, 11);
+	assert_string_equal(cdev_path, "/dev/ami-bdf-c1:00.0");
+
+	assert_int_equal(ami_dev_find_next(&next, AMI_ANY_DEV, AMI_ANY_DEV, AMI_ANY_DEV, dev), AMI_STATUS_OK);
+	assert_int_equal(next->bdf, AMI_MK_BDF(0x21, 3, 0));
+	ami_dev_delete(&dev);
+	assert_null(dev);
+
+	assert_int_equal(ami_dev_find_next(&dev, AMI_ANY_DEV, AMI_ANY_DEV, AMI_ANY_DEV, next), AMI_STATUS_ERROR);
+	assert_null(dev);
+	ami_dev_delete(&next);
+
+	assert_int_equal(ami_dev_find_next(&dev, 0x21, AMI_ANY_DEV, AMI_ANY_DEV, NULL), AMI_STATUS_OK);
+	assert_int_equal(dev->bdf, AMI_MK_BDF(0x21, 3, 0));
+	ami_dev_delete(&dev);
+
+	assert_int_equal(ami_dev_find_next(&dev, AMI_ANY_DEV, 3, AMI_ANY_DEV, NULL), AMI_STATUS_OK);
+	assert_int_equal(dev->bdf, AMI_MK_BDF(0x21, 3, 0));
+	ami_dev_delete(&dev);
+}
+
+void test_find(void **state)
+{
+	ami_device *dev = find("c1:00.0");
+
+	assert_int_equal(dev->bdf, AMI_MK_BDF(0xc1, 0, 0));
+	ami_dev_delete(&dev);
+
+	assert_int_equal(ami_dev_find("c2:00.0", &dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ENODEV);
+	assert_null(dev);
+
+	assert_int_equal(ami_dev_bringup("c1:00.0", &dev), AMI_STATUS_OK);
+	assert_non_null(dev->sensors);
+	ami_dev_delete(&dev);
+}
+
+void test_get_pci_port(void **state)
+{
+	ami_device *dev = find("c1:00.0");
+	char port[AMI_DEV_PCI_PORT_SIZE] = { 0 };
+
+	assert_int_equal(ami_dev_get_pci_port(dev, port), AMI_STATUS_OK);
+	assert_string_equal(port, "0000:c0:01.0");
+	ami_dev_delete(&dev);
+}
+
+void test_reload(void **state)
+{
+	ami_device *dev = find("c1:00.0");
+
+	/* Happy path - Device handle given */
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_OK);
+	assert_string_equal(events, REMOVED " rescan");
+	assert_non_null(dev);
+	assert_int_equal(dev->bdf, AMI_MK_BDF(0xc1, 0, 0));
+	assert_null(dev->sensors);
+	ami_dev_delete(&dev);
+
+	/* Happy path - BDF string given */
+	events[0] = '\0';
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+	assert_string_equal(events, REMOVED " rescan");
+
+	/* Failure path - a function cannot be removed */
+	events[0] = '\0';
+	fail_write = "c1:00.0/remove";
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "-0000:c1:00.1 rescan");
+}
+
+void test_hot_reset(void **state)
+{
+	ami_device *dev = NULL;
+
+	assert_int_equal(ami_dev_bringup("c1:00.0", &dev), AMI_STATUS_OK);
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_string_equal(events, REMOVED " reset release rescan");
+	assert_non_null(dev);
+	assert_non_null(dev->sensors);
+	ami_dev_delete(&dev);
+}
+
+void test_hot_reset_errors(void **state)
+{
+	ami_device *dev = find("c1:00.0");
+	char config[PATH_MAX] = { 0 };
+
+	/* a function cannot be removed: no reset */
+	fail_write = "c1:00.1/remove";
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "");
+	assert_non_null(dev);
+
+	fail_write = "c1:00.0/remove";
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "-0000:c1:00.1 rescan");
+	assert_non_null(dev);
+
+	/* the port cannot be written: everything comes back */
+	events[0] = '\0';
+	fail_write = "/config";
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, REMOVED " rescan");
+	assert_non_null(dev);
+
+	/* the port cannot be opened: nothing is touched */
+	events[0] = '\0';
+	make_path(config, "/sys/devices/0000:c0:01.0/config");
+	unlink(config);
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EBADF);
+	assert_string_equal(events, "");
+	assert_non_null(dev);
+	ami_dev_delete(&dev);
+}
+
+/*****************************************************************************/
+
+#define RESET_TEST(f)	cmocka_unit_test_setup_teardown(f, setup, teardown)
+
+int main(void)
+{
+	const struct CMUnitTest tests[] = {
+		RESET_TEST(test_find_next),
+		RESET_TEST(test_find),
+		RESET_TEST(test_get_pci_port),
+		RESET_TEST(test_reload),
+		RESET_TEST(test_hot_reset),
+		RESET_TEST(test_hot_reset_errors),
+	};
+
+	return cmocka_run_group_tests(tests, NULL, NULL);
+}

@@ -44,11 +44,6 @@ target_link_libraries(test_ami_device
 	-Wl,--wrap=ami_sensor_discover
 	-Wl,--wrap=ami_get_driver_version
 	-Wl,--wrap=ami_mem_bar_write
-	-Wl,--wrap=readlink
-	-Wl,--wrap=basename
-	-Wl,--wrap=dirname
-	-Wl,--wrap=sleep
-	-Wl,--wrap=lseek
 )
 
 # See https://gcc.gnu.org/onlinedocs/gcc/Other-Builtins.html
@@ -58,6 +53,41 @@ target_compile_options(test_ami_device PRIVATE
 
 add_test(NAME test_ami_device
 	COMMAND test_ami_device
+	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
+)
+
+# test_ami_reset.c test setup
+
+add_executable(test_ami_reset
+	test_ami_reset.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_device.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_pci.c
+)
+
+target_include_directories(test_ami_reset PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}
+	${CMAKE_CURRENT_SOURCE_DIR}/../include
+	${CMAKE_CURRENT_SOURCE_DIR}/../src
+	${CMAKE_CURRENT_SOURCE_DIR}/../../ext/CMocka/include
+)
+
+target_link_libraries(test_ami_reset
+	cmocka
+	-Wl,--wrap=ioctl
+	-Wl,--wrap=open
+	-Wl,--wrap=fopen
+	-Wl,--wrap=opendir
+	-Wl,--wrap=access
+	-Wl,--wrap=readlink
+	-Wl,--wrap=write
+	-Wl,--wrap=ami_msleep
+	-Wl,--wrap=ami_sensor_discover
+	-Wl,--wrap=ami_get_driver_version
+)
+
+add_test(NAME test_ami_reset
+	COMMAND test_ami_reset
 	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
 )
 
@@ -205,6 +235,7 @@ if (COVERAGE_ENABLE)
 
 	set(COVERAGE_EXCLUDES
 		test_ami_device.c
+		test_ami_reset.c
 		test_ami_mem_access.c
 		test_ami_program.c
 		test_ami_sensor.c
@@ -216,6 +247,7 @@ if (COVERAGE_ENABLE)
 		EXECUTABLE ctest
 		DEPENDENCIES
 			test_ami_device
+			test_ami_reset
 			test_ami_mem_access
 			test_ami_program
 			test_ami_sensor

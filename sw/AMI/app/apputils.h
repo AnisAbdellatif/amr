@@ -154,6 +154,16 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 int snapshot_file(const char *fname, char path[PATH_MAX]);
 
 /**
+ * format_mfg_date() - Format a manufacturing timestamp as a UTC date.
+ * @mins: Minutes since 00:00 UTC on 1 January 1996.
+ * @str: Output string.
+ * @len: Size of the output string.
+ *
+ * Return: EXIT_SUCCESS or EXIT_FAILURE.
+ */
+int format_mfg_date(long mins, char *str, size_t len);
+
+/**
  * write_hex_data() - Write hex data to a file.
  * @fname: Full path to data file.
  * @values: Buffer containing values which were read.

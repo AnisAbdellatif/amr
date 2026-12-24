@@ -142,6 +142,17 @@ static void test_find_logic_uuid(void **state)
 	assert_int_equal(uuid_from_json(UUID_JSON("12"), uuid), EXIT_FAILURE);
 }
 
+static void test_format_mfg_date(void **state)
+{
+	char str[64] = { 0 };
+
+	assert_int_equal(setenv("TZ", "Asia/Kolkata", 1), 0);
+	assert_int_equal(format_mfg_date(1, str, sizeof(str)), EXIT_SUCCESS);
+	assert_string_equal(str, "Mon Jan  1 00:01:00 1996");
+	assert_int_equal(format_mfg_date(31 * 24 * 60, str, sizeof(str)), EXIT_SUCCESS);
+	assert_string_equal(str, "Thu Feb  1 00:00:00 1996");
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -149,6 +160,7 @@ int main(void)
 		cmocka_unit_test(test_read_hex_data),
 		cmocka_unit_test(test_snapshot_file),
 		cmocka_unit_test(test_find_logic_uuid),
+		cmocka_unit_test(test_format_mfg_date),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

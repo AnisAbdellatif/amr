@@ -15,6 +15,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <time.h>
 #include <unistd.h>
 #include <poll.h>  /* Linux only */
 #include <sys/mman.h>
@@ -649,6 +650,25 @@ int snapshot_file(const char *fname, char path[PATH_MAX])
 
 	free(data);
 	return fd;
+}
+
+/*
+ * Format a manufacturing timestamp.
+ */
+int format_mfg_date(long mins, char *str, size_t len)
+{
+	/* The EEPROM counts minutes from 00:00 UTC, 1 January 1996 */
+	struct tm info = {
+		.tm_year = 1996 - 1900,
+		.tm_mon  = 0,
+		.tm_mday = 1,
+		.tm_min  = mins,
+	};
+
+	if (!str || (timegm(&info) == -1) || !strftime(str, len, "%c", &info))
+		return EXIT_FAILURE;
+
+	return EXIT_SUCCESS;
 }
 
 /*

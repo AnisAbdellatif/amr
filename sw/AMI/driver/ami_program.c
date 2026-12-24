@@ -51,7 +51,7 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 	uint16_t num_chunks = (size + ((PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER) - 1)) /
 		(PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER);
 
-	if (!size || !amc_ctrl_ctxt || !buf)
+	if (!size || !amc_ctrl_ctxt || !buf || (boot_device > MAX_DEVICE))
 		return -EINVAL;
 
 	if (partition == FPT_UPDATE_MAGIC) {
@@ -256,6 +256,10 @@ int device_boot(struct pf_dev_struct *pf_dev, uint32_t partition)
 		"Attempting to select device boot partition (%d)",
 		partition
 	);
+
+	/* Basic sanity check */
+	if (partition > MAX_PARTITION)
+		return -EINVAL;
 
 	ret = submit_gcq_command(pf_dev->amc_ctrl_ctxt, GCQ_SUBMIT_CMD_DEVICE_BOOT,
 		partition, NULL, 0);

@@ -2085,6 +2085,7 @@ void abort_gcq_commands(struct amc_control_ctxt *amc_ctrl_ctxt)
  * Init setup & configuration for the AMC
  */
 int setup_amc(struct pci_dev		*dev,
+	      const struct ami_base	*base,
 	      struct amc_control_ctxt	**amc_ctrl_ctxt,
 	      endpoint_info_struct	ep_gcq,
 	      amc_event_callback	event_cb,
@@ -2095,7 +2096,7 @@ int setup_amc(struct pci_dev		*dev,
 	const char *amc_log_thread_name = "amc logging";
 	struct amc_control_ctxt *amc_ctxt = NULL;
 
-	if (!dev || !amc_ctrl_ctxt)
+	if (!dev || !base || !amc_ctrl_ctxt)
 		return -EINVAL;
 
 	DEV_VDBG(dev, "Setting up AMC sGCQ");
@@ -2109,6 +2110,7 @@ int setup_amc(struct pci_dev		*dev,
 
 	amc_ctxt = *amc_ctrl_ctxt;
 	amc_ctxt->pcie_dev = dev;
+	amc_ctxt->base = base;
 	amc_ctxt->gcq_halted = true;
 	amc_ctxt->gcq_base_virt_addr = NULL;
 	amc_ctxt->gcq_payload_base_virt_addr = NULL;
@@ -2141,7 +2143,7 @@ int setup_amc(struct pci_dev		*dev,
 	amc_ctxt->gcq_consumer.ulCQSlotSize = AMC_PROXY_RESPONSE_SIZE;
 
 	/* Init proxy and bind in callback */
-	ret = amc_proxy_init(0, &amc_ctxt->gcq_consumer);
+	ret = amc_proxy_init(0, &amc_ctxt->gcq_consumer, base);
 	if (ret) {
 		DEV_ERR(dev, "amc_proxy_init() failed %d", ret);
 		goto fail;

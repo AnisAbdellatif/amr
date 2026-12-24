@@ -92,7 +92,7 @@ struct amr_data_payload {
 	uint8_t  pdi_md5[MD5_SIZE];
 	uint32_t pdi_size;
 };
-_Static_assert(sizeof(struct amr_data_payload) == 48, "wrong AMR payload size");
+_Static_assert(sizeof(struct amr_data_payload) == AMI_DATA_PAYLOAD_MAX, "wrong AMR payload size");
 _Static_assert(offsetof(struct amr_data_payload, remain_size) == 12, "wrong AMR offset");
 _Static_assert(offsetof(struct amr_data_payload, chunk_size) == 24, "wrong AMR offset");
 _Static_assert(offsetof(struct amr_data_payload, pdi_md5) == 28, "wrong AMR offset");

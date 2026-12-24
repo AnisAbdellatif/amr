@@ -428,6 +428,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	 * continue with the probe function as normal.
 	 */
 	ret = setup_amc(dev,
+			pf_dev->base,
 			&pf_dev->amc_ctrl_ctxt,
 			pf_dev->endpoints->gcq,
 			amc_event_cb,

@@ -18,6 +18,7 @@
 #endif
 
 #define MD5_SIZE			16
+#define AMI_DATA_PAYLOAD_MAX		48	/* Largest data_payload_len */
 
 
 /******************************************************************************************/

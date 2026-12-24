@@ -595,6 +595,7 @@ struct amc_version {
 /**
  * struct amc_control_ctxt - context for the AMC.
  * @pcie_dev: the physical function
+ * @base: the base design of the card
  * @gcq_base_virt_addr: the virtual sq base address
  * @gcq_payload_base_virt_addr: payload virtual base address
  * @gcq_ring_buf_base_virt_addr: the ring buffer virtual address
@@ -622,6 +623,7 @@ struct amc_version {
  */
 struct amc_control_ctxt {
 	struct pci_dev		*pcie_dev;
+	const struct ami_base	*base;
 	void __iomem		*gcq_base_virt_addr;
 	void __iomem		*gcq_payload_base_virt_addr;
 	void __iomem		*gcq_ring_buf_base_virt_addr;
@@ -719,6 +721,7 @@ void abort_gcq_commands(struct amc_control_ctxt *amc_ctrl_ctxt);
 /**
  * setup_amc() - Init setup & configuration for the AMC.
  * @dev: the pci device.
+ * @base: The base design of the card.
  * @amc_ctrl_ctxt: Pointer to top level AMC data struct.
  * @ep_gcq: The mgmt endpoint info.
  * @event_cb: Callback to be invoked when event occurs.
@@ -726,7 +729,8 @@ void abort_gcq_commands(struct amc_control_ctxt *amc_ctrl_ctxt);
  *
  * Return: 0 or negative error code.
  */
-int setup_amc(struct pci_dev *dev, struct amc_control_ctxt **amc_ctrl_ctxt,
+int setup_amc(struct pci_dev *dev, const struct ami_base *base,
+	struct amc_control_ctxt **amc_ctrl_ctxt,
 	endpoint_info_struct ep_gcq,
 	amc_event_callback event_cb, void *event_cb_data);
 

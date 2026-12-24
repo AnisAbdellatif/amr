@@ -101,6 +101,7 @@ add_test(NAME test_ami_reset
 add_executable(test_vfio_gcq
 	test_vfio_gcq.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_gcq_common.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_mfg_info.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_sdr.c
 )
 

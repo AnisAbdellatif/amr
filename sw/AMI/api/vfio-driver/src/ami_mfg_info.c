@@ -10,7 +10,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 /* Public API includes */
 #include "ami_mfg_info.h"
@@ -36,121 +35,6 @@
 static int get_mfg_field_from_gcq(ami_device *dev, enum ami_mfg_field field,
 	char buf[AMI_MFG_INFO_MAX_STR]);
 
-/**
- * format_field_value() - Format a field_info structure into a string
- * @field: Field info structure.
- * @buf: Output buffer.
- * @field_type: Field type for special formatting.
- *
- * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
- */
-static int format_field_value(struct field_info *field, char *buf, enum ami_mfg_field field_type);
-
-/*
- * Format a field_info structure into a string.
- */
-static int format_field_value(struct field_info *field, char *buf, enum ami_mfg_field field_type)
-{
-	int i;
-
-	if (!field || !buf || field->len == 0)
-		return AMI_STATUS_ERROR;
-
-	memset(buf, 0, AMI_MFG_INFO_MAX_STR);
-
-	/* Handle special formatting for certain fields */
-	switch (field_type) {
-	case AMI_MFG_MAC_ADDR:
-	case AMI_MFG_MAC_ADDR_N:
-		/* Format as MAC address: XX:XX:XX:XX:XX:XX */
-		if (field->len >= 6) {
-			snprintf(buf, AMI_MFG_INFO_MAX_STR, "%02x:%02x:%02x:%02x:%02x:%02x",
-				field->bytes[0], field->bytes[1], field->bytes[2],
-				field->bytes[3], field->bytes[4], field->bytes[5]);
-		}
-		break;
-
-	case AMI_MFG_UUID:
-		/* Format as GUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx */
-		if (field->len >= 16) {
-			snprintf(buf, AMI_MFG_INFO_MAX_STR,
-				"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-				field->bytes[0], field->bytes[1], field->bytes[2], field->bytes[3],
-				field->bytes[4], field->bytes[5],
-				field->bytes[6], field->bytes[7],
-				field->bytes[8], field->bytes[9],
-				field->bytes[10], field->bytes[11], field->bytes[12], field->bytes[13],
-				field->bytes[14], field->bytes[15]);
-		}
-		break;
-
-	case AMI_MFG_M_DATE:
-		/* Format manufacturing date from binary timestamp */
-		if (field->len >= 4) {
-			uint32_t timestamp = *((uint32_t *)field->bytes);
-			time_t t = (time_t)timestamp;
-			char *timestr = ctime(&t);
-			if (timestr) {
-				/* Remove newline from ctime output */
-				strncpy(buf, timestr, AMI_MFG_INFO_MAX_STR - 1);
-				buf[strcspn(buf, "\n")] = '\0';
-			}
-		}
-		break;
-
-	case AMI_MFG_CONFIG_MODE:
-		/* Convert config mode byte to string */
-		if (field->bytes[0] == 7)
-			strncpy(buf, "Master SPI x4 (QSPIx4)", AMI_MFG_INFO_MAX_STR - 1);
-		else if (field->bytes[0] == 8)
-			strncpy(buf, "OSPI", AMI_MFG_INFO_MAX_STR - 1);
-		else
-			snprintf(buf, AMI_MFG_INFO_MAX_STR, "0x%02x", field->bytes[0]);
-		break;
-
-	case AMI_MFG_POWER_MODE:
-		/* Convert power mode to wattage */
-		switch (field->bytes[0]) {
-		case 0: strncpy(buf, "75W", AMI_MFG_INFO_MAX_STR - 1); break;
-		case 1: strncpy(buf, "150W", AMI_MFG_INFO_MAX_STR - 1); break;
-		case 2: strncpy(buf, "225W", AMI_MFG_INFO_MAX_STR - 1); break;
-		case 3: strncpy(buf, "350W", AMI_MFG_INFO_MAX_STR - 1); break;
-		default: snprintf(buf, AMI_MFG_INFO_MAX_STR, "%d", field->bytes[0]); break;
-		}
-		break;
-
-	case AMI_MFG_PCIE_ID:
-		/* Format as vendor:device:subvendor:subdevice */
-		if (field->len >= 8) {
-			snprintf(buf, AMI_MFG_INFO_MAX_STR, "%02x%02x:%02x%02x:%02x%02x:%02x%02x",
-				field->bytes[1], field->bytes[0],
-				field->bytes[3], field->bytes[2],
-				field->bytes[5], field->bytes[4],
-				field->bytes[7], field->bytes[6]);
-		}
-		break;
-
-	default:
-		/* ASCII or binary - copy as string if ASCII type
-		 * Type 1 = ASCII in SDR spec, Type 3 = ASCII in ASDM */
-		if (field->type == SDR_VALUE_TYPE_ASCII || field->type == 1 || field->type == 3) {
-			strncpy(buf, (char *)field->bytes,
-				(field->len < AMI_MFG_INFO_MAX_STR) ? field->len : (AMI_MFG_INFO_MAX_STR - 1));
-		} else {
-			/* Binary - format as hex */
-			for (i = 0; i < field->len && (i * 3) < (AMI_MFG_INFO_MAX_STR - 3); i++) {
-				snprintf(buf + (i * 3), 4, "%02x ", field->bytes[i]);
-			}
-		}
-		break;
-	}
-
-	return AMI_STATUS_OK;
-}
-
-/*
- * Get manufacturing field via GCQ (for VFIO driver).
- */
 /**
  * get_cached_bdinfo() - Return the device's BDINFO board record, fetching it
  *   over GCQ once and caching it for the lifetime of the device handle.
@@ -191,13 +75,27 @@ static struct bd_info_record *get_cached_bdinfo(ami_device *dev)
 	return repo->bd_info;
 }
 
+/* Text of a field, with "N/A" for an optional field the card does not have. */
+static void format_text(const struct field_info *field, const char *absent,
+	char buf[AMI_MFG_INFO_MAX_STR])
+{
+	if (field->len)
+		snprintf(buf, AMI_MFG_INFO_MAX_STR, "%.*s",
+			(int)field->len, (const char *)field->bytes);
+	else
+		snprintf(buf, AMI_MFG_INFO_MAX_STR, "%s", absent);
+}
+
+/*
+ * The strings are the same as those of the kernel driver (ami_sysfs.c), as
+ * the applications parse them.
+ */
 static int get_mfg_field_from_gcq(ami_device *dev, enum ami_mfg_field field,
 	char buf[AMI_MFG_INFO_MAX_STR])
 {
 	struct bd_info_record *bd_info = NULL;
-	struct field_info *field_data = NULL;
-	struct field_info last_mac_computed = {0};
-	int ret;
+	const uint8_t *b = NULL;
+	const char *str = "N/A";
 
 	if (!dev || !buf)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
@@ -209,101 +107,141 @@ static int get_mfg_field_from_gcq(ami_device *dev, enum ami_mfg_field field,
 	if (!bd_info)
 		return AMI_API_ERROR(AMI_ERROR_EIO);
 
-	/* Map field enum to structure member */
+	memset(buf, 0, AMI_MFG_INFO_MAX_STR);
+
 	switch (field) {
 	case AMI_MFG_EEPROM_VERSION:
-		field_data = &bd_info->eeprom_version;
+		format_text(&bd_info->eeprom_version, "", buf);
 		break;
+
 	case AMI_MFG_PRODUCT_NAME:
-		field_data = &bd_info->product_name;
+		format_text(&bd_info->product_name, "", buf);
 		break;
+
 	case AMI_MFG_BOARD_REV:
-		field_data = &bd_info->board_rev;
+		format_text(&bd_info->board_rev, "", buf);
 		break;
+
 	case AMI_MFG_BOARD_SERIAL:
-		field_data = &bd_info->board_serial;
+		format_text(&bd_info->board_serial, "", buf);
 		break;
-	case AMI_MFG_MAC_ADDR_C:
-		field_data = &bd_info->mac_addr_count;
-		break;
-	case AMI_MFG_MAC_ADDR:
-		field_data = &bd_info->first_mac_addr;
-		break;
-	case AMI_MFG_MAC_ADDR_N:
-		/* Last MAC = first MAC + count - 1 */
-		if (bd_info->first_mac_addr.len >= 6 &&
-		    bd_info->mac_addr_count.len > 0) {
-			uint8_t count = bd_info->mac_addr_count.bytes[0];
 
-			/* Copy first MAC address */
-			memcpy(last_mac_computed.bytes,
-			       bd_info->first_mac_addr.bytes, 6);
-			last_mac_computed.type = bd_info->first_mac_addr.type;
-			last_mac_computed.len = 6;
-
-			/* Add (count - 1) to the last byte of MAC address */
-			if (count > 0) {
-				uint16_t last_byte = last_mac_computed.bytes[5] + (count - 1);
-
-				/* Handle overflow into previous bytes */
-				last_mac_computed.bytes[5] = last_byte & 0xFF;
-				if (last_byte > 0xFF) {
-					last_mac_computed.bytes[4] += (last_byte >> 8);
-				}
-			}
-
-			field_data = &last_mac_computed;
-		} else {
-			field_data = &bd_info->first_mac_addr;
-		}
-		break;
-	case AMI_MFG_ACTIVE_STATE:
-		field_data = &bd_info->active_state;
-		break;
-	case AMI_MFG_CONFIG_MODE:
-		field_data = &bd_info->config_mode;
-		break;
-	case AMI_MFG_M_DATE:
-		field_data = &bd_info->manufacturing_date;
-		break;
 	case AMI_MFG_PART_NUM:
-		field_data = &bd_info->part_number;
+		format_text(&bd_info->part_number, "", buf);
 		break;
-	case AMI_MFG_UUID:
-		field_data = &bd_info->uuid;
-		break;
-	case AMI_MFG_PCIE_ID:
-		field_data = &bd_info->pcie_id;
-		break;
-	case AMI_MFG_POWER_MODE:
-		field_data = &bd_info->power_mode;
-		break;
+
 	case AMI_MFG_MEMORY_SIZE:
-		field_data = &bd_info->memory_size;
+		format_text(&bd_info->memory_size, "N/A", buf);
 		break;
-	case AMI_MFG_OEM_ID:
-		field_data = &bd_info->oem_id;
-		break;
-	case AMI_MFG_CAPABILITY:
-		field_data = &bd_info->capability;
-		break;
+
 	case AMI_MFG_M_PART_NUM:
-		field_data = &bd_info->mfg_part_number;
+		format_text(&bd_info->mfg_part_number, "N/A", buf);
 		break;
+
+	case AMI_MFG_MAC_ADDR_C:
+		snprintf(buf, AMI_MFG_INFO_MAX_STR, "%d",
+			bd_info->mac_addr_count.bytes[0]);
+		break;
+
+	case AMI_MFG_MAC_ADDR:
+	case AMI_MFG_MAC_ADDR_N:
+	{
+		uint8_t count = bd_info->mac_addr_count.bytes[0];
+		uint64_t mac = 0;
+		int i = 0;
+
+		for (i = 0; i < 6; i++)
+			mac = (mac << 8) | bd_info->first_mac_addr.bytes[i];
+
+		/* The first address is already accounted for */
+		if (field == AMI_MFG_MAC_ADDR_N)
+			mac = count ? mac + count - 1 : 0;
+
+		snprintf(buf, AMI_MFG_INFO_MAX_STR,
+			"%02x:%02x:%02x:%02x:%02x:%02x",
+			(uint8_t)(mac >> 40), (uint8_t)(mac >> 32),
+			(uint8_t)(mac >> 24), (uint8_t)(mac >> 16),
+			(uint8_t)(mac >> 8), (uint8_t)mac);
+		break;
+	}
+
+	case AMI_MFG_ACTIVE_STATE:
+		if (bd_info->active_state.bytes[0] == 'A')
+			str = "Active";
+		else if (bd_info->active_state.bytes[0] == 'P')
+			str = "Passive";
+		snprintf(buf, AMI_MFG_INFO_MAX_STR, "%s", str);
+		break;
+
+	case AMI_MFG_CONFIG_MODE:
+		if (bd_info->config_mode.bytes[0] == 7)
+			str = "QSPIx4";
+		else if (bd_info->config_mode.bytes[0] == 8)
+			str = "OSPI";
+		snprintf(buf, AMI_MFG_INFO_MAX_STR, "%s", str);
+		break;
+
+	case AMI_MFG_M_DATE:
+		/* Minutes since 1996-01-01, 3 bytes, least significant first */
+		b = bd_info->manufacturing_date.bytes;
+		snprintf(buf, AMI_MFG_INFO_MAX_STR, "%d",
+			(b[2] << 16) | (b[1] << 8) | b[0]);
+		break;
+
+	case AMI_MFG_UUID:
+		b = bd_info->uuid.bytes;
+		snprintf(buf, AMI_MFG_INFO_MAX_STR,
+			"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+			b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+			b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+		break;
+
+	case AMI_MFG_PCIE_ID:
+		/* Vendor, device, subsystem vendor, subsystem device */
+		b = bd_info->pcie_id.bytes;
+		if (bd_info->pcie_id.len)
+			snprintf(buf, AMI_MFG_INFO_MAX_STR,
+				"%02x%02x, %02x%02x, %02x%02x, %02x%02x",
+				b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+		else
+			snprintf(buf, AMI_MFG_INFO_MAX_STR, "%s", str);
+		break;
+
+	case AMI_MFG_POWER_MODE:
+		/* A missing field is not mode 0 */
+		if (bd_info->power_mode.len) {
+			switch (bd_info->power_mode.bytes[0]) {
+			case 0: str = "75W"; break;
+			case 1: str = "150W"; break;
+			case 2: str = "225W"; break;
+			case 3: str = "300W"; break;
+			default: break;
+			}
+		}
+		snprintf(buf, AMI_MFG_INFO_MAX_STR, "%s", str);
+		break;
+
+	case AMI_MFG_OEM_ID:
+		b = bd_info->oem_id.bytes;
+		if (bd_info->oem_id.len)
+			snprintf(buf, AMI_MFG_INFO_MAX_STR, "0x%02x%02x", b[1], b[0]);
+		else
+			snprintf(buf, AMI_MFG_INFO_MAX_STR, "%s", str);
+		break;
+
+	case AMI_MFG_CAPABILITY:
+		b = bd_info->capability.bytes;
+		if (bd_info->capability.len)
+			snprintf(buf, AMI_MFG_INFO_MAX_STR, "%02x%02x", b[1], b[0]);
+		else
+			snprintf(buf, AMI_MFG_INFO_MAX_STR, "%s", str);
+		break;
+
 	default:
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 	}
 
-	/* Format and copy field value */
-	if (field_data && field_data->len > 0) {
-		ret = format_field_value(field_data, buf, field);
-	} else {
-		/* Field not available - return empty to suppress "Unknown" */
-		memset(buf, 0, AMI_MFG_INFO_MAX_STR);
-		ret = AMI_STATUS_OK;  /* Return OK with empty string to hide field */
-	}
-
-	return ret;
+	return AMI_STATUS_OK;
 }
 
 /**

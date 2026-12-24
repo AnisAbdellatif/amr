@@ -18,6 +18,9 @@
 #include "cmocka.h"
 
 /* VFIO library includes */
+#include "ami_mfg_info.h"
+#include "ami_internal.h"
+#include "ami_device_internal.h"
 #include "gcq_userspace.h"
 #include "ami_amc_shared_mem.h"
 #include "ami_gcq_common.h"
@@ -438,6 +441,95 @@ static void test_chunk_result(void **state)
 
 #define gcq_test(f)	cmocka_unit_test_setup_teardown(f, gcq_setup, gcq_teardown)
 
+/*****************************************************************************/
+/* Manufacturing data                                                        */
+/*****************************************************************************/
+
+int ami_set_last_error(enum ami_error err, const char *ctxt, ...)
+{
+	(void)err;
+	(void)ctxt;
+	return AMI_STATUS_ERROR;
+}
+
+int ami_read_sysfs(ami_device *dev, const char *attr, char *buf)
+{
+	(void)dev;
+	(void)attr;
+	(void)buf;
+	return AMI_STATUS_ERROR;
+}
+
+static void set_field(struct field_info *field, const void *data, uint8_t len)
+{
+	memset(field, 0, sizeof(*field));
+	field->len = len;
+	memcpy(field->bytes, data, len);
+}
+
+static void check_mfg(ami_device *dev, enum ami_mfg_field field, const char *expected)
+{
+	char buf[AMI_MFG_INFO_MAX_STR];
+
+	memset(buf, 'x', sizeof(buf));
+	assert_int_equal(ami_mfg_get_info(dev, field, buf), AMI_STATUS_OK);
+	assert_string_equal(buf, expected);
+}
+
+/* The strings have to be the ones of the kernel driver. */
+static void test_mfg_strings(void **state)
+{
+	struct bd_info_record info = { 0 };
+	struct sdr_repo repo = { 0 };
+	struct ami_device dev = { 0 };
+	char name[100];
+
+	(void)state;
+
+	repo.bd_info = &info;
+	dev.bdinfo_cache = &repo;
+	dev.use_userspace_gcq = true;
+	dev.gcq_ctx = CTX;
+	dev.cdev = 1;
+
+	/* Fields the card does not have */
+	check_mfg(&dev, AMI_MFG_BOARD_SERIAL, "");
+	check_mfg(&dev, AMI_MFG_MEMORY_SIZE, "N/A");
+	check_mfg(&dev, AMI_MFG_M_PART_NUM, "N/A");
+	check_mfg(&dev, AMI_MFG_PCIE_ID, "N/A");
+	check_mfg(&dev, AMI_MFG_POWER_MODE, "N/A");
+	check_mfg(&dev, AMI_MFG_CONFIG_MODE, "N/A");
+	check_mfg(&dev, AMI_MFG_ACTIVE_STATE, "N/A");
+	check_mfg(&dev, AMI_MFG_OEM_ID, "N/A");
+	check_mfg(&dev, AMI_MFG_CAPABILITY, "N/A");
+
+	set_field(&info.first_mac_addr, "\x00\x0a\x35\xff\xff\xfe", 6);
+	check_mfg(&dev, AMI_MFG_MAC_ADDR, "00:0a:35:ff:ff:fe");
+	check_mfg(&dev, AMI_MFG_MAC_ADDR_N, "00:00:00:00:00:00");
+	set_field(&info.mac_addr_count, "\x04", 1);
+	check_mfg(&dev, AMI_MFG_MAC_ADDR_C, "4");
+	check_mfg(&dev, AMI_MFG_MAC_ADDR_N, "00:0a:36:00:00:01");
+
+	set_field(&info.manufacturing_date, "\x01\x02\x03", 3);
+	check_mfg(&dev, AMI_MFG_M_DATE, "197121");
+	set_field(&info.pcie_id, "\x10\xee\x50\xb4\x10\xee\x00\x0e", 8);
+	check_mfg(&dev, AMI_MFG_PCIE_ID, "10ee, 50b4, 10ee, 000e");
+	set_field(&info.oem_id, "\xda\x10", 2);
+	check_mfg(&dev, AMI_MFG_OEM_ID, "0x10da");
+	set_field(&info.active_state, "P", 1);
+	check_mfg(&dev, AMI_MFG_ACTIVE_STATE, "Passive");
+	set_field(&info.config_mode, "\x07", 1);
+	check_mfg(&dev, AMI_MFG_CONFIG_MODE, "QSPIx4");
+	set_field(&info.power_mode, "\x00", 1);
+	check_mfg(&dev, AMI_MFG_POWER_MODE, "75W");
+
+	/* Longer than the buffer of the caller */
+	memset(name, 'n', sizeof(name));
+	set_field(&info.product_name, name, sizeof(name));
+	name[AMI_MFG_INFO_MAX_STR - 1] = '\0';
+	check_mfg(&dev, AMI_MFG_PRODUCT_NAME, name);
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -449,6 +541,7 @@ int main(void)
 		gcq_test(test_cid_wrap),
 		gcq_test(test_late_reply),
 		gcq_test(test_chunk_result),
+		cmocka_unit_test(test_mfg_strings),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

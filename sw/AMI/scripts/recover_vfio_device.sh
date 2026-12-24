@@ -45,6 +45,7 @@ Options:
   -h, --help           Show this help
 
 If neither -d nor --all is given, defaults to a single device (0000:e2:00.0).
+After recovery, clear driver_override (vfio-pci) before manually binding to ami.
 
 Each IOMMU group is recovered on its own: if one fails, its previous drivers are
 restored, the others are still recovered and the exit code is 1.
@@ -56,6 +57,11 @@ normalize_bdf() {
   if [[ "$in" =~ ^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$ ]]; then
     printf '%s\n' "${in,,}"
   elif [[ "$in" =~ ^[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$ ]]; then
+    local matches=("$PCI"/devices/????:"${in,,}")
+    if [[ ${#matches[@]} -gt 1 ]]; then
+      err "Ambiguous BDF $in; specify the PCI domain"
+      exit 1
+    fi
     printf '0000:%s\n' "${in,,}"
   else
     echo "Invalid BDF format: $in" >&2

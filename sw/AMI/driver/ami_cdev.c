@@ -880,12 +880,11 @@ done:
  * Create a character device.
  */
 int create_cdev(unsigned baseminor, struct drv_cdev_struct *drv_cdev,
-	struct device *parent, const struct file_operations *fops)
+	const struct file_operations *fops)
 {
 	int ret = 0;
 	bool cls_created = false;
 
-	/* parent may be NULL */
 	if (!drv_cdev || !fops) {
 		return -EINVAL;
 	}
@@ -930,42 +929,26 @@ int create_cdev(unsigned baseminor, struct drv_cdev_struct *drv_cdev,
 		drv_cdev->dev_class->devnode = devnode;
 	}
 
-	/* Create device */
-	if(parent == NULL) {
-		snprintf(drv_cdev->dev_name, DEV_NAME_SIZE, "%s%d", DEFAULT_DEVICE_NAME, baseminor);
-	}
-	drv_cdev->device = device_create(drv_cdev->dev_class, NULL,
-		drv_cdev->cdev_num, NULL, drv_cdev->dev_name);
-
-	if (IS_ERR(drv_cdev->device)) {
-		ret = PTR_ERR(drv_cdev->device);
-		PR_ERR("Failed to create device %s. ret : %d", drv_cdev->dev_name, ret);
-		goto del_class;
-	}
-
 	/* Initialize the cdev structure */
 	cdev_init(&(drv_cdev->cdev), fops);
 	drv_cdev->cdev.owner = THIS_MODULE;
 	drv_cdev->cdev.ops = fops;
 
 	/*
-	 * Setting the parent is necessary so that the kobject is referenced
-	 * appropriately and the parent is not freed before the cdev.
+	 * Register the cdev to the kernel and create the device after that, so
+	 * the device file can be opened as soon as it exists. This also makes the
+	 * device the parent of the cdev, so it is not freed before the cdev.
 	 */
-	if (parent)
-		cdev_set_parent(&drv_cdev->cdev, &parent->kobj);
+	drv_cdev->device.class = drv_cdev->dev_class;
+	drv_cdev->device.devt = drv_cdev->cdev_num;
 
-	/* Register cdev to the kernel */
-	ret = cdev_add(&(drv_cdev->cdev), drv_cdev->cdev_num, drv_cdev->count);
+	ret = cdev_device_add(&drv_cdev->cdev, &drv_cdev->device);
 	if (ret) {
-		PR_ERR("Failed to register cdev to the kernel, err_code : %d", ret);
-		goto del_device;
+		PR_ERR("Failed to create device %s. ret : %d", dev_name(&drv_cdev->device), ret);
+		goto del_class;
 	}
 
 	return SUCCESS;
-
-del_device:
-	device_destroy(drv_cdev->dev_class, drv_cdev->cdev_num);
 
 del_class:
 	if (cls_created)
@@ -975,5 +958,6 @@ unreg_cdev_reg:
 	unregister_chrdev_region(drv_cdev->cdev_num, DEFAULT_CDEV_COUNT);
 
 fail:
+	drv_cdev->count = 0;
 	return ret;
 }

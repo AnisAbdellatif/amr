@@ -83,14 +83,32 @@ static struct file_operations dev_fops = {
 	.unlocked_ioctl = dev_unlocked_ioctl,
 };
 
+/**
+ * release_driver_dev() - Release callback of the global driver device.
+ * @dev: The device in `driver_dev`.
+ *
+ * `driver_dev` is static, so there is nothing to free.
+ *
+ * Return: None
+ */
+static void release_driver_dev(struct device *dev)
+{
+}
+
 int register_driver_kernel(void)
 {
 	int ret = 0;
 
+	device_initialize(&driver_dev.device);
+	driver_dev.device.release = release_driver_dev;
+
 	/* Register the global driver character device. */
-	ret = create_cdev(pf_dev_index, &driver_dev, NULL, &dev_fops);
+	ret = dev_set_name(&driver_dev.device, "%s%u", DEFAULT_DEVICE_NAME, pf_dev_index);
+	if (!ret)
+		ret = create_cdev(pf_dev_index, &driver_dev, &dev_fops);
+
 	if (ret) {
-		driver_dev.count = 0;
+		put_device(&driver_dev.device);
 		PR_ERR("Failed to register character device to the kernel");
 	} else {
 		pf_dev_index++;
@@ -105,8 +123,8 @@ void unregister_driver_kernel(void)
 	PR_DBG("Delete cdev");
 
 	if (driver_dev.count) {
-		cdev_del(&driver_dev.cdev);
-		device_destroy(driver_dev.dev_class, driver_dev.cdev_num);
+		cdev_device_del(&driver_dev.cdev, &driver_dev.device);
+		put_device(&driver_dev.device);
 		class_destroy(driver_dev.dev_class);
 		unregister_chrdev_region(driver_dev.cdev_num, driver_dev.count);
 	}
@@ -234,6 +252,20 @@ static struct pci_driver pcie_driver_core = {
 };
 
 /**
+ * release_pf_dev() - Release callback of the character device of a pf_dev.
+ * @dev: The device embedded in the pf_dev.
+ *
+ * This is called when the last reference is gone, which may be long after the
+ * PCI device was removed, so it must not do anything but free the memory.
+ *
+ * Return: None
+ */
+static void release_pf_dev(struct device *dev)
+{
+	kfree(container_of(dev, struct pf_dev_struct, cdev.device));
+}
+
+/**
  * create_pf_dev_data() - Create a pf_dev struct and initialize all services.
  * @dev: Parent PCI device struct.
  *
@@ -258,6 +290,10 @@ static int create_pf_dev_data(struct pci_dev *dev)
 		ret = -ENOMEM;
 		goto fail;
 	}
+
+	/* From now on, pf_dev must be freed with `put_device`. */
+	device_initialize(&pf_dev->cdev.device);
+	pf_dev->cdev.device.release = release_pf_dev;
 
 	pf_dev->pci = dev;
 	pf_dev->sensor_refresh = SENSOR_REFRESH_TIMEOUT_MS;
@@ -374,14 +410,11 @@ static int create_pf_dev_data(struct pci_dev *dev)
 		driver_dev.drv_cls_str,
 		strlen(driver_dev.drv_cls_str));
 
-	snprintf(pf_dev->cdev.dev_name, sizeof(pf_dev->cdev.dev_name), "ami-bdf-%s", pf_dev->bdf_str);
-
-	ret = create_cdev(pf_dev_index, &pf_dev->cdev, &dev->dev, &dev_fops);
+	ret = dev_set_name(&pf_dev->cdev.device, "ami-bdf-%s", pf_dev->bdf_str);
 	if (ret)
 		goto delete_sysfs;
 
-	pf_dev_index++;
-
+	/* The user may open the device file as soon as it is created. */
 	if (pf_dev->state == PF_DEV_STATE_INIT) {
 		if (empty_sdr_count > AMI_NUM_EMPTY_SDR)
 			pf_dev->state = PF_DEV_STATE_MISSING_INFO;
@@ -389,8 +422,21 @@ static int create_pf_dev_data(struct pci_dev *dev)
 			pf_dev->state = PF_DEV_STATE_READY;
 	}
 
+	mutex_lock(&pf_dev_lock);
+	pf_dev->enabled = true;
+	mutex_unlock(&pf_dev_lock);
+
+	ret = create_cdev(pf_dev_index, &pf_dev->cdev, &dev_fops);
+	if (ret) {
+		mutex_lock(&pf_dev_lock);
+		pf_dev->enabled = false;
+		mutex_unlock(&pf_dev_lock);
+		goto delete_sysfs;
+	}
+
+	pf_dev_index++;
+
 	DEV_VDBG(dev, "Successfully probed device: 0x%X", dev->device);
-	pf_dev->enabled = true;  /* This is safe if we are called from the probe callback. */
 	return SUCCESS;
 
 delete_sysfs:
@@ -398,7 +444,6 @@ delete_sysfs:
 
 remove_pf_dev:
 	remove_hwmon(pf_dev->hwmon_dev);
-	pf_dev->cdev.count = 0;
 
 	if (pf_dev->amc_ctrl_ctxt) {
 		unset_amc(dev, pf_dev->amc_ctrl_ctxt);
@@ -408,8 +453,8 @@ remove_pf_dev:
 delete_data:
 	release_vsec_mem(&pf_dev->endpoints);
 	release_pcie_mem(&pf_dev->pcie_config);
-	kfree(pf_dev);
 	pci_set_drvdata(dev, NULL);
+	put_device(&pf_dev->cdev.device);
 
 fail:
 	DEV_VDBG(dev, "Failed to create pf_dev data: 0x%X", dev->device);
@@ -500,8 +545,7 @@ static void delete_pf_dev_data(struct pf_dev_struct *pf_dev, bool delete_managed
 
 	if (pf_dev->cdev.count) {
 		/* Don't destroy the class here. */
-		cdev_del(&pf_dev->cdev.cdev);
-		device_destroy(pf_dev->cdev.dev_class, pf_dev->cdev.cdev_num);
+		cdev_device_del(&pf_dev->cdev.cdev, &pf_dev->cdev.device);
 		unregister_chrdev_region(pf_dev->cdev.cdev_num, pf_dev->cdev.count);
 	}
 
@@ -515,7 +559,7 @@ static void delete_pf_dev_data(struct pf_dev_struct *pf_dev, bool delete_managed
 		delete_sensors(pf_dev);
 
 	pci_set_drvdata(pf_dev->pci, NULL);
-	kfree(pf_dev);
+	put_device(&pf_dev->cdev.device);
 }
 
 void pcie_device_remove(struct pci_dev *dev)

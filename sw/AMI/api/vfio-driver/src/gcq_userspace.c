@@ -641,7 +641,9 @@ static uint32_t gcq_attach_consumer(gcq_metal_ctx *ctx)
 static inline bool gcq_can_consume(GCQRing *ring, void *base)
 {
     uint32_t hw_produced = gcq_read32((void *)ring->ullRingProducedAddr);
-    return (hw_produced != ring->ulRingConsumed);
+
+    /* All ones: the card is off the bus, there would be no end to the data */
+    return (hw_produced != UINT32_MAX) && (hw_produced != ring->ulRingConsumed);
 }
 
 /**

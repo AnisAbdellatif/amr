@@ -710,12 +710,16 @@ int ami_gcq_module_write(gcq_metal_ctx *ctx, uint8_t device_id, uint8_t page,
     return (resp.rcode == AMC_PROXY_RESULT_SUCCESS) ? 0 : -1;
 }
 
+#define BOOT_SEL_REPLY_TIMEOUT_MS   (2000)
+
 /**
  * ami_gcq_device_boot() - Trigger device boot via GCQ
  */
 int ami_gcq_device_boot(gcq_metal_ctx *ctx, uint32_t partition)
 {
+    int ret = 0;
     struct amc_proxy_cmd_request req = {0};
+    struct com_queue_entry resp = {0};
     uint16_t cid;
     uint32_t result;
 
@@ -747,21 +751,20 @@ int ami_gcq_device_boot(gcq_metal_ctx *ctx, uint32_t partition)
     }
 
     /*
-     * CRITICAL: Do NOT wait for response after BOOT_SEL!
-     *
-     * BOOT_SEL triggers AMC firmware to reboot immediately:
-     * - GCQ becomes unavailable as firmware reboots
-     * - PCIe link may drop during reboot
-     * - Any response would be stale/invalid
-     * - Waiting for response would cause timeout errors
-     *
-     * The caller (ami_prog_device_boot) will close the GCQ session immediately
-     * after this returns to stop background threads before PCIe link drops.
+     * The AMC answers first and starts the POR at least 500 ms later, and only
+     * if it could select the partition. Without an answer, assume that the card
+     * is rebooting.
      */
+    if ((ami_gcq_wait_response(ctx, cid, &resp, BOOT_SEL_REPLY_TIMEOUT_MS) == 0) &&
+        (resp.rcode != AMC_PROXY_RESULT_SUCCESS)) {
+        fprintf(stderr, "[DEVICE_BOOT] ERROR: AMC refused partition %u: %u\n",
+                partition, (unsigned int)resp.rcode);
+        ret = -1;
+    }
 
     ami_gcq_free_cid(ctx, cid);
 
-    return 0;
+    return ret;
 }
 
 /**

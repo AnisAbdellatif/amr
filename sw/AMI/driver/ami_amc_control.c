@@ -2028,9 +2028,8 @@ int setup_amc(struct pci_dev		*dev,
 			ret = kthread_stop(amc_ctxt->logging_thread);
 			if (ret)
 				DEV_ERR(dev, "kthread_stop() failed for logging thread: %d", ret);
-			else
-				/* Prevents thread being stopped again via unset_amc */
-				amc_ctxt->logging_thread_created = false;
+			/* The thread is gone in any case, don't stop it again via unset_amc */
+			amc_ctxt->logging_thread_created = false;
 		}
 	}
 

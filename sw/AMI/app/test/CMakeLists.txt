@@ -180,6 +180,34 @@ add_test(NAME test_apputils
 	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
 )
 
+add_executable(test_aved
+	test_aved.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_cfgmem_flags_rd.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_cfgmem_flags_wr.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_pdi_program.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../apputils.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../json.c
+)
+
+target_include_directories(test_aved PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}
+	${CMAKE_CURRENT_SOURCE_DIR}/../
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers
+	${CMAKE_CURRENT_SOURCE_DIR}/../../test
+	${CMAKE_CURRENT_SOURCE_DIR}/../../api/include
+	${CMAKE_CURRENT_SOURCE_DIR}/../../ext/CMocka/include
+)
+
+target_link_libraries(test_aved
+	cmocka
+	-Wl,--wrap=confirm_action
+)
+
+add_test(NAME test_aved
+	COMMAND test_aved
+	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
+)
+
 if (COVERAGE_ENABLE)
 	include(${CMAKE_CURRENT_SOURCE_DIR}/../../test/CodeCoverage.cmake)
 	append_coverage_compiler_flags()
@@ -189,6 +217,7 @@ if (COVERAGE_ENABLE)
 		test_printer.c
 		test_sensors.c
 		test_apputils.c
+		test_aved.c
 	)
 
 	SETUP_TARGET_FOR_COVERAGE_LCOV(
@@ -199,5 +228,6 @@ if (COVERAGE_ENABLE)
 			test_printer
 			test_sensors
 			test_apputils
+			test_aved
 	)
 endif()

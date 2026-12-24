@@ -1,10 +1,9 @@
-/**
- * Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
- * SPDX-License-Identifier: MIT
- *
- * recover_vfio_device.sh - This script recovers VFIO usability after hot-resets or transient states
-**/
 #!/usr/bin/env bash
+#
+# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# recover_vfio_device.sh - This script recovers VFIO usability after hot-resets or transient states
 set -euo pipefail
 
 # Recover AMI VFIO usability after hot-reset/transient states.

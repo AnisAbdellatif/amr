@@ -637,6 +637,10 @@ static int do_bar_transaction(struct pci_dev	*dev,
 	if (!dev || !val || (num == 0) || (bar_idx >= NUM_PCIE_BAR))
 		return -EINVAL;
 
+	/* Registers are accessed 32 bits at a time */
+	if (!IS_ALIGNED(offset, sizeof(uint32_t)))
+		return -EINVAL;
+
 	pf_dev = dev_get_drvdata(&dev->dev);
 
 	if (!pf_dev)

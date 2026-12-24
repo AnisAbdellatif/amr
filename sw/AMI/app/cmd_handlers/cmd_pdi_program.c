@@ -220,7 +220,10 @@ static int do_cmd_pdi_program(struct app_option *options, int num_args, char **a
 	struct app_option *rpu_opt = find_app_option('r', options);
 	int skip_uuid_check = (apu_opt != NULL) || (rpu_opt != NULL);
 
-	if (!skip_uuid_check && (strcasecmp(current_uuid, parent_uuid) != 0)) {
+	/* Two UUIDs that could not be read don't match either */
+	if (!skip_uuid_check && ((found_current_uuid != AMI_STATUS_OK) ||
+		(found_parent_uuid != AMI_STATUS_OK) ||
+		(strcasecmp(current_uuid, parent_uuid) != 0))) {
 		printf("\r\nError: %s's parent ID doesn't match...\r\n",
 			image->arg);
 	}

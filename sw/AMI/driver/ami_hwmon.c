@@ -1312,12 +1312,24 @@ int read_sensor_val(struct pf_dev_struct *pf_dev, enum hwmon_sensor_types type,
 		 * TODO: We probably want to move this code somewhere else.
 		 */
 		if (ami_attr == SENSOR_ATTR_INSTANT) {
-			long limit = 0;
-			int limit_err = get_sensor_value(pf_dev, to_ami_sensor_type(type),
-				SENSOR_ATTR_CRIT, channel, &limit);
+			long crit = 0, fatal = 0, sensor_status = 0;
+			int crit_err = get_sensor_value(pf_dev, to_ami_sensor_type(type),
+				SENSOR_ATTR_CRIT, channel, &crit);
+			int fatal_err = get_sensor_value(pf_dev, to_ami_sensor_type(type),
+				SENSOR_ATTR_FATAL, channel, &fatal);
 
-			/* A zero limit means no limit was provided. */
-			if (!limit_err && limit && (value >= limit)) {
+			get_sensor_value(pf_dev, to_ami_sensor_type(type),
+				SENSOR_ATTR_STATUS, channel, &sensor_status);
+
+			/*
+			 * A zero limit means no limit was provided. The critical
+			 * limit only counts for a valid reading. The fatal limit
+			 * counts whatever the status says, so that a sensor which
+			 * stops answering while too hot is still acted on.
+			 */
+			if ((!crit_err && crit && (value >= crit) &&
+			     (sensor_status == SENSOR_PRESENT_AND_VALID)) ||
+			    (!fatal_err && fatal && (value >= fatal))) {
 				DEV_CRIT_WARN(pf_dev->pci,
 					"Sensor reading over critical threshold - killing all applications"
 				);

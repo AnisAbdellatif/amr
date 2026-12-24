@@ -45,6 +45,9 @@ Options:
   -h, --help           Show this help
 
 If neither -d nor --all is given, defaults to a single device (0000:e2:00.0).
+
+Each IOMMU group is recovered on its own: if one fails, its previous drivers are
+restored, the others are still recovered and the exit code is 1.
 EOF
 }
 
@@ -160,19 +163,24 @@ if [[ -n "$GROUP" ]] && ! [[ "$GROUP" =~ ^[0-9]+$ ]]; then
   exit 2
 fi
 
-# Resolve and validate all targets before changing any bindings.
-declare -A TARGET_GROUP GROUP_SEEN
-IOMMU_GROUPS=()
+# Refuse wrong devices before changing any bindings.
 for bdf in "${BDFS[@]}"; do
-  dpath="$PCI/devices/$bdf"
-  if ! is_ami_pf0 "$dpath"; then
+  if ! is_ami_pf0 "$PCI/devices/$bdf"; then
     err "Not a supported AMI management function: $bdf"
     exit 1
   fi
+done
+
+declare -A TARGET_GROUP GROUP_ARGS
+IOMMU_GROUPS=()
+FAILED=()
+for bdf in "${BDFS[@]}"; do
+  dpath="$PCI/devices/$bdf"
   if ! group_path="$(readlink -e "$dpath/iommu_group")" ||
      [[ ! "$group_path/devices/$bdf" -ef "$dpath" ]]; then
     err "Could not detect IOMMU group for $bdf"
-    exit 1
+    FAILED+=("$bdf")
+    continue
   fi
   g="${group_path##*/}"
   if [[ -n "$GROUP" && "$GROUP" != "$g" ]]; then
@@ -180,12 +188,32 @@ for bdf in "${BDFS[@]}"; do
     exit 1
   fi
   TARGET_GROUP[$bdf]="$g"
-  if [[ -z "${GROUP_SEEN[$g]:-}" ]]; then
-    GROUP_SEEN[$g]=1
+  if [[ -z "${GROUP_ARGS[$g]:-}" ]]; then
     IOMMU_GROUPS+=("$g")
     log "Target ${bdf} -> IOMMU group ${g}"
   fi
+  GROUP_ARGS[$g]+=" -d $bdf"
 done
+
+# Run one process per group, so that a failing card is rolled back alone and
+# does not keep the others from being recovered.
+if [[ ${#BDFS[@]} -gt 1 && $(( ${#IOMMU_GROUPS[@]} + ${#FAILED[@]} )) -gt 1 ]]; then
+  opts=(--overview-timeout "$OVERVIEW_TIMEOUT_SEC" --debug-timeout "$DEBUG_TIMEOUT_SEC")
+  [[ $FORCE -eq 0 ]] || opts+=(--force)
+  [[ $VERIFY -eq 0 ]] || opts+=(--verify)
+  # The running group cleans up after itself; do not start the next one.
+  trap 'exit 1' HUP INT TERM PIPE
+  for g in "${IOMMU_GROUPS[@]}"; do
+    # shellcheck disable=SC2086 # a list of "-d <BDF>" words
+    "$BASH" "$0" "${opts[@]}" ${GROUP_ARGS[$g]} || FAILED+=("group $g")
+  done
+  if [[ ${#FAILED[@]} -gt 0 ]]; then
+    err "Not recovered: $(printf '%s; ' "${FAILED[@]}")see the messages above"
+    exit 1
+  fi
+  exit 0
+fi
+[[ ${#FAILED[@]} -eq 0 ]] || exit 1
 
 # A card's other functions share its domain, bus and slot.
 MEMBERS=()
@@ -240,7 +268,7 @@ done
 
 CHANGED=()
 
-# Undo changes across all groups, including a failed probe or verification.
+# Undo all changes, including after a failed probe or verification.
 rollback() {
   local i dev path drv
   for ((i=${#CHANGED[@]}-1; i>=0; i--)); do

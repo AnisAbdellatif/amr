@@ -62,6 +62,7 @@ add_executable(test_ami_reset
 	test_ami_reset.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_device.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_mem_access.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_pci.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_program.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../src/md5.c

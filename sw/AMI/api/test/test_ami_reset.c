@@ -147,19 +147,22 @@ static void update_tree(void)
 
 		make_path(link, "/sys/bus/pci/drivers/ami/%s", f->name);
 		unlink(link);
+
+		/* the ami driver adds its attributes when it is bound */
+		snprintf(target, sizeof(target), "/sys/devices/%s/%s/base", f->port, f->name);
+		make_path(link, "%s", target);
+		unlink(link);
 		if (!f->present || !f->state)
 			continue;
+		if (f->base)
+			make_file(f->base, strlen(f->base), target);
 
+		make_path(link, "/sys/bus/pci/drivers/ami/%s", f->name);
 		snprintf(target, sizeof(target), "../../../../devices/%s/%s", f->port, f->name);
 		assert_int_equal(symlink(target, link), 0);
 
 		snprintf(target, sizeof(target), "/sys/devices/%s/%s/dev_state", f->port, f->name);
 		make_file(f->state, strlen(f->state), target);
-
-		if (f->base) {
-			snprintf(target, sizeof(target), "/sys/devices/%s/%s/base", f->port, f->name);
-			make_file(f->base, strlen(f->base), target);
-		}
 
 		/* minor i + 1, hwmon i + 11 */
 		snprintf(map + strlen(map), sizeof(map) - strlen(map), "%s %d %d\n",
@@ -432,6 +435,13 @@ int __wrap_close(int fd)
 
 int __wrap_ioctl(int fd, unsigned long request, ...)
 {
+	void *arg = NULL;
+	va_list args;
+
+	va_start(args, request);
+	arg = va_arg(args, void*);
+	va_end(args);
+
 	if (fail_ioctl && request == fail_ioctl) {
 		errno = EPERM;
 		return -1;
@@ -440,6 +450,17 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 	if (request == AMI_IOC_DEVICE_BOOT) {
 		assert_true(is_locked(LOCK_SH));
 		event("boot", "");
+	}
+
+	if (request == AMI_IOC_WRITE_BAR) {
+		const struct ami_ioc_bar_data *bar = arg;
+
+		/* the function with the BAR is still there, and nobody else resets */
+		assert_true(get_func("0000:c1:00.0")->present);
+		assert_true(is_locked(LOCK_SH));
+		assert_int_equal(bar->num, 1);
+		event((bar->bar_idx == 0 && bar->offset == 0x1040000 &&
+			*(const uint32_t*)(uintptr_t)bar->addr == 1) ? "gpio" : "bar", "");
 	}
 
 	if (request == AMI_IOC_DOWNLOAD_PDI || request == AMI_IOC_COPY_PARTITION ||
@@ -628,7 +649,6 @@ void test_base(void **state)
 	/* it is there, but cannot be read or opened */
 	set_base(NULL);
 	make_path(path, "/sys/bus/pci/devices/0000:c1:00.0/base");
-	assert_int_equal(unlink(path), 0);
 	assert_int_equal(mkdir(path, 0755), 0);
 	assert_int_equal(ami_dev_find("c1:00.0", &dev), AMI_STATUS_ERROR);
 	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
@@ -985,6 +1005,72 @@ void test_hot_reset_errors(void **state)
 	ami_dev_delete(&dev);
 }
 
+/* What removing the default card looks like if it is based on AVED */
+#define REMOVED_AVED	"-0000:c1:00.1 gpio -0000:c1:00.0"
+
+/* An AVED card only loads the new image if its GPIO is set before the reset. */
+void test_hot_reset_aved(void **state)
+{
+	ami_device *dev = NULL;
+
+	set_base("aved\n");
+	assert_int_equal(ami_dev_bringup("c1:00.0", &dev), AMI_STATUS_OK);
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_string_equal(events, REMOVED_AVED " reset release rescan");
+	assert_non_null(dev);
+	assert_non_null(dev->sensors);
+	assert_int_equal(dev->base, AMI_BASE_AVED);
+
+	/* the GPIO cannot be set: no reset, and the other function comes back */
+	events[0] = '\0';
+	fail_ioctl = AMI_IOC_WRITE_BAR;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_non_null(strstr(ami_get_last_error(), "do_bar_transaction"));
+	assert_string_equal(events, "-0000:c1:00.1 rescan");
+	assert_true(get_func("0000:c1:00.1")->present);
+	assert_non_null(dev);
+
+	/* a function cannot be removed: the GPIO is left alone */
+	events[0] = '\0';
+	fail_ioctl = 0;
+	fail_write = "c1:00.1/remove";
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_string_equal(events, "");
+	assert_non_null(dev);
+
+	fail_write = "c1:00.0/remove";
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "-0000:c1:00.1 gpio rescan");
+	assert_non_null(dev);
+	ami_dev_delete(&dev);
+
+	/* the caller has removed the other function already */
+	events[0] = '\0';
+	fail_write = NULL;
+	get_func("0000:c1:00.1")->present = false;
+	update_tree();
+	dev = find("c1:00.0");
+	fail_ioctl = AMI_IOC_WRITE_BAR;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "");
+	assert_non_null(dev);
+	fail_ioctl = 0;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_string_equal(events, "gpio -0000:c1:00.0 reset release rescan");
+	ami_dev_delete(&dev);
+
+	/* a driver which reports AMR is the same as one without the attribute */
+	events[0] = '\0';
+	set_base("amr\n");
+	dev = find("c1:00.0");
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_string_equal(events, REMOVED " reset release rescan");
+	ami_dev_delete(&dev);
+}
+
 /* Check `events`, with the functions of the default card removed in any order. */
 static void assert_events(const char *expected)
 {
@@ -1239,6 +1325,7 @@ int main(void)
 		RESET_TEST(test_scan_error),
 		RESET_TEST(test_hot_reset),
 		RESET_TEST(test_hot_reset_errors),
+		RESET_TEST(test_hot_reset_aved),
 		RESET_TEST(test_boot),
 		RESET_TEST(test_boot_errors),
 		RESET_TEST(test_lock),

@@ -55,6 +55,11 @@
 
 #define SYSFS_PCI_CONFIG		"/sys/bus/pci/devices/%s/config"
 
+/* PMC GPIO of an AVED card: if set, a hot reset loads the selected image */
+#define HOT_RESET_GPIO_BAR		(0)
+#define HOT_RESET_GPIO_OFFSET	(0x1040000)
+#define HOT_RESET_GPIO_ENABLE	(1)
+
 /*****************************************************************************/
 /* Local function declarations                                               */
 /*****************************************************************************/
@@ -781,6 +786,15 @@ static int hot_reset(ami_device **dev)
 	 * back with the new image.
 	 */
 	ret = ami_pci_remove_siblings(&addr, funcs, n_funcs, &n_removed);
+
+	/* Without this, an AVED card keeps its old image through the reset */
+	if ((ret == AMI_STATUS_OK) && ((*dev)->base == AMI_BASE_AVED))
+		ret = ami_mem_bar_write(
+			*dev,
+			HOT_RESET_GPIO_BAR,
+			HOT_RESET_GPIO_OFFSET,
+			HOT_RESET_GPIO_ENABLE
+		);
 
 	/* Remove device */
 	if (ret == AMI_STATUS_OK) {

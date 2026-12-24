@@ -1070,7 +1070,6 @@ static struct attribute *status_attributes[] = {
 	&sensor_dev_attr_curr10_status.dev_attr.attr,
 	&sensor_dev_attr_curr11_status.dev_attr.attr,
 	/* Extra attributes */
-	&sensor_dev_attr_curr11_status.dev_attr.attr,
 	&sensor_dev_attr_curr12_status.dev_attr.attr,
 	&sensor_dev_attr_curr13_status.dev_attr.attr,
 	&sensor_dev_attr_curr14_status.dev_attr.attr,

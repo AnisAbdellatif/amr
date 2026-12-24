@@ -439,6 +439,24 @@ static void test_chunk_result(void **state)
 	assert_memory_equal(&bar0[AMC_SHARED_MEM_OFFSET + 0x1000], chunk, sizeof(chunk));
 }
 
+/* The size sent with a copy is the one of the buffer behind the address. */
+static void test_partition_copy(void **state)
+{
+	(void)state;
+
+	auto_reply = true;
+	assert_int_equal(ami_gcq_partition_copy(CTX, 0, 1, 1, 2), 0);
+	assert_int_equal(last_request.hdr.opcode, AMC_PROXY_CMD_OPCODE_PARTITION_COPY);
+	assert_int_equal(last_request.pdi_payload.address, 0x1000);
+	assert_int_equal(last_request.pdi_payload.size, 96 * 1024 * 1024 - 0x1000);
+	assert_int_equal(last_request.pdi_payload.src_partition, 1);
+	assert_int_equal(last_request.pdi_payload.dest_device, 1);
+	assert_int_equal(last_request.pdi_payload.dest_partition, 2);
+
+	auto_rcode = 1;
+	assert_int_equal(ami_gcq_partition_copy(CTX, 0, 1, 1, 2), -1);
+}
+
 #define gcq_test(f)	cmocka_unit_test_setup_teardown(f, gcq_setup, gcq_teardown)
 
 /*****************************************************************************/
@@ -541,6 +559,7 @@ int main(void)
 		gcq_test(test_cid_wrap),
 		gcq_test(test_late_reply),
 		gcq_test(test_chunk_result),
+		gcq_test(test_partition_copy),
 		cmocka_unit_test(test_mfg_strings),
 	};
 

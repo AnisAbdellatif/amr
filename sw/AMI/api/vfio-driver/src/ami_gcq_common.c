@@ -23,6 +23,9 @@
 #include <pthread.h>
 #include <sys/mman.h>
 
+/* RAM of the AMC for PDIs, it is not part of the shared memory */
+#define AMC_PDI_BUFFER_SIZE     (96 * 1024 * 1024)
+
 /* Shared memory magic number from AMC firmware */
 #define AMC_SHARED_MEM_MAGIC    0x564D5230  /* "VMR0" */
 
@@ -1047,7 +1050,7 @@ int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx,
  * ami_gcq_partition_copy() - Copy partition via GCQ
  */
 int ami_gcq_partition_copy(gcq_metal_ctx *ctx, uint32_t src_device, uint32_t src_part,
-                            uint32_t dest_device, uint32_t dest_part, uint32_t src_partition_size)
+                            uint32_t dest_device, uint32_t dest_part)
 {
     struct amc_proxy_cmd_request req = {0};
     struct com_queue_entry resp;
@@ -1068,8 +1071,8 @@ int ami_gcq_partition_copy(gcq_metal_ctx *ctx, uint32_t src_device, uint32_t src
     data_addr = shm->data.amc_data_start;
     buffer_size = shm->data.amc_data_end - shm->data.amc_data_start;
 
-    if (buffer_size == 0) {
-        fprintf(stderr, "[PARTITION_COPY] ERROR: No data buffer available (size=0)\n");
+    if (buffer_size == 0 || data_addr >= AMC_PDI_BUFFER_SIZE) {
+        fprintf(stderr, "[PARTITION_COPY] ERROR: No data buffer available\n");
         return -1;
     }
 
@@ -1090,10 +1093,13 @@ int ami_gcq_partition_copy(gcq_metal_ctx *ctx, uint32_t src_device, uint32_t src
     req.pdi_payload.src_device = src_device;
     req.pdi_payload.dest_device = dest_device;
 
-    /* CRITICAL: address = shared buffer offset, size = SOURCE PARTITION SIZE (not buffer size!)
-     * Firmware will chunk the copy operation internally using the shared buffer */
+    /*
+     * The firmware reads the whole partition into its PDI buffer, from this
+     * offset on. It refuses a partition that is larger than the size given
+     * here, so this has to be what is left of that buffer.
+     */
     req.pdi_payload.address = data_addr;
-    req.pdi_payload.size = src_partition_size;  /* This is the partition size, not buffer size */
+    req.pdi_payload.size = AMC_PDI_BUFFER_SIZE - data_addr;
 
     /* Send command */
     result = gcq_userspace_write(ctx, (uint8_t *)&req, 512, 30000);  /* Long timeout for copy */

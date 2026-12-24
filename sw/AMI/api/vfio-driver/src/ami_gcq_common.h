@@ -413,7 +413,7 @@ int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx,
  * Return: 0 on success, negative on error
  */
 int ami_gcq_partition_copy(gcq_metal_ctx *ctx, uint32_t src_device, uint32_t src_part,
-                            uint32_t dest_device, uint32_t dest_part, uint32_t src_partition_size);
+                            uint32_t dest_device, uint32_t dest_part);
 
 /**
  * ami_gcq_fpt_partition() - FPT partition operation via GCQ

@@ -594,13 +594,12 @@ int ami_gcq_device_boot(gcq_metal_ctx *ctx, uint32_t partition)
 }
 
 int ami_gcq_partition_copy(gcq_metal_ctx *ctx, uint32_t src_device, uint32_t src_part,
-	uint32_t dest_device, uint32_t dest_part, uint32_t size)
+	uint32_t dest_device, uint32_t dest_part)
 {
 	(void)src_device;
 	(void)src_part;
 	(void)dest_device;
 	(void)dest_part;
-	(void)size;
 	return flash("copy");
 }
 

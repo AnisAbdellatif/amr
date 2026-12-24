@@ -618,7 +618,7 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
 
-	/* Get source partition size from FPT */
+	/* Check that the source partition exists */
 	ret = ami_prog_get_fpt_partition(dev, src_device, src_part, &src_partition_info);
 	if (ret != AMI_STATUS_OK) {
 		return AMI_API_ERROR(AMI_ERROR_EIO);
@@ -627,8 +627,7 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 	if (ami_pci_lock(false) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;
 
-	ret = ami_gcq_partition_copy(dev->gcq_ctx, src_device, src_part, dest_device, dest_part,
-	                             src_partition_info.size);
+	ret = ami_gcq_partition_copy(dev->gcq_ctx, src_device, src_part, dest_device, dest_part);
 	ami_pci_unlock();
 
 	return (ret == 0) ? AMI_STATUS_OK : AMI_API_ERROR(AMI_ERROR_EIO);

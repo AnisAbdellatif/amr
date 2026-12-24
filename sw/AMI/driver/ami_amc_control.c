@@ -257,6 +257,39 @@ static int get_aid(int cmd_req, int flags)
 }
 
 /**
+ * shared_mem_range_is_valid() - check a range read from the shared memory table.
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ * @offset: offset from the payload base address.
+ * @len: length of the range.
+ *
+ * Return: true if the whole range is mapped.
+ */
+static bool shared_mem_range_is_valid(struct amc_control_ctxt *amc_ctrl_ctxt, uint32_t offset, uint32_t len)
+{
+	return ((uint64_t)offset + len) <= amc_ctrl_ctxt->gcq_payload_len;
+}
+
+/**
+ * shared_mem_table_is_valid() - check the shared memory table before it is used.
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ *
+ * Return: true if all areas described by the table can be accessed.
+ */
+static bool shared_mem_table_is_valid(struct amc_control_ctxt *amc_ctrl_ctxt)
+{
+	struct amc_shared_mem *mem = &amc_ctrl_ctxt->amc_shared_mem;
+	uint32_t log_len = max_t(uint32_t, mem->log_msg.log_msg_buf_len,
+				 AMC_LOG_MAX_RECS * sizeof(struct amc_msg_payload));
+
+	return IS_ALIGNED(mem->ring_buf.ring_buf_off | mem->status.amc_status_off, sizeof(uint32_t)) &&
+	       shared_mem_range_is_valid(amc_ctrl_ctxt, mem->ring_buf.ring_buf_off, mem->ring_buf.ring_buf_len) &&
+	       shared_mem_range_is_valid(amc_ctrl_ctxt, mem->status.amc_status_off, sizeof(uint32_t)) &&
+	       shared_mem_range_is_valid(amc_ctrl_ctxt, mem->log_msg.log_msg_buf_off, log_len) &&
+	       shared_mem_range_is_valid(amc_ctrl_ctxt, mem->data.amc_data_end, 0) &&
+	       (mem->data.amc_data_end > (uint64_t)mem->data.amc_data_start + AMC_DATA_ADDR_OFF);
+}
+
+/**
  * gcq_device_is_ready() - check that the sGCQ is ready.
  * @amc_ctrl_ctxt: AMC data struct instance.
  *
@@ -335,6 +368,11 @@ static bool gcq_device_is_ready(struct amc_control_ctxt *amc_ctrl_ctxt)
 			uint32_t amc_status = 0;
 
 			AMI_VDBG(amc_ctrl_ctxt, "AMC Magic Number found");
+
+			if (!shared_mem_table_is_valid(amc_ctrl_ctxt)) {
+				AMI_ERR(amc_ctrl_ctxt, "AMC shared memory table is not valid");
+				continue;
+			}
 
 			/* Read the device status (amc_status_off from payload) */
 			amc_status = ioread32(amc_ctrl_ctxt->gcq_payload_base_virt_addr +
@@ -958,6 +996,7 @@ static int map_amc_endpoints(struct pci_dev		*dev,
 				endpoint_info_struct	ep_gcq)
 {
 	int ret = 0;
+	uint64_t mapped_len = 0;
 	struct pf_dev_struct *pf_dev = NULL;
 
 	if (!amc_ctrl_ctxt || !dev)
@@ -1021,6 +1060,12 @@ static int map_amc_endpoints(struct pci_dev		*dev,
 	/* Map the Ring Buffer base address */
 	amc_ctrl_ctxt->gcq_payload_base_virt_addr =
 		amc_ctrl_ctxt->gcq_base_virt_addr + XILINX_SGCQ_SIZE_BYTES;
+
+	/* pci_iomap_range() maps less if the BAR is smaller */
+	mapped_len = min_t(uint64_t, ep_gcq.bar_len,
+			   pci_resource_len(dev, ep_gcq.bar_num) - ep_gcq.start_addr);
+	if (mapped_len > XILINX_SGCQ_SIZE_BYTES)
+		amc_ctrl_ctxt->gcq_payload_len = mapped_len - XILINX_SGCQ_SIZE_BYTES;
 
 	AMI_VDBG(amc_ctrl_ctxt, "Successfully mapped sGCQ endpoints");
 	return SUCCESS;

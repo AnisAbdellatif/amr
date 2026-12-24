@@ -687,6 +687,7 @@ struct amc_version {
  * @gcq_payload_base_virt_addr: payload virtual base address
  * @gcq_ring_buf_base_virt_addr: the ring buffer virtual address
  * @bar_requested: the BAR of the sGCQ was requested by this context
+ * @gcq_payload_len: number of bytes mapped at the payload base address
  * @amc_shared_mem: the shared memory base address
  * @gcq_consumer: handle to the sGCQ consumer
  * @lock: lock to protect cid creation
@@ -712,6 +713,7 @@ struct amc_control_ctxt {
 	void __iomem		*gcq_payload_base_virt_addr;
 	void __iomem		*gcq_ring_buf_base_virt_addr;
 	bool			bar_requested;
+	uint64_t		gcq_payload_len;
 	struct amc_shared_mem	amc_shared_mem;
 	GCQCfg			gcq_consumer;
 	struct mutex		lock;

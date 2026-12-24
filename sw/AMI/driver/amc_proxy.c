@@ -1558,7 +1558,7 @@ int amc_proxy_get_response_identity(struct amc_proxy_cmd_struct *cmd,
 		identity->link_ver_major = identity_payload->link_ver_major;
 		identity->link_ver_minor = identity_payload->link_ver_minor;
 
-		ret = 0;
+		ret = amc_result_to_linux_errno(cmd->cmd_response_code);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;
@@ -1600,10 +1600,8 @@ int amc_proxy_get_response_sensor(struct amc_proxy_cmd_struct *cmd)
 	mutex_lock(&amc_proxy_list_lock);
 	amc_ctxt = find_matching_gcq_proxy_instance(cmd->cmd_gcq_cfg);
 	if (amc_ctxt && amc_ctxt->inst.initialised) {
-
-		struct amc_proxy_cmd_resp_sensor_payload *sensor_payload =
-			(struct amc_proxy_cmd_resp_sensor_payload *)&cmd->cmd_response;
-		ret = sensor_payload->result;
+		/* The AMC reports the result in the return code, not in the payload */
+		ret = amc_result_to_linux_errno(cmd->cmd_response_code);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;

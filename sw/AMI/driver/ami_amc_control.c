@@ -419,7 +419,7 @@ static int get_gcq_cid(struct amc_control_ctxt *amc_ctrl_ctxt, uint16_t *id)
 	 * If we support 16 cards each with a heartbeat msg, one other
 	 * synchronous message per card then 32 Id's would be enough.
 	 */
-	struct xa_limit limit = XA_LIMIT(0, MAX_COMMAND_IDS);
+	struct xa_limit limit = XA_LIMIT(1, MAX_COMMAND_IDS);  /* 0 means "no CID" */
 
 	if (!amc_ctrl_ctxt || !id)
 		return -EINVAL;
@@ -1842,8 +1842,8 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 done:
 
-	if (amc_proxy_cmd)
-		remove_gcq_cid(amc_ctrl_ctxt, amc_proxy_cmd->cmd_cid);
+	if (cid)
+		remove_gcq_cid(amc_ctrl_ctxt, cid);
 
 	if (log_page_acquired)
 		release_amc_log_page_sema(amc_ctrl_ctxt);

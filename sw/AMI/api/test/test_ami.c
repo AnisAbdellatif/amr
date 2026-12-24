@@ -16,6 +16,7 @@
 #include <sys/resource.h>
 #include <sys/eventfd.h>
 #include <time.h>
+#include <pthread.h>
 #include <sys/utsname.h>
 
 /* Test includes */
@@ -292,6 +293,24 @@ void test_happy_ami_get_last_error(void **state)
 	);
 }
 
+static void *fail_in_thread(void *data)
+{
+	ami_set_last_error(AMI_ERROR_EIO, NULL);
+	return NULL;
+}
+
+void test_happy_last_error_per_thread(void **state)
+{
+	pthread_t thread;
+
+	/* Happy path - another thread's error does not replace ours */
+	ami_set_last_error(AMI_ERROR_EINVAL, "%s", "testing");
+	assert_int_equal(pthread_create(&thread, NULL, fail_in_thread, NULL), 0);
+	assert_int_equal(pthread_join(thread, NULL), 0);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	assert_string_equal(ami_get_last_error(), "EINVAL: Invalid arguments [testing].\r\n");
+}
+
 void test_happy_ami_parse_bdf(void **state)
 {
 	/* Happy path - bus only */
@@ -438,6 +457,7 @@ int main(void)
 		cmocka_unit_test(test_happy_ami_get_api_version),
 		cmocka_unit_test(test_fail_ami_get_api_version),
 		cmocka_unit_test(test_happy_ami_get_last_error),
+		cmocka_unit_test(test_happy_last_error_per_thread),
 		cmocka_unit_test(test_happy_ami_parse_bdf),
 		cmocka_unit_test(test_fail_ami_parse_bdf),
 		cmocka_unit_test(test_fail_ami_watch_driver_events),

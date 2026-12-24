@@ -52,8 +52,8 @@
 /* Global variables                                                          */
 /*****************************************************************************/
 
-volatile enum ami_error ami_last_error = AMI_ERROR_NONE;
-static char last_error_str[MAX_ERROR_STR] = { 0 };
+volatile __thread enum ami_error ami_last_error = AMI_ERROR_NONE;
+static __thread char last_error_str[MAX_ERROR_STR] = { 0 };
 
 /*****************************************************************************/
 /* Local function definitions                                                */

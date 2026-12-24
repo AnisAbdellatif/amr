@@ -35,9 +35,11 @@ extern bool ami_debug_enabled;
 #define SUCCESS  0
 #define FAILURE -1
 
-#define BDF_STR_LEN (7 + 1)
+/* "bb:ss.f" + NUL, or "dddd:bb:ss.f" + NUL if the PCI domain is not 0.
+ * A domain may have up to 8 digits. */
+#define BDF_STR_LEN (16 + 1)
 
-/* One device-map line: "bb:ss.f <minor> <hwmon_id>\n" + NUL.
+/* One device-map line: "<BDF string> <minor> <hwmon_id>\n" + NUL.
  * minor/hwmon_id are ints (up to 11 chars each), so 64 is comfortably safe. */
 #define MAP_ENTRY_STR_LEN 64
 

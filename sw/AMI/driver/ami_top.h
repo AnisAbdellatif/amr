@@ -107,7 +107,7 @@ enum pf_dev_cache_type {
  * @pcie_bus_num: Bus number.
  * @pcie_device_num: Device number.
  * @pcie_function_num: Function number.
- * @bdf_str: BDF string.
+ * @bdf_str: BDF string, with the PCI domain in front if it is not 0.
  * @hwmon_dev: Hwmon device struct.
  * @apps: List of open files which registered an application.
  * @app_lock: Mutex protecting list of applications and their pid.

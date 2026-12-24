@@ -358,11 +358,20 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	mutex_init(&pf_dev->app_lock);
 	INIT_LIST_HEAD(&pf_dev->apps);
 
-	sprintf(pf_dev->bdf_str,
-		"%02x:%02x.%1x",
-		pf_dev->pcie_bus_num,
-		pf_dev->pcie_device_num,
-		pf_dev->pcie_function_num);
+	/* The BDF is only unique within a PCI domain, but most systems have just domain 0. */
+	if (pci_domain_nr(dev->bus))
+		snprintf(pf_dev->bdf_str, sizeof(pf_dev->bdf_str),
+			"%04x:%02x:%02x.%1x",
+			pci_domain_nr(dev->bus),
+			pf_dev->pcie_bus_num,
+			pf_dev->pcie_device_num,
+			pf_dev->pcie_function_num);
+	else
+		snprintf(pf_dev->bdf_str, sizeof(pf_dev->bdf_str),
+			"%02x:%02x.%1x",
+			pf_dev->pcie_bus_num,
+			pf_dev->pcie_device_num,
+			pf_dev->pcie_function_num);
 
 	DEV_INFO(dev, "PCIE device BDF %s", pf_dev->bdf_str);
 
@@ -809,7 +818,8 @@ int kill_pf_dev_apps(struct pf_dev_struct *pf_dev, int sig)
  * ...means that there are two devices attached to the driver;
  * the device c1:00.0 has a character device file at /dev/ami1 and a hwmon tree
  * at /sys/class/hwmon3; the device 21:00.0 has a character device file at
- * /dev/ami2 and a hwmon tree at /sys/class/hwmon4.
+ * /dev/ami2 and a hwmon tree at /sys/class/hwmon4. If the PCI domain of a
+ * device is not 0, its number comes first, as in 0001:c1:00.0.
  *
  * Return: 0 or negative error code
  */
@@ -843,10 +853,8 @@ static int create_map_str(char **map_str, int *map_str_sz)
 
 		snprintf(temp,
 			sizeof(temp),
-			"%02x:%02x.%1x %d %d\n",
-			pci->bus->number,
-			PCI_SLOT(pci->devfn),
-			PCI_FUNC(pci->devfn),
+			"%s %d %d\n",
+			pf_dev->bdf_str,
 			MINOR(pf_dev->cdev.cdev_num),
 			pf_dev->hwmon_id);
 		put_pf_dev_entry(pf_dev);

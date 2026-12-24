@@ -69,8 +69,9 @@ static int read_file(const char *fname, uint8_t **buf, uint32_t *size)
 		goto close;
 	}
 
+	/* `size` and the driver's payload have 32 bits, do not flash a cut file */
 	offset = ftell(fp);
-	if (offset == AMI_LINUX_STATUS_ERROR) {
+	if ((offset < 0) || ((uint64_t)offset > UINT32_MAX)) {
 		ret = AMI_API_ERROR(AMI_ERROR_EIO);
 		goto close;
 	}

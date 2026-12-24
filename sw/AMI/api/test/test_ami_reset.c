@@ -1373,6 +1373,21 @@ void test_unsupported_aved(void **state)
 	ami_dev_delete(&dev);
 }
 
+/* The driver takes a 32 bit size, a larger file would be cut. */
+void test_large_image(void **state)
+{
+	ami_device *dev = find("c1:00.0");
+	char image[PATH_MAX] = { 0 };
+
+	make_file("", 0, "/image");
+	make_path(image, "/image");
+	assert_int_equal(truncate(image, (off_t)UINT32_MAX + 1), 0);
+	assert_int_equal(ami_prog_download_pdi(dev, image, 0, 1, NULL), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "");
+	ami_dev_delete(&dev);
+}
+
 /* Another process holds the lock for a while. */
 static void hold_lock(int op, long msec)
 {
@@ -1542,6 +1557,7 @@ int main(void)
 		RESET_TEST(test_boot_errors),
 		RESET_TEST(test_progress),
 		RESET_TEST(test_unsupported_aved),
+		RESET_TEST(test_large_image),
 		RESET_TEST(test_lock),
 		RESET_TEST(test_no_lock_file),
 		RESET_TEST(test_signals),

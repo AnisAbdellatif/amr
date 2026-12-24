@@ -33,12 +33,6 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 
 #define DEVICE_READY_SLEEP_INTERVAL     (100)
 #define DEVICE_READY_RETRY_COUNT        (5)
-#define REQUEST_MSQ_TIMEOUT             (msecs_to_jiffies(150000))   /* 150 seconds */
-/*
- * Timeout for the PDI download can be small as we are packetising the
- * image and sending across one chunk at a time.
- */
-#define REQUEST_DOWNLOAD_TIMEOUT        (msecs_to_jiffies(150000))  /* 150 seconds */
 #define REQUEST_COPY_TIMEOUT            (msecs_to_jiffies(3600000)) /* 60 minutes - based on example max parition size of 64MB */
 #define REQUEST_HEARTBEAT_TIMEOUT       (msecs_to_jiffies(500))     /* 0.5 seconds */
 #define REQUEST_IDENTIFY_TIMEOUT        (msecs_to_jiffies(3000))    /* 3 seconds */
@@ -46,6 +40,7 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 #define LOGGING_SLEEP_INTERVAL          (500)
 #define SHARED_PAGE_TIMEOUT             (msecs_to_jiffies(5000))    /* 5 seconds */
 #define SHARED_PAGE_POLL                (msecs_to_jiffies(100))     /* 0.1 seconds */
+#define GCQ_IRQ_CTRL_OFFSET             (0x0C)                      /* Interrupt control register of the SQ */
 /*
  * The sGCQ version request is the very first real command sent to the AMC
  * after a (re)probe. Immediately after a PCIe hot-unplug/replug (e.g. as
@@ -89,7 +84,7 @@ void dump_amc_log(struct amc_control_ctxt *amc_ctrl_ctxt)
 		return;
 	}
 	msg_idx_addr = (uintptr_t)amc_ctrl_ctxt->gcq_payload_base_virt_addr +
-			offsetof(struct amc_shared_mem, log_msg.log_msg_index);
+			amc_ctrl_ctxt->base->log_index_offset;
 
 	current_log_idx = ioread32((void *)msg_idx_addr);
 
@@ -307,15 +302,19 @@ static bool gcq_device_is_ready(struct amc_control_ctxt *amc_ctrl_ctxt)
 	int i = 0;
 	int retry = DEVICE_READY_RETRY_COUNT;
 	int interval = DEVICE_READY_SLEEP_INTERVAL;
+	uint8_t table[sizeof(struct amc_shared_mem)] = { 0 };
 
 	if (!amc_ctrl_ctxt)
 		return -EINVAL;
 
 	for (i = 0; i < retry; i++) {
 		msleep(interval);
-		memcpy_fromio(&amc_ctrl_ctxt->amc_shared_mem,
+		memcpy_fromio(table,
 			      amc_ctrl_ctxt->gcq_payload_base_virt_addr,
-			      sizeof(amc_ctrl_ctxt->amc_shared_mem));
+			      amc_ctrl_ctxt->base->shared_mem_len);
+		if (ami_base_parse_shared_mem(amc_ctrl_ctxt->base, table, sizeof(table),
+					      &amc_ctrl_ctxt->amc_shared_mem))
+			return false;
 
 		AMI_VDBG(amc_ctrl_ctxt,
 			 "**** AMC Shared Memory virt_addr ****: %p",
@@ -862,68 +861,25 @@ static int check_gcq_supported_version(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				       const uint16_t		major,
 				       const uint16_t		minor)
 {
-	GCQVersion ver = { 0 };
+	const struct ami_base *base = NULL;
 
 	if (!amc_ctrl_ctxt)
 		return -EINVAL;
 
-	if (gcq_get_version(&ver) == SUCCESS) {
-		if ((ver.ucVerMajor == major) && (ver.ucVerMinor == minor)) {
-			AMI_INFO(amc_ctrl_ctxt, "sGCQ Supported Version: %d.%d", major, minor);
-			return SUCCESS;
-		}
+	base = amc_ctrl_ctxt->base;
+	if ((base->gcq_major == major) && (base->gcq_minor == minor)) {
+		AMI_INFO(amc_ctrl_ctxt, "sGCQ Supported Version: %d.%d", major, minor);
+		return SUCCESS;
 	}
 
 	AMI_ERR(amc_ctrl_ctxt,
-		"Unsupported sGCQ Version (expected %d.%d but got %d.%d)",
-		ver.ucVerMajor,
-		ver.ucVerMinor,
+		"Unsupported sGCQ Version (expected %d.%d for the %s base design but got %d.%d)",
+		base->gcq_major,
+		base->gcq_minor,
+		base->name,
 		major,
 		minor);
 	return -ENOTSUPP;
-}
-
-/**
- * struct amc_compat_entry - a single AMC version entry in the compatibility table.
- * @major: AMC major version.
- * @minor: AMC minor version.
- */
-struct amc_compat_entry {
-	uint16_t major;
-	uint16_t minor;
-};
-
-/*
- * Table of AMC firmware versions considered compatible with this AMI build
- * (AMI_VER_MAJOR.AMI_VER_MINOR, see ami_top.h). Patch version and dev-commit
- * count are intentionally not compared.
- *
- * NOTE: Keep this table in sync with the equivalent table in
- * api/vfio-driver/src/ami_device.c (amc_compat_table).
- */
-static const struct amc_compat_entry amc_compat_table[] = {
-	{ 3, 1 }, /* AMC 3.1.0 */
-	{ 3, 0 }, /* AMC 3.0.0 */
-	{ 2, 0 }, /* AMC 2.0.0 */
-};
-
-/**
- * amc_version_is_compatible() - look up an AMC version in the compatibility table.
- * @major: the AMC major version number
- * @minor: the AMC minor version number
- *
- * Return: true if the given AMC version is listed as compatible.
- */
-static bool amc_version_is_compatible(const uint16_t major, const uint16_t minor)
-{
-	size_t i;
-
-	for (i = 0; i < ARRAY_SIZE(amc_compat_table); i++) {
-		if ((amc_compat_table[i].major == major) && (amc_compat_table[i].minor == minor))
-			return true;
-	}
-
-	return false;
 }
 
 /**
@@ -944,7 +900,7 @@ static int check_amc_supported_version(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	if (!amc_ctrl_ctxt)
 		return -EINVAL;
 
-	if (amc_version_is_compatible(major, minor)) {
+	if (ami_base_amc_is_supported(amc_ctrl_ctxt->base, major, minor)) {
 		AMI_INFO(amc_ctrl_ctxt, "AMC Supported Version : %d.%d", major, minor);
 		return SUCCESS;
 	}
@@ -952,8 +908,8 @@ static int check_amc_supported_version(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	AMI_WARN(
 		amc_ctrl_ctxt,
 		"Potentially incompatible AMC version detected (expected %d.%d but got %d.%d)",
-		AMI_VER_MAJOR,
-		AMI_VER_MINOR,
+		amc_ctrl_ctxt->base->amc_major,
+		amc_ctrl_ctxt->base->amc_minor,
 		major,
 		minor
 	);
@@ -1040,16 +996,47 @@ static enum amc_cmd_id get_cmd_command_id(enum gcq_submit_cmd_req cmd_req)
 }
 
 /**
+ * request_amc_bar() - request a BAR, unless this context already has it.
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ * @pf_dev: the physical function.
+ * @bar_num: the BAR.
+ *
+ * Return: the errno.
+ */
+static int request_amc_bar(struct amc_control_ctxt	*amc_ctrl_ctxt,
+			   struct pf_dev_struct		*pf_dev,
+			   uint8_t			bar_num)
+{
+	if (test_bit(bar_num, &amc_ctrl_ctxt->bars_requested))
+		return SUCCESS;
+
+	if (pf_dev->pcie_config->header->bar[bar_num].requested)
+		return -EINVAL;
+
+	if (pci_request_region(amc_ctrl_ctxt->pcie_dev, bar_num, PCIE_BAR_NAME[bar_num])) {
+		AMI_ERR(amc_ctrl_ctxt, "Could not request %s region (BASE)",
+			PCIE_BAR_NAME[bar_num]);
+		return -EIO;
+	}
+
+	pf_dev->pcie_config->header->bar[bar_num].requested = true;
+	__set_bit(bar_num, &amc_ctrl_ctxt->bars_requested);
+	return SUCCESS;
+}
+
+/**
  * map_amc_endpoints() - map the IP based on the endpoint.
  * @dev: the device.
  * @amc_ctrl_ctxt: AMC data struct instance.
  * @ep_gcq: The mgmt endpoint info.
+ * @ep_gcq_payload: The payload endpoint info, if the card has a separate one.
  *
  * Return: the errno.
  */
 static int map_amc_endpoints(struct pci_dev		*dev,
 				struct amc_control_ctxt	*amc_ctrl_ctxt,
-				endpoint_info_struct	ep_gcq)
+				endpoint_info_struct	ep_gcq,
+				endpoint_info_struct	ep_gcq_payload)
 {
 	int ret = 0;
 	uint64_t mapped_len = 0;
@@ -1067,25 +1054,9 @@ static int map_amc_endpoints(struct pci_dev		*dev,
 		goto fail;
 	}
 
-	if (pf_dev->pcie_config->header->bar[ep_gcq.bar_num].requested) {
-		ret = -EINVAL;
+	ret = request_amc_bar(amc_ctrl_ctxt, pf_dev, ep_gcq.bar_num);
+	if (ret)
 		goto fail;
-	}
-
-	/* Request region */
-	ret = pci_request_region(amc_ctrl_ctxt->pcie_dev,
-				 ep_gcq.bar_num,
-				 PCIE_BAR_NAME[ep_gcq.bar_num]);
-	if (ret) {
-		AMI_ERR(amc_ctrl_ctxt,
-			"Could not request %s region (BASE)",
-			PCIE_BAR_NAME[ep_gcq.bar_num]);
-		ret = -EIO;
-		goto fail;
-	}
-
-	pf_dev->pcie_config->header->bar[ep_gcq.bar_num].requested = true;
-	amc_ctrl_ctxt->bar_requested = true;
 
 	/* Map the sGCQ Region */
 	amc_ctrl_ctxt->gcq_base_virt_addr = pci_iomap_range(amc_ctrl_ctxt->pcie_dev,
@@ -1112,6 +1083,28 @@ static int map_amc_endpoints(struct pci_dev		*dev,
 	AMI_VDBG(amc_ctrl_ctxt,
 		 "\t- sGCQ virtual addr      : 0x%p",
 		 amc_ctrl_ctxt->gcq_base_virt_addr);
+
+	if (ep_gcq_payload.found) {
+		ret = request_amc_bar(amc_ctrl_ctxt, pf_dev, ep_gcq_payload.bar_num);
+		if (ret)
+			goto fail;
+
+		amc_ctrl_ctxt->gcq_payload_base_virt_addr =
+			pci_iomap_range(amc_ctrl_ctxt->pcie_dev,
+					ep_gcq_payload.bar_num,
+					ep_gcq_payload.start_addr,
+					ep_gcq_payload.bar_len);
+		if (!amc_ctrl_ctxt->gcq_payload_base_virt_addr) {
+			AMI_ERR(amc_ctrl_ctxt, "Could not map sGCQ payload into virtual memory");
+			ret = -EIO;
+			goto fail;
+		}
+
+		/* read_vsec() has checked that it is inside the BAR */
+		amc_ctrl_ctxt->gcq_payload_len = ep_gcq_payload.bar_len;
+		AMI_VDBG(amc_ctrl_ctxt, "Successfully mapped sGCQ endpoints");
+		return SUCCESS;
+	}
 
 	/* Map the Ring Buffer base address */
 	amc_ctrl_ctxt->gcq_payload_base_virt_addr =
@@ -1293,7 +1286,7 @@ static int logging_thread(void *data)
 		memset_io((void __iomem *)log_buffer_addr, 0x0, amc_ctxt->amc_shared_mem.log_msg.log_msg_buf_len);
 
 		msg_idx_addr = (uintptr_t)amc_ctxt->gcq_payload_base_virt_addr +
-			       offsetof(struct amc_shared_mem, log_msg.log_msg_index);
+			       amc_ctxt->base->log_index_offset;
 
 		/* The index belongs to the AMC, so only read it and start from there */
 		log_idx = ioread32((void __iomem *)msg_idx_addr);
@@ -1541,14 +1534,27 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			* through this memory but through its PDI buffer, at the same
 			* offset. It compares the size of the source partition with the
 			* size we pass in, so pass in what is left of that buffer and
-			* not `data_size`.
+			* not `data_size`. An AMC without such a buffer does copy
+			* through this memory and gets the size of the partition.
 			*/
 			ret = acquire_gcq_data(amc_ctrl_ctxt, (uint32_t *)&(payload_address), &length);
 			if (ret)
 				goto done;
 
 			amc_proxy_cmd->cmd_page = &amc_ctrl_ctxt->gcq_data_page;
-			payload_size = AMC_PDI_BUFFER_SIZE - (uint32_t)payload_address;
+			if (amc_ctrl_ctxt->base->pdi_buffer_bytes) {
+				payload_size = amc_ctrl_ctxt->base->pdi_buffer_bytes -
+					(uint32_t)payload_address;
+			} else if (data_size <= length) {
+				payload_size = data_size;
+			} else {
+				AMI_ERR(amc_ctrl_ctxt,
+					"Partition size is %d but allocated length is %d",
+					data_size,
+					length);
+				ret = -EMSGSIZE;
+				goto done;
+			}
 
 			AMI_VDBG(amc_ctrl_ctxt,
 				"Copy partition max data size = %d, actual size = %d",
@@ -1726,7 +1732,8 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	init_completion(req_complete);
 
 	/* Set timeout in ms */
-	amc_proxy_cmd->cmd_timeout_jiffies = jiffies + REQUEST_MSQ_TIMEOUT;
+	amc_proxy_cmd->cmd_timeout_jiffies = jiffies +
+		msecs_to_jiffies(amc_ctrl_ctxt->base->request_timeout_ms);
 	amc_proxy_cmd->cmd_gcq_cfg = &amc_ctrl_ctxt->gcq_consumer;
 	amc_proxy_cmd->cmd_rcode = 0;
 	amc_proxy_cmd->cmd_suppress_dbg = false;
@@ -1776,15 +1783,16 @@ int submit_gcq_command(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 		pdi_download_request.last_chunk = PDI_CHUNK_IS_LAST(flags);
 		pdi_download_request.chunk = PDI_CHUNK(flags);
-		pdi_download_request.chunk_size = PDI_CHUNK_SIZE;
+		pdi_download_request.chunk_size = amc_ctrl_ctxt->base->pdi_chunk_bytes / 1024;
 
 		/* Copy PDI metadata from context */
 		memcpy(&pdi_download_request.pdi_md5, &amc_ctrl_ctxt->pdi_md5,
 			sizeof(pdi_download_request.pdi_md5));
 		pdi_download_request.pdi_size = amc_ctrl_ctxt->pdi_size;
 
-		/* Set longer timeout for the PDI download */
-		amc_proxy_cmd->cmd_timeout_jiffies = jiffies + REQUEST_DOWNLOAD_TIMEOUT;
+		/* The timeout is for a single chunk */
+		amc_proxy_cmd->cmd_timeout_jiffies = jiffies +
+			msecs_to_jiffies(amc_ctrl_ctxt->base->download_timeout_ms);
 		ret = amc_proxy_request_pdi_download(amc_proxy_cmd, &pdi_download_request);
 	}
 	break;
@@ -2085,8 +2093,10 @@ void abort_gcq_commands(struct amc_control_ctxt *amc_ctrl_ctxt)
  * Init setup & configuration for the AMC
  */
 int setup_amc(struct pci_dev		*dev,
+	      const struct ami_base	*base,
 	      struct amc_control_ctxt	**amc_ctrl_ctxt,
 	      endpoint_info_struct	ep_gcq,
+	      endpoint_info_struct	ep_gcq_payload,
 	      amc_event_callback	event_cb,
 	      void			*event_cb_data)
 {
@@ -2095,7 +2105,7 @@ int setup_amc(struct pci_dev		*dev,
 	const char *amc_log_thread_name = "amc logging";
 	struct amc_control_ctxt *amc_ctxt = NULL;
 
-	if (!dev || !amc_ctrl_ctxt)
+	if (!dev || !base || !amc_ctrl_ctxt)
 		return -EINVAL;
 
 	DEV_VDBG(dev, "Setting up AMC sGCQ");
@@ -2109,6 +2119,7 @@ int setup_amc(struct pci_dev		*dev,
 
 	amc_ctxt = *amc_ctrl_ctxt;
 	amc_ctxt->pcie_dev = dev;
+	amc_ctxt->base = base;
 	amc_ctxt->gcq_halted = true;
 	amc_ctxt->gcq_base_virt_addr = NULL;
 	amc_ctxt->gcq_payload_base_virt_addr = NULL;
@@ -2123,7 +2134,7 @@ int setup_amc(struct pci_dev		*dev,
 	sema_init(&amc_ctxt->gcq_data_page.sema, 1);
 
 	/* Map Endpoints */
-	ret = map_amc_endpoints(dev, amc_ctxt, ep_gcq);
+	ret = map_amc_endpoints(dev, amc_ctxt, ep_gcq, ep_gcq_payload);
 	if (ret)
 		goto fail;
 
@@ -2140,8 +2151,12 @@ int setup_amc(struct pci_dev		*dev,
 	amc_ctxt->gcq_consumer.ulSQSlotSize = AMC_PROXY_REQUEST_SIZE;
 	amc_ctxt->gcq_consumer.ulCQSlotSize = AMC_PROXY_RESPONSE_SIZE;
 
+	/* The driver polls the sGCQ, nothing handles its interrupt */
+	if (base->has_gcq_irq)
+		iowrite32(0, amc_ctxt->gcq_base_virt_addr + GCQ_IRQ_CTRL_OFFSET);
+
 	/* Init proxy and bind in callback */
-	ret = amc_proxy_init(0, &amc_ctxt->gcq_consumer);
+	ret = amc_proxy_init(0, &amc_ctxt->gcq_consumer, base);
 	if (ret) {
 		DEV_ERR(dev, "amc_proxy_init() failed %d", ret);
 		goto fail;
@@ -2225,8 +2240,8 @@ int setup_amc(struct pci_dev		*dev,
 			dev,
 			"Running in compatibility mode - most features will be unavailable!"
 			" Update your AMC to version %d.%d.",
-			AMI_VER_MAJOR,
-			AMI_VER_MINOR
+			base->amc_major,
+			base->amc_minor
 		);
 
 		/* Stop the logging thread if it's been created */
@@ -2299,6 +2314,7 @@ int start_amc_heartbeat(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_c
 int unset_amc(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_ctxt)
 {
 	int ret = SUCCESS;
+	int bar_num = 0;
 	struct pf_dev_struct *pf_dev = NULL;
 
 	if (!dev || !amc_ctrl_ctxt)
@@ -2327,15 +2343,18 @@ int unset_amc(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_ctxt)
 		if (ret)
 			DEV_ERR(dev, "Failed to close the amc proxy %d", ret);
 
+		/* Otherwise the payload is part of the sGCQ mapping */
+		if (pf_dev->endpoints->gcq_payload.found)
+			unmap_pci_io(dev, &amc_ctrl_ctxt->gcq_payload_base_virt_addr);
 		unmap_pci_io(dev, &amc_ctrl_ctxt->gcq_base_virt_addr);
 	}
 
 	/* Setup may have failed because somebody else owns the BAR */
-	if (amc_ctrl_ctxt->bar_requested) {
-		pci_release_region(dev, PCIE_BAR0);
-		pf_dev->pcie_config->header->bar[PCIE_BAR0].requested = false;
-		amc_ctrl_ctxt->bar_requested = false;
+	for_each_set_bit(bar_num, &amc_ctrl_ctxt->bars_requested, NUM_PCIE_BAR) {
+		pci_release_region(dev, bar_num);
+		pf_dev->pcie_config->header->bar[bar_num].requested = false;
 	}
+	amc_ctrl_ctxt->bars_requested = 0;
 
 	return ret;
 }

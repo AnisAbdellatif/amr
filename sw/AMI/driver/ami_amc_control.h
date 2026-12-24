@@ -12,6 +12,7 @@
 #include <linux/pci.h>
 
 #include "ami.h"
+#include "ami_base.h"
 #include "ami_pcie.h"
 #include "amc_proxy.h"
 
@@ -32,12 +33,6 @@
 #define AMC_LOG_PAGE_NUM	(1)
 #define AMC_LOG_ADDR_OFF	(0)
 #define AMC_DATA_ADDR_OFF	(AMC_LOG_PAGE_SIZE * AMC_LOG_PAGE_NUM)
-
-/*
- * RAM of the AMC for PDIs (HAL_RPU_MEMORY_BUFFER_BASE, 32 MiB to 128 MiB). It is
- * not part of the shared memory.
- */
-#define AMC_PDI_BUFFER_SIZE	(96 * 1024 * 1024)
 
 #define SENSOR_RSP_LEN		(4096)
 
@@ -486,24 +481,6 @@ struct fpt_header {
 };
 
 /**
- * struct fpt_partition - A single flash partition.
- * @type: Partition type
- * @base_addr: Partition base address
- * @size: Partition size
- * @pdi_md5: MD5 checksum of the pdi file
- * @pdi_size: Size of the pdi file
- * @flags: Partition flags
- */
-struct fpt_partition {
-	uint32_t type;
-	uint32_t base_addr;
-	uint32_t size;
-	uint8_t  pdi_md5[MD5_SIZE];
-	uint32_t pdi_size;
-	uint32_t flags;
-};
-
-/**
  * struct fpt_record - The flash partition table (FPT) record containing header and partitions.
  * @hdr: FPT header
  * @partition: List of partitions
@@ -594,79 +571,6 @@ struct sdr_repo {
 };
 
 /**
- * struct amc_ring_buffer - Stores ring buffer information - part of the partition table.
- * @ring_buf_off:    the offset of gcq ring buffer initialized by gcq server
- * @ring_buf_len:    the length of gcq ring buffer initialized by gcq server
- */
-struct amc_ring_buffer {
-	uint32_t	ring_buf_off;
-	uint32_t	ring_buf_len;
-};
-
-/**
- * struct amc_status - Stores AMC status information - part of the partition table.
- * @amc_status_off:     the offset of amc device status
- * @amc_status_len:     the length of amc device status
- */
-struct amc_status {
-	uint32_t	amc_status_off;
-	uint32_t	amc_status_len;
-};
-
-/**
- * struct amc_uuid - Stores AMC UUID information - part of the partition table.
- * @amc_uuid_off:     the offset of amc device status
- * @amc_uuid_len:     the length of amc device status
- */
-struct amc_uuid {
-	uint32_t	amc_uuid_off;
-	uint32_t	amc_uuid_len;
-};
-
-/**
- * struct amc_log_msg - Stores AMC logs and information - part of the partition table.
- * @log_msg_index:      the current index of ring buffer log
- * @log_msg_buf_off:    the offset of dbg log
- * @log_msg_buf_len:    the length of dbg log
- */
-struct amc_log_msg {
-	uint32_t	log_msg_index;
-	uint32_t	log_msg_buf_off;
-	uint32_t	log_msg_buf_len;
-};
-
-/**
- * struct amc_data - Stores AMC status information - part of the partition table.
- * @amc_data_start:     the offset of data buffer started
- * @amc_data_end:       the offset of data buffer ended
- */
-struct amc_data {
-	uint32_t	amc_data_start;
-	uint32_t	amc_data_end;
-};
-
-/**
- * struct amc_shared_mem - sGCQ memory partition table, should be positioned at shared memory offset 0,
- *     and initialized by AMC software on RPU device.
- * We use the memory partition table for sharing info between host and RPU.
- * Including:
- * @amc_magic_no:       magic number.
- * @amc_ring_buf:       ring buffer struct.
- * @amc_status:         amc status struct.
- * @amc_uuid:           amc uuid struct.
- * @amc_log_msg:        amc log struct.
- * @amc_data:           amc data struct.
- */
-struct amc_shared_mem {
-	uint32_t		amc_magic_no;
-	struct amc_ring_buffer	ring_buf;
-	struct amc_status	status;
-	struct amc_uuid		uuid;
-	struct amc_log_msg	log_msg;
-	struct amc_data		data;
-};
-
-/**
  * struct amc_version - stores AMC version information
  * @ver_major: Major version number.
  * @ver_minor: Minor version number.
@@ -685,10 +589,11 @@ struct amc_version {
 /**
  * struct amc_control_ctxt - context for the AMC.
  * @pcie_dev: the physical function
+ * @base: the base design of the card
  * @gcq_base_virt_addr: the virtual sq base address
  * @gcq_payload_base_virt_addr: payload virtual base address
  * @gcq_ring_buf_base_virt_addr: the ring buffer virtual address
- * @bar_requested: the BAR of the sGCQ was requested by this context
+ * @bars_requested: bit mask of the BARs which were requested by this context
  * @gcq_payload_len: number of bytes mapped at the payload base address
  * @amc_shared_mem: the shared memory base address
  * @gcq_consumer: handle to the sGCQ consumer
@@ -712,10 +617,11 @@ struct amc_version {
  */
 struct amc_control_ctxt {
 	struct pci_dev		*pcie_dev;
+	const struct ami_base	*base;
 	void __iomem		*gcq_base_virt_addr;
 	void __iomem		*gcq_payload_base_virt_addr;
 	void __iomem		*gcq_ring_buf_base_virt_addr;
-	bool			bar_requested;
+	unsigned long		bars_requested;
 	uint64_t		gcq_payload_len;
 	struct amc_shared_mem	amc_shared_mem;
 	GCQCfg			gcq_consumer;
@@ -809,15 +715,20 @@ void abort_gcq_commands(struct amc_control_ctxt *amc_ctrl_ctxt);
 /**
  * setup_amc() - Init setup & configuration for the AMC.
  * @dev: the pci device.
+ * @base: The base design of the card.
  * @amc_ctrl_ctxt: Pointer to top level AMC data struct.
  * @ep_gcq: The mgmt endpoint info.
+ * @ep_gcq_payload: The payload endpoint info. If it isn't found, the payload
+ *   is in the mgmt endpoint behind the sGCQ registers.
  * @event_cb: Callback to be invoked when event occurs.
  * @event_cb_data: Private data to be passed into the event callback.
  *
  * Return: 0 or negative error code.
  */
-int setup_amc(struct pci_dev *dev, struct amc_control_ctxt **amc_ctrl_ctxt,
+int setup_amc(struct pci_dev *dev, const struct ami_base *base,
+	struct amc_control_ctxt **amc_ctrl_ctxt,
 	endpoint_info_struct ep_gcq,
+	endpoint_info_struct ep_gcq_payload,
 	amc_event_callback event_cb, void *event_cb_data);
 
 /**

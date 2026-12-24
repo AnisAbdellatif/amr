@@ -309,6 +309,14 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
+		if (!pf_dev->base->has_live_pdi &&
+		    ((data.partition == PDI_PROGRAM_MAGIC) ||
+		     (data.partition == PDI_APU_PROGRAM_MAGIC) ||
+		     (data.partition == PDI_RPU_PROGRAM_MAGIC))) {
+			ret = -EOPNOTSUPP;
+			goto done;
+		}
+
 		if (data.efd >= 0) {
 			efd_ctx = eventfd_ctx_fdget(data.efd);
 
@@ -637,6 +645,11 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	{
 		/* `arg` is a pointer to `struct ami_ioc_fpt_partition_value` */
 		struct ami_ioc_fpt_partition_value data = { 0 };
+
+		if (!pf_dev->base->has_set_fpt) {
+			ret = -EOPNOTSUPP;
+			goto done;
+		}
 
 		if (copy_from_user(&data, (struct ami_ioc_fpt_partition_value*)arg, sizeof(data))) {
 			ret = -EFAULT;

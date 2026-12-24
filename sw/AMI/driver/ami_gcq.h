@@ -43,15 +43,6 @@ do { if (x) break;                                                              
 /******************************************************************************/
 
 
-typedef struct
-{
-	uint8_t ucVerMajor;
-	uint8_t ucVerMinor;
-	uint8_t ucVerPatch;
-
-} GCQVersion;
-
-
 /******************************************************************************/
 /* Enums                                                                      */
 /******************************************************************************/
@@ -104,14 +95,6 @@ typedef struct GCQCfg
 /*****************************************************************************/
 /* Public Functions                                                          */
 /*****************************************************************************/
-
-/**
- * @brief    Gets version information from gcq_version.h
- *
- * @return   OK                  Version set successfully
- *           ERROR               Version not set successfully
- */
-int gcq_get_version(GCQVersion *pxVersion);
 
 /**
  * @brief   initialisation function for sGCQ interfaces (generic across all sGCQ interfaces)

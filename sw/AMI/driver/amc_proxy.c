@@ -229,50 +229,6 @@ struct amc_proxy_cmd_req_sensor_payload {
 };
 
 /**
- * struct amc_proxy_cmd_data_payload: data request payload command
- *
- * @address: data that needs to be transferred
- * @size: data size
- * @remain_size: the remaining size
- * @src_partition: partition to copy from (applicable only to copy operation)
- * @dest_partition: partition to copy to (applicable only to copy operation)
- * @partition_sel: partition number to flash (also used for boot select)
- * @update_fpt: 1 to indicate that the image contains an FPT
- * @boot_device: target boot device (used for fpt and download operation)
- * @src_device: boot device to copy from (applicable only to copy operation)
- * @dest_device: boot device to copy to (applicable only to copy operation)
- * @program_apu_pdi: 1 to indicate a live APU-targeted PDI load
- * @program_rpu_pdi: 1 to indicate a live RPU-targeted PDI load
- * @partition_resvd: reserved for future use
- * @last_chunk: 1 to indicate that this is the last data chunk
- * @chunk: current chunk (used only for download operation)
- * @chunk_size: chunk size in KB (used for download operation)
- * @pdi_md5: MD5 checksum of the PDI file (16 bytes)
- * @pdi_size: Size of the PDI file in bytes
- */
-struct amc_proxy_cmd_data_payload {
-	uint64_t address;
-	uint32_t size;
-	uint32_t remain_size;
-	uint32_t src_partition:4;
-	uint32_t dest_partition:4;
-	uint32_t partition_sel:4;
-	uint32_t update_fpt:1;
-	uint32_t program_pdi:1;
-	uint32_t boot_device:1;
-	uint32_t src_device:1;
-	uint32_t dest_device:1;
-	uint32_t program_apu_pdi:1;
-	uint32_t program_rpu_pdi:1;
-	uint32_t partition_resvd:13;
-	uint16_t last_chunk:1;
-	uint16_t chunk:15;
-	uint32_t chunk_size;
-	uint8_t  pdi_md5[MD5_SIZE];
-	uint32_t pdi_size;
-};
-
-/**
  * struct amc_proxy_cmd_eeprom_payload: eeprom request payload command
  *
  * @address: data that needs to be transferred
@@ -349,7 +305,7 @@ struct amc_proxy_cmd_heartbeat_payload {
  *
  * @hdr: request command header
  * @sensor_payload: the sensor payload
- * @pdi_payload: the pdi download payload (also used for boot select)
+ * @data_payload: the pdi download, boot select or partition copy payload
  * @heartbeat_payload: the heartbeat request payload
  * @eeprom_payload: the eeprom read/write request payload
  * @module_payload: the module read/write request payload
@@ -360,7 +316,7 @@ struct amc_proxy_cmd_request {
 	struct amc_proxy_cmd_request_hdr hdr;
 	union {
 		struct amc_proxy_cmd_req_sensor_payload sensor_payload;
-		struct amc_proxy_cmd_data_payload pdi_payload;
+		uint8_t data_payload[AMI_DATA_PAYLOAD_MAX];
 		struct amc_proxy_cmd_heartbeat_payload heartbeat_payload;
 		struct amc_proxy_cmd_eeprom_payload eeprom_payload;
 		struct amc_proxy_cmd_module_payload module_payload;
@@ -484,6 +440,7 @@ struct amc_proxy_cmd_response {
  * struct amc_proxy_instance - internal proxy instance
  *
  * @gcq_handle: handle to the GCQ
+ * @base: base design of the card
  * @proxy_id: unique proxy id
  * @event_cb: the event callback to be invoked when event generated
  * @lock: lock to protect access to internal lists
@@ -494,6 +451,7 @@ struct amc_proxy_cmd_response {
  */
 struct amc_proxy_instance {
 	GCQCfg                     *gcq_handle;
+	const struct ami_base       *base;
 	uint8_t                     proxy_id;
 	amc_proxy_event_callback    *event_cb;
 	struct mutex                lock;
@@ -655,10 +613,12 @@ static int submit_cmd(struct amc_proxy_instance *inst,
 			struct amc_proxy_cmd_struct *cmd,
 			struct amc_proxy_cmd_request *request)
 {
+	/* Every command has the length of a data request */
+	uint32_t len = sizeof(request->hdr) + inst->base->data_payload_len;
 	int ret = 0;
 
 	mutex_lock(&inst->lock);
-	ret = gcq_write(inst->gcq_handle, (uint8_t*)request, sizeof(*request), 0);
+	ret = gcq_write(inst->gcq_handle, (uint8_t*)request, len, 0);
 	if (ret == GCQ_ERRORS_NONE) {
 		list_add_tail(&cmd->cmd_list, &inst->submitted_cmds);
 		ret = 0;
@@ -670,6 +630,30 @@ static int submit_cmd(struct amc_proxy_instance *inst,
 	mutex_unlock(&inst->lock);
 
 	return ret;
+}
+
+/**
+ * submit_data_cmd() - add the data payload to a request and send it
+ * @inst: the proxy instance
+ * @cmd: the proxy command
+ * @request: the request to send, only the count is missing in the header
+ * @payload: the fields of the payload
+ *
+ * Return: 0 or negative error code. On error the command is not in the list.
+ */
+static int submit_data_cmd(struct amc_proxy_instance *inst,
+	struct amc_proxy_cmd_struct *cmd,
+	struct amc_proxy_cmd_request *request,
+	const struct ami_data_payload *payload)
+{
+	int ret = ami_base_encode_payload(inst->base, payload,
+		request->data_payload, sizeof(request->data_payload));
+
+	if (ret < 0)
+		return ret;
+
+	request->hdr.count = ret;
+	return submit_cmd(inst, cmd, request);
 }
 
 /**
@@ -833,11 +817,11 @@ static struct amc_proxy_list_entry * find_matching_gcq_proxy_instance(const GCQC
  * Initialise the AMC proxy layer, creating resources and opening
  * a handle to the gcq
  */
-int amc_proxy_init(uint8_t proxy_id, GCQCfg *gcq_handle)
+int amc_proxy_init(uint8_t proxy_id, GCQCfg *gcq_handle, const struct ami_base *base)
 {
 	int ret = 0;
 
-	if (!gcq_handle) {
+	if (!gcq_handle || !base) {
 		return -EINVAL;
 	}
 
@@ -856,6 +840,7 @@ int amc_proxy_init(uint8_t proxy_id, GCQCfg *gcq_handle)
 			return -ENOMEM;
 		}
 		amc_proxy_entry->inst.gcq_handle = gcq_handle;
+		amc_proxy_entry->inst.base = base;
 		amc_proxy_entry->inst.proxy_id = proxy_id;
 		amc_proxy_entry->inst.response_thread_created = false;
 
@@ -1108,37 +1093,35 @@ int amc_proxy_request_pdi_download(struct amc_proxy_cmd_struct *cmd,
 	if (amc_ctxt && amc_ctxt->inst.initialised) {
 
 		struct amc_proxy_cmd_request request_cmd_entry = {{{{0}}}};
+		struct ami_data_payload payload = { 0 };
 		struct amc_proxy_cmd_request_hdr *request_hdr = NULL;
 		request_hdr = &request_cmd_entry.hdr;
 		request_hdr->state = AMC_PROXY_REQUEST_CMD_NEW;
 		request_hdr->opcode = AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD;
-		request_hdr->count = sizeof(request_cmd_entry.pdi_payload);
 		request_hdr->cid = cmd->cmd_cid;
 
-		request_cmd_entry.pdi_payload.address = pdi_download->address;
-		request_cmd_entry.pdi_payload.size = pdi_download->length;
-		request_cmd_entry.pdi_payload.remain_size = 0;
-		request_cmd_entry.pdi_payload.boot_device = pdi_download->boot_device;
-		request_cmd_entry.pdi_payload.last_chunk = pdi_download->last_chunk;
-		request_cmd_entry.pdi_payload.chunk = pdi_download->chunk;
-		request_cmd_entry.pdi_payload.chunk_size = pdi_download->chunk_size;
-		memcpy(&request_cmd_entry.pdi_payload.pdi_md5,
-			&pdi_download->pdi_md5, sizeof(pdi_download->pdi_md5));
-		request_cmd_entry.pdi_payload.pdi_size = pdi_download->pdi_size;
+		payload.address = pdi_download->address;
+		payload.size = pdi_download->length;
+		payload.boot_device = pdi_download->boot_device;
+		payload.last_chunk = pdi_download->last_chunk;
+		payload.chunk = pdi_download->chunk;
+		payload.chunk_size = pdi_download->chunk_size;
+		memcpy(payload.pdi_md5, pdi_download->pdi_md5, sizeof(payload.pdi_md5));
+		payload.pdi_size = pdi_download->pdi_size;
 
 		if (pdi_download->partition == FPT_UPDATE_MAGIC) {
-			request_cmd_entry.pdi_payload.update_fpt = 1;
+			payload.update_fpt = true;
 		} else if (pdi_download->partition == PDI_PROGRAM_MAGIC) {
-			request_cmd_entry.pdi_payload.program_pdi = 1;
+			payload.program_pdi = true;
 		} else if (pdi_download->partition == PDI_APU_PROGRAM_MAGIC) {
-			request_cmd_entry.pdi_payload.program_apu_pdi = 1;
+			payload.program_apu_pdi = true;
 		} else if (pdi_download->partition == PDI_RPU_PROGRAM_MAGIC) {
-			request_cmd_entry.pdi_payload.program_rpu_pdi = 1;
+			payload.program_rpu_pdi = true;
 		} else {
-			request_cmd_entry.pdi_payload.partition_sel = pdi_download->partition;
+			payload.partition = pdi_download->partition;
 		}
 
-		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
+		ret = submit_data_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry, &payload);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;
@@ -1162,17 +1145,17 @@ int amc_proxy_request_device_boot(struct amc_proxy_cmd_struct *cmd,
 	if (amc_ctxt && amc_ctxt->inst.initialised) {
 
 		struct amc_proxy_cmd_request request_cmd_entry = {{{{0}}}};
+		struct ami_data_payload payload = { 0 };
 		struct amc_proxy_cmd_request_hdr *request_hdr = NULL;
 		request_hdr = &request_cmd_entry.hdr;
 		request_hdr->state = AMC_PROXY_REQUEST_CMD_NEW;
 		request_hdr->opcode = AMC_PROXY_CMD_OPCODE_DEVICE_BOOT;
-		request_hdr->count = sizeof(request_cmd_entry.pdi_payload);
 		request_hdr->cid = cmd->cmd_cid;
 
 		/* Only set the partition */
-		request_cmd_entry.pdi_payload.partition_sel = device_boot->partition;
+		payload.partition = device_boot->partition;
 
-		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
+		ret = submit_data_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry, &payload);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;
@@ -1196,21 +1179,21 @@ int amc_proxy_request_partition_copy(struct amc_proxy_cmd_struct *cmd,
 	if (amc_ctxt && amc_ctxt->inst.initialised) {
 
 		struct amc_proxy_cmd_request request_cmd_entry = {{{{0}}}};
+		struct ami_data_payload payload = { 0 };
 		struct amc_proxy_cmd_request_hdr *request_hdr = NULL;
 		request_hdr = &request_cmd_entry.hdr;
 		request_hdr->state = AMC_PROXY_REQUEST_CMD_NEW;
 		request_hdr->opcode = AMC_PROXY_CMD_OPCODE_PARTITION_COPY;
-		request_hdr->count = sizeof(request_cmd_entry.pdi_payload);
 		request_hdr->cid = cmd->cmd_cid;
 
-		request_cmd_entry.pdi_payload.src_device = partition_copy->src_device;
-		request_cmd_entry.pdi_payload.src_partition = partition_copy->src_part;
-		request_cmd_entry.pdi_payload.dest_device = partition_copy->dest_device;
-		request_cmd_entry.pdi_payload.dest_partition = partition_copy->dest_part;
-		request_cmd_entry.pdi_payload.address = partition_copy->address;
-		request_cmd_entry.pdi_payload.size = partition_copy->length;
+		payload.src_device = partition_copy->src_device;
+		payload.src_partition = partition_copy->src_part;
+		payload.dest_device = partition_copy->dest_device;
+		payload.dest_partition = partition_copy->dest_part;
+		payload.address = partition_copy->address;
+		payload.size = partition_copy->length;
 
-		ret = submit_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry);
+		ret = submit_data_cmd(&amc_ctxt->inst, cmd, &request_cmd_entry, &payload);
 	}
 	mutex_unlock(&amc_proxy_list_lock);
 	return ret;

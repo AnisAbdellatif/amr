@@ -347,10 +347,11 @@ struct amc_proxy_cmd_struct {
  *
  * @proxy_id: unique id to the proxy layer
  * @gcq_handle: handle to the fw interface
+ * @base: base design of the card, decides the format of the requests
  *
  * Return: The errno return code
  */
-int amc_proxy_init(uint8_t proxy_id, GCQCfg *gcq_handle);
+int amc_proxy_init(uint8_t proxy_id, GCQCfg *gcq_handle, const struct ami_base *base);
 
 /**
  * amc_proxy_bind_callback() - Bind in the an event callback

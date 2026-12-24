@@ -17,12 +17,8 @@
 #include "ami_sensor.h"
 #include "ami_pcie.h"
 
-/* For invalidating the first PDI chunk in case the download fails */
+/* For invalidating the PDI in case the download fails */
 #define INVALID_BOOT_TAG	(0xFFFFFFFF)
-#define BOOT_TAG_OFFSET		(0x14)  /* Same as HAL_APC_PDI_BIT_MASK in the AMC */
-/* An FPT image is the table (header + 3 entries, 128K each) followed by the PDI of partition 0 */
-#define FPT_BOOT_TAG_OFFSET	(0x80000 + BOOT_TAG_OFFSET)
-#define BOOT_TAG_CHUNK		(0)
 
 
 /**
@@ -49,13 +45,18 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 	uint8_t  part = 0;
 	uint32_t bytes_written = 0;
 	uint32_t bytes_to_write = 0;
+	uint32_t chunk_bytes = 0;
+	uint32_t num_chunks = 0;
+	uint32_t tag_chunk = 0;
+	uint32_t tag_offset = 0;
 	bool rewrite_boot_tag = false;
-	/* Round up the total number of chunks */
-	uint16_t num_chunks = (size + ((PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER) - 1)) /
-		(PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER);
 
 	if (!size || !amc_ctrl_ctxt || !buf || (boot_device > MAX_DEVICE))
 		return -EINVAL;
+
+	/* Round up the total number of chunks */
+	chunk_bytes = amc_ctrl_ctxt->base->pdi_chunk_bytes;
+	num_chunks = (size - 1) / chunk_bytes + 1;
 
 	if (partition == FPT_UPDATE_MAGIC) {
 		part = FPT_UPDATE_FLAG;
@@ -86,19 +87,21 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 		memset(amc_ctrl_ctxt->pdi_md5, 0, sizeof(amc_ctrl_ctxt->pdi_md5));
 	amc_ctrl_ctxt->pdi_size = pdi_size;
 
+	ami_base_boot_tag(amc_ctrl_ctxt->base, part == FPT_UPDATE_FLAG, &tag_chunk, &tag_offset);
+
 	while (bytes_written < size) {
-		if ((PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER) > (size - bytes_written))
+		if (chunk_bytes > (size - bytes_written))
 			bytes_to_write = (size - bytes_written);
 		else
-			bytes_to_write = (PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER);
+			bytes_to_write = chunk_bytes;
 
 		/*
 		 * Don't invalidate the boot tag if we're loading a live PDI
-		 * or if there is only a single chunk.
+		 * or if its chunk is the last one anyway.
 		 */
-		if ((num_chunks == 1) || (part == PDI_PROGRAM_FLAG) ||
-			(part == PDI_APU_PROGRAM_FLAG) || (part == PDI_RPU_PROGRAM_FLAG) ||
-			((num_chunks > 1) && (chunk != BOOT_TAG_CHUNK))) {
+		if ((chunk != tag_chunk) || (chunk == (num_chunks - 1)) ||
+			(part == PDI_PROGRAM_FLAG) ||
+			(part == PDI_APU_PROGRAM_FLAG) || (part == PDI_RPU_PROGRAM_FLAG)) {
 			/*
 			* This will copy the bitstream buffer into shared memory and submit
 			* the sGCQ command. Using `flags` to pass in partition and chunk numbers.
@@ -117,9 +120,8 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 					eventfd_signal(efd_ctx, bytes_to_write);
 				#endif
 		} else {
-			/* The first chunk is a full chunk, so the tag is within `buf` */
-			uint32_t *boot_tag = (uint32_t*)&buf[
-				(part == FPT_UPDATE_FLAG) ? FPT_BOOT_TAG_OFFSET : BOOT_TAG_OFFSET];
+			/* This isn't the last chunk but a full one, so the tag is within `buf` */
+			uint32_t *boot_tag = (uint32_t*)&buf[bytes_written + tag_offset];
 			uint32_t valid_boot_tag = *boot_tag;
 
 			AMI_VDBG(
@@ -128,15 +130,15 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 			);
 
 			/*
-			 * If there's more than one chunk we must invalidate the boot
-			 * tag and write the first chunk last. Send the whole chunk:
+			 * If there are chunks behind it we must invalidate the boot
+			 * tag and write this chunk again as last. Send the whole chunk:
 			 * the AMC programs full flash pages, so a shorter write would
 			 * also program stale data from the shared memory.
 			 */
 			*boot_tag = INVALID_BOOT_TAG;
 			ret = submit_gcq_command(amc_ctrl_ctxt, GCQ_SUBMIT_CMD_DOWNLOAD_PDI,
-				MK_PDI_FLAGS(boot_device, part, BOOT_TAG_CHUNK, false),
-				buf, bytes_to_write);
+				MK_PDI_FLAGS(boot_device, part, chunk, false),
+				&buf[bytes_written], bytes_to_write);
 			*boot_tag = valid_boot_tag;
 
 			/*
@@ -160,26 +162,27 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 		bytes_written += bytes_to_write;
 	}
 
-	/* Check if we need to re-write the first chunk */
+	/* Check if we need to re-write the chunk with the boot tag */
 	if (!ret && rewrite_boot_tag) {
 		AMI_VDBG(
 			amc_ctrl_ctxt,
-			"Rewriting first chunk"
+			"Rewriting chunk %d",
+			tag_chunk
 		);
 
 		/*
-		 * If there's more than one chunk, the first chunk is guaranteed
+		 * There are more chunks behind it, so this chunk is guaranteed
 		 * to have the full chunk size.
 		 */
 		ret = submit_gcq_command(amc_ctrl_ctxt, GCQ_SUBMIT_CMD_DOWNLOAD_PDI,
-			MK_PDI_FLAGS(boot_device, partition, BOOT_TAG_CHUNK, true),
-			buf, (PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER));
+			MK_PDI_FLAGS(boot_device, partition, tag_chunk, true),
+			&buf[tag_chunk * chunk_bytes], chunk_bytes);
 
 		if (!ret && efd_ctx) {
 			#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,8,0)
 				eventfd_signal(efd_ctx);
 			#else
-				eventfd_signal(efd_ctx, (PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER));
+				eventfd_signal(efd_ctx, chunk_bytes);
 			#endif
 		}
 	}

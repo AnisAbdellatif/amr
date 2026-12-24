@@ -43,7 +43,6 @@
 
 /* Limits the length of the ami_debug_enabled input*/
 #define AMI_DEBUG_INPUT_LIMIT	(2)
-#define AMI_NUM_EMPTY_SDR		(2)
 
 /*
  * Sensor discovery immediately following a POR/hot-reset (e.g. triggered by
@@ -392,15 +391,46 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	if (ret)
 		goto delete_data;
 
+	/*
+	 * AVED and AMR cards have the same PCI ID but need other registers and
+	 * commands, and a wrong command may write to the wrong flash device. So
+	 * find out which one this is before any BAR is touched.
+	 */
+	pf_dev->base = ami_base_detect(pci_resource_len(dev, 0));
+	if (!pf_dev->base) {
+		DEV_ERR(dev,
+			"Unknown base design: BAR0 has 0x%llx bytes, expected 0x10000000 (AVED) or 0x800000 (AMR)",
+			(uint64_t)pci_resource_len(dev, 0));
+		ret = -ENODEV;
+		goto delete_data;
+	}
+	DEV_INFO(dev, "Base design: %s", pf_dev->base->name);
+
 	/* Setting PCIE Config */
 	ret = write_pcie_configuration(dev);
 	if (ret)
 		goto delete_data;
 
 	/* Read vendor specific information */
-	ret = read_vsec(dev, &pf_dev->endpoints);
+	ret = read_vsec(dev, pf_dev->base, &pf_dev->endpoints);
 	if (ret)
 		goto delete_data;
+
+	/*
+	 * The identify command in setup_amc() enables the hot reload, so a GPIO
+	 * which is still set would reboot the card. This must come after
+	 * read_vsec(), because other cards don't have this register.
+	 */
+	if (pf_dev->base->has_gpio_reset && (pf_dev->pcie_function_num == 0)) {
+		uint32_t gpio_reset = 0;
+
+		ret = write_pcie_bar(dev, PCI_GPIO_RESET_BAR, PCI_GPIO_RESET_OFFSET,
+				     1, &gpio_reset);
+		if (ret) {
+			DEV_ERR(dev, "Failed to clear the reset GPIO: %d", ret);
+			goto delete_data;
+		}
+	}
 
 	/* AMC Setup */
 	/*
@@ -408,8 +438,10 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	 * continue with the probe function as normal.
 	 */
 	ret = setup_amc(dev,
+			pf_dev->base,
 			&pf_dev->amc_ctrl_ctxt,
 			pf_dev->endpoints->gcq,
+			pf_dev->endpoints->gcq_payload,
 			amc_event_cb,
 			(void*)dev);
 	if (ret) {
@@ -420,7 +452,8 @@ static int create_pf_dev_data(struct pci_dev *dev)
 			pf_dev->state = PF_DEV_STATE_COMPAT;
 
 		/* The AMC has announced itself, the UUID is in place */
-		read_logic_uuid(dev, pf_dev->endpoints, pf_dev->amc_ctrl_ctxt);
+		if (!pf_dev->endpoints->uuid_rom.found)
+			read_logic_uuid(dev, pf_dev->endpoints, pf_dev->amc_ctrl_ctxt);
 	}
 
 	/*
@@ -495,7 +528,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 
 	/* The user may open the device file as soon as it is created. */
 	if (pf_dev->state == PF_DEV_STATE_INIT) {
-		if (empty_sdr_count > AMI_NUM_EMPTY_SDR)
+		if (empty_sdr_count > pf_dev->base->max_empty_sdr)
 			pf_dev->state = PF_DEV_STATE_MISSING_INFO;
 		else
 			pf_dev->state = PF_DEV_STATE_READY;

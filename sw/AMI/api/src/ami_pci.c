@@ -132,8 +132,8 @@ bool ami_pci_parse(const char *str, struct ami_pci_addr *addr)
 
 	/* a second colon: the first field is the domain */
 	if (strchr(c + 1, ':')) {
-		if (c - str < 4 || c - str > 8 || sscanf(str, "%8x:", &domain) != 1 ||
-		    domain == AMI_PCI_DOMAIN_ANY)
+		if (c - str < 4 || sscanf(str, "%8x%n", &domain, &len) != 1 ||
+		    str + len != c || domain == AMI_PCI_DOMAIN_ANY)
 			return false;
 		bdf = c + 1;
 	}

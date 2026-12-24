@@ -154,12 +154,14 @@ static void copy_bdinfo_field(struct field_info *field, const uint8_t *sdr_buf,
  * parse_sdr() - Parse an SDR from the raw byte buffer.
  * @amc_ctrl_ctxt: Pointer to top level AMC struct.
  * @sdr_buf: Raw data buffer, including header.
+ * @len: Length of the reply in @sdr_buf; SDR_PARSE_SLACK bytes must follow it.
  * @repo: Pointer to sdr_repo struct to be populated.
  *
  * Return: 0 or negative error code.
  */
 static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	      uint8_t			*sdr_buf,
+	      int			len,
 	      struct sdr_repo	*repo) /* TODO: Test with board info SDR */
 {
 	int i = 0;
@@ -201,6 +203,9 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 					return -ENOMEM;
 
 				for (i = 0; i < repo->fpt.hdr_primary.num_entries; i++) {
+					if (buf_index > len)
+						return -EILSEQ;
+
 					/* type */
 					memcpy(&repo->fpt.partition_primary[i].type,
 						&sdr_buf[buf_index],
@@ -250,6 +255,9 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 					return -ENOMEM;
 
 				for (i = 0; i < repo->fpt.hdr_secondary.num_entries; i++) {
+					if (buf_index > len)
+						return -EILSEQ;
+
 					/* type */
 					memcpy(&repo->fpt.partition_secondary[i].type,
 						&sdr_buf[buf_index],
@@ -371,6 +379,9 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 			for (i = 0; i < repo->num_records; i++) {
 				uint8_t value_wire_len = 0;
 
+				if (buf_index > len)
+					return -EILSEQ;
+
 				rec = repo->records + i;
 
 				rec->id = sdr_buf[buf_index++];
@@ -482,8 +493,9 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	}
 
 	/* Verify End of Repo (EoR) */
-	if (((sdr_buf[buf_index] << 16) | (sdr_buf[buf_index + 1] << 8) |
-	     (sdr_buf[buf_index + 2])) != SDR_EOR)
+	if ((buf_index + 3 > len) ||
+	    (((sdr_buf[buf_index] << 16) | (sdr_buf[buf_index + 1] << 8) |
+	     (sdr_buf[buf_index + 2])) != SDR_EOR))
 		return -EILSEQ;  /* Illegal byte sequence */
 
 	return ret;
@@ -494,6 +506,12 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
  * checks the size against a hardcoded value (512).
  */
 #define SDR_RESP_LEN 4096
+/*
+ * Lengths inside the reply come from the card. parse_sdr() checks its position
+ * once per record, so leave more room than one record (or all board info
+ * fields past the checks) can take.
+ */
+#define SDR_PARSE_SLACK 1024
 /**
  * get_sdr() - Perform the GET_SDR API call.
  * @amc_ctrl_ctxt: The top level AMC struct instance.
@@ -518,7 +536,7 @@ static int get_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 
 	/* TODO: Get the SDR size. */
 
-	sdr_raw_buf = kvzalloc(SDR_RESP_LEN, GFP_KERNEL);
+	sdr_raw_buf = kvzalloc(SDR_RESP_LEN + SDR_PARSE_SLACK, GFP_KERNEL);
 	if (!sdr_raw_buf) {
 		AMI_ERR(amc_ctrl_ctxt, "Failed to allocate memory buffer for sdr_raw_buf");
 		ret = -ENOMEM;
@@ -556,7 +574,8 @@ static int get_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	}
 
 	/* Parse records */
-	ret = parse_sdr(amc_ctrl_ctxt, sdr_raw_buf + 1, repo);  /* +1 to omit completion code */
+	/* +1 to omit completion code */
+	ret = parse_sdr(amc_ctrl_ctxt, sdr_raw_buf + 1, SDR_RESP_LEN - 1, repo);
 
 done:
 	if (sdr_raw_buf)

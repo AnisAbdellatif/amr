@@ -796,6 +796,19 @@ int setup_amc(struct pci_dev *dev, struct amc_control_ctxt **amc_ctrl_ctxt,
 	amc_event_callback event_cb, void *event_cb_data);
 
 /**
+ * start_amc_heartbeat() - Start the heartbeat thread.
+ * @dev: the pci device.
+ * @amc_ctrl_ctxt: Pointer to top level AMC data struct.
+ *
+ * Call this when the slow part of the device setup is done. While the AMC
+ * is busy with other requests, heartbeats may time out. Does nothing in
+ * compatibility mode.
+ *
+ * Return: 0 or negative error code.
+ */
+int start_amc_heartbeat(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_ctxt);
+
+/**
  * unset_amc() - Stop the service, close proxy and tidy up PCI
  * @dev: the pci device.
  * @amc_ctrl_ctxt: Pointer to top level AMC data struct.

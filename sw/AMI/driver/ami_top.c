@@ -357,6 +357,15 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	}
 
 	/*
+	 * If the heartbeat can't be started, the AMC is not monitored, so don't
+	 * use it. The context stays: the hwmon device may already be in use.
+	 */
+	if (pf_dev->amc_ctrl_ctxt && start_amc_heartbeat(dev, pf_dev->amc_ctrl_ctxt)) {
+		stop_gcq_services(pf_dev->amc_ctrl_ctxt);
+		pf_dev->state = PF_DEV_STATE_NO_AMC;
+	}
+
+	/*
 	 * Create extra sysfs attributes.
 	 * COMPAT MODE: sysfs allowed.
 	 */

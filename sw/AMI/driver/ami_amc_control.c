@@ -1980,7 +1980,6 @@ int setup_amc(struct pci_dev		*dev,
 {
 	int ret = 0;
 	char *version_buf = NULL;
-	const char *amc_hb_thread_name = "amc heartbeat";
 	const char *amc_log_thread_name = "amc logging";
 	struct amc_control_ctxt *amc_ctxt = NULL;
 
@@ -2003,6 +2002,8 @@ int setup_amc(struct pci_dev		*dev,
 	amc_ctxt->gcq_payload_base_virt_addr = NULL;
 	amc_ctxt->heartbeat_thread_created = false;
 	amc_ctxt->logging_thread_created = false;
+	amc_ctxt->event_cb = event_cb;
+	amc_ctxt->event_cb_data = event_cb_data;
 
 	mutex_init(&amc_ctxt->lock);
 	mutex_init(&amc_ctxt->gcq_cmd_lock);
@@ -2126,33 +2127,6 @@ int setup_amc(struct pci_dev		*dev,
 		}
 	}
 
-	/*
-	 * COMPAT MODE: heartbeat disabled, logging disabled.
-	 * When the AMC version does not match the current AMI version, we run
-	 * in compatibility mode - this disables most driver features,
-	 * including the heartbeat and logging threads.
-	 */
-	if (!amc_ctxt->compat_mode) {
-		/* Spawn the heartbeat thread once version is verified */
-		amc_ctxt->event_cb = event_cb;
-		amc_ctxt->event_cb_data = event_cb_data;
-		amc_ctxt->heartbeat_thread = kthread_create(
-			heartbeat_health_thread,
-			*amc_ctrl_ctxt,
-			amc_hb_thread_name
-		);
-
-		if (IS_ERR(amc_ctxt->heartbeat_thread)) {
-			DEV_ERR(dev, "Unable to create the %s thread", amc_hb_thread_name);
-			ret = PTR_ERR(amc_ctxt->heartbeat_thread);
-			goto fail;
-		} else {
-			DEV_VDBG(dev, "Successfully created %s hearbeat thread", amc_hb_thread_name);
-			amc_ctxt->heartbeat_thread_created = true;
-			wake_up_process(amc_ctxt->heartbeat_thread);
-		}
-	}
-
 	if (ret)
 		goto fail;
 
@@ -2168,6 +2142,43 @@ fail:
 	DEV_ERR(dev, "Failed to setup AMC sGCQ");
 
 	return ret;
+}
+
+/*
+ * Start the heartbeat thread
+ */
+int start_amc_heartbeat(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_ctxt)
+{
+	const char *amc_hb_thread_name = "amc heartbeat";
+
+	if (!dev || !amc_ctrl_ctxt)
+		return -EINVAL;
+
+	/*
+	 * COMPAT MODE: heartbeat disabled, logging disabled.
+	 * When the AMC version does not match the current AMI version, we run
+	 * in compatibility mode - this disables most driver features,
+	 * including the heartbeat and logging threads.
+	 */
+	if (amc_ctrl_ctxt->compat_mode)
+		return SUCCESS;
+
+	amc_ctrl_ctxt->heartbeat_thread = kthread_create(
+		heartbeat_health_thread,
+		amc_ctrl_ctxt,
+		amc_hb_thread_name
+	);
+
+	if (IS_ERR(amc_ctrl_ctxt->heartbeat_thread)) {
+		DEV_ERR(dev, "Unable to create the %s thread", amc_hb_thread_name);
+		return PTR_ERR(amc_ctrl_ctxt->heartbeat_thread);
+	}
+
+	DEV_VDBG(dev, "Successfully created %s thread", amc_hb_thread_name);
+	amc_ctrl_ctxt->heartbeat_thread_created = true;
+	wake_up_process(amc_ctrl_ctxt->heartbeat_thread);
+
+	return SUCCESS;
 }
 
 /*

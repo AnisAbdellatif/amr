@@ -2048,6 +2048,25 @@ void resume_gcq_services(struct amc_control_ctxt *amc_ctrl_ctxt)
 	mutex_unlock(&(amc_ctrl_ctxt->lock));
 }
 
+/**
+ * stop_amc_heartbeat() - Stop the heartbeat thread if it's been created.
+ * @amc_ctrl_ctxt: AMC data struct instance.
+ *
+ * Return: None.
+ */
+static void stop_amc_heartbeat(struct amc_control_ctxt *amc_ctrl_ctxt)
+{
+	int ret = 0;
+
+	if (!amc_ctrl_ctxt->heartbeat_thread_created)
+		return;
+
+	ret = kthread_stop(amc_ctrl_ctxt->heartbeat_thread);
+	if (ret)
+		AMI_ERR(amc_ctrl_ctxt, "kthread_stop() failed for heartbeat thread: %d", ret);
+	amc_ctrl_ctxt->heartbeat_thread_created = false;
+}
+
 /*
  * Stop the sGCQ service and abort all commands
  */
@@ -2056,6 +2075,8 @@ void abort_gcq_commands(struct amc_control_ctxt *amc_ctrl_ctxt)
 	if (!amc_ctrl_ctxt)
 		return;
 
+	/* It would see the abort as a lost AMC, or start the service again */
+	stop_amc_heartbeat(amc_ctrl_ctxt);
 	stop_gcq_services(amc_ctrl_ctxt);
 	amc_proxy_abort_all(&amc_ctrl_ctxt->gcq_consumer);
 }
@@ -2289,12 +2310,7 @@ int unset_amc(struct pci_dev *dev, struct amc_control_ctxt *amc_ctrl_ctxt)
 		return -EINVAL;
 
 	if (amc_ctrl_ctxt) {
-		/* Stop the heartbeat thread if it's been created */
-		if (amc_ctrl_ctxt->heartbeat_thread_created == true) {
-			ret = kthread_stop(amc_ctrl_ctxt->heartbeat_thread);
-			if (ret)
-				DEV_ERR(dev, "kthread_stop() failed for heartbeat thread: %d", ret);
-		}
+		stop_amc_heartbeat(amc_ctrl_ctxt);
 
 		/* Stop the logging thread if it's been created */
 		if (amc_ctrl_ctxt->logging_thread_created == true) {

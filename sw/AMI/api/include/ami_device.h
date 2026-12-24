@@ -385,6 +385,15 @@ int ami_dev_get_pci_port(ami_device *dev, char buf[AMI_DEV_PCI_PORT_SIZE]);
 int ami_dev_get_pci_bdf(ami_device *dev, uint16_t *bdf);
 
 /**
+ * ami_dev_get_base() - Find out if this device is an AVED or an AMR card.
+ * @dev: Device handle.
+ * @name: Variable to store "aved" or "amr", a constant which is not to be freed.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
+ */
+int ami_dev_get_base(ami_device *dev, const char **name);
+
+/**
  * ami_dev_get_cdev_num() - Get the character device number for this device.
  * @dev: Device handle
  * @num: Variable to store number.

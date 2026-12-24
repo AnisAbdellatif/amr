@@ -36,6 +36,7 @@
  * struct ami_device - represents a single PCI device
  * @bdf: device BDF
  * @domain: PCI domain of the device
+ * @base: is it an AVED or an AMR card?
  * @cap_override: set by `ami_dev_request_access`, ignored by the driver
  * @cdev_num: character device number
  * @cdev: character device file handle (may be invalid)
@@ -48,6 +49,7 @@
 struct ami_device {
 	uint16_t            bdf;
 	uint32_t            domain;
+	enum ami_base       base;
 	bool                cap_override;
 	int                 cdev_num;
 	int                 cdev;

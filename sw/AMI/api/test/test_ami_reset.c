@@ -57,6 +57,7 @@
  * @present: is it in the PCI tree?
  * @lost: a rescan does not bring it back
  * @unbound: the ami driver does not take it after a rescan
+ * @base: content of its "base" file, NULL if the driver does not have one
  */
 struct fake_func {
 	const char *name;
@@ -65,6 +66,7 @@ struct fake_func {
 	bool        present;
 	bool        lost;
 	bool        unbound;
+	const char *base;
 };
 
 static struct fake_func funcs[6];
@@ -153,6 +155,11 @@ static void update_tree(void)
 
 		snprintf(target, sizeof(target), "/sys/devices/%s/%s/dev_state", f->port, f->name);
 		make_file(f->state, strlen(f->state), target);
+
+		if (f->base) {
+			snprintf(target, sizeof(target), "/sys/devices/%s/%s/base", f->port, f->name);
+			make_file(f->base, strlen(f->base), target);
+		}
 
 		/* minor i + 1, hwmon i + 11 */
 		snprintf(map + strlen(map), sizeof(map) - strlen(map), "%s %d %d\n",
@@ -570,6 +577,67 @@ void test_find(void **state)
 	assert_int_equal(ami_dev_bringup("c1:00.0", &dev), AMI_STATUS_OK);
 	assert_non_null(dev->sensors);
 	ami_dev_delete(&dev);
+}
+
+static void set_base(const char *base)
+{
+	get_func("0000:c1:00.0")->base = base;
+	update_tree();
+}
+
+void test_base(void **state)
+{
+	static const char *const junk[] = {
+		"", "\n", "junk\n", "ave\n", "avedx\n", "AVED\n", "aved amr\n", "amr\naved\n",
+	};
+	ami_device *dev = find("c1:00.0");
+	const char *name = NULL;
+	char path[PATH_MAX] = { 0 };
+
+	/* a driver without the attribute only knows AMR */
+	assert_int_equal(dev->base, AMI_BASE_AMR);
+	assert_int_equal(ami_dev_get_base(dev, &name), AMI_STATUS_OK);
+	assert_string_equal(name, "amr");
+
+	assert_int_equal(ami_dev_get_base(NULL, &name), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	assert_int_equal(ami_dev_get_base(dev, NULL), AMI_STATUS_ERROR);
+	ami_dev_delete(&dev);
+
+	set_base("aved\n");
+	dev = find("c1:00.0");
+	assert_int_equal(dev->base, AMI_BASE_AVED);
+	assert_int_equal(ami_dev_get_base(dev, &name), AMI_STATUS_OK);
+	assert_string_equal(name, "aved");
+	ami_dev_delete(&dev);
+
+	set_base("amr\n");
+	dev = find("c1:00.0");
+	assert_int_equal(dev->base, AMI_BASE_AMR);
+	ami_dev_delete(&dev);
+
+	/* a wrong guess could reset the card in the wrong way */
+	for (size_t i = 0; i < sizeof(junk) / sizeof(junk[0]); i++) {
+		set_base(junk[i]);
+		if (ami_dev_find("c1:00.0", &dev) != AMI_STATUS_ERROR)
+			fail_msg("\"%s\" was accepted", junk[i]);
+		assert_int_equal(ami_last_error, AMI_ERROR_EFMT);
+		assert_null(dev);
+	}
+
+	/* it is there, but cannot be read or opened */
+	set_base(NULL);
+	make_path(path, "/sys/bus/pci/devices/0000:c1:00.0/base");
+	assert_int_equal(unlink(path), 0);
+	assert_int_equal(mkdir(path, 0755), 0);
+	assert_int_equal(ami_dev_find("c1:00.0", &dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_int_equal(rmdir(path), 0);
+	assert_int_equal(symlink("base", path), 0);
+	assert_int_equal(ami_dev_find("c1:00.0", &dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EBADF);
+	assert_null(dev);
+	assert_int_equal(n_cdev, 0);
 }
 
 /* A handle that cannot be set up is not returned and leaves nothing open. */
@@ -1158,6 +1226,7 @@ int main(void)
 		RESET_TEST(test_parse),
 		RESET_TEST(test_find_next),
 		RESET_TEST(test_find),
+		RESET_TEST(test_base),
 		RESET_TEST(test_setup_error),
 		RESET_TEST(test_get_pci_port),
 		RESET_TEST(test_domain),

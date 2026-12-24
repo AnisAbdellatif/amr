@@ -41,6 +41,16 @@ struct ami_pci_addr {
 	uint8_t  func;
 };
 
+/**
+ * enum ami_base - design a card's shell is based on
+ * @AMI_BASE_AMR: AMR
+ * @AMI_BASE_AVED: AVED
+ */
+enum ami_base {
+	AMI_BASE_AMR = 0,
+	AMI_BASE_AVED,
+};
+
 /*****************************************************************************/
 /* Private API function declarations                                         */
 /*****************************************************************************/
@@ -81,6 +91,19 @@ bool ami_pci_present(const struct ami_pci_addr *addr);
  * Return: true if it is.
  */
 bool ami_pci_bound(const struct ami_pci_addr *addr, const char *driver);
+
+/**
+ * ami_pci_base() - Find out if a device is an AVED or an AMR card.
+ * @addr: Full address of the device, which must be bound to the ami driver.
+ * @base: Variable to store the base.
+ *
+ * The driver reports it in the attribute "base". Drivers without the attribute
+ * only support AMR cards. Anything but a known base is an error, as a wrong
+ * guess would reset the card in the wrong way.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
+ */
+int ami_pci_base(const struct ami_pci_addr *addr, enum ami_base *base);
 
 /**
  * ami_pci_find() - Find devices in the PCI tree.

@@ -300,6 +300,7 @@ static int find_dev(ami_device **dev, uint32_t domain, int b, int d, int f,
 	struct ami_version driver_ver = { 0 };
 	/* The device found. */
 	ami_device found = { 0 };
+	struct ami_pci_addr found_addr = { 0 };
 	bool is_found = false;
 
 	if (!dev || *dev)
@@ -386,6 +387,11 @@ static int find_dev(ami_device **dev, uint32_t domain, int b, int d, int f,
 	/* Check if device was found. */
 	if (!is_found)
 		return AMI_API_ERROR(AMI_ERROR_ENODEV);
+
+	found_addr = ami_dev_get_addr(&found);
+
+	if (ami_pci_base(&found_addr, &found.base) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
 
 	*dev = (ami_device*)calloc(1, sizeof(ami_device));
 
@@ -1174,6 +1180,18 @@ int ami_dev_get_pci_bdf(ami_device *dev, uint16_t *bdf)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	*bdf = dev->bdf;
+	return AMI_STATUS_OK;
+}
+
+/*
+ * Get the base of the card.
+ */
+int ami_dev_get_base(ami_device *dev, const char **name)
+{
+	if (!dev || !name)
+		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	*name = (dev->base == AMI_BASE_AVED) ? "aved" : "amr";
 	return AMI_STATUS_OK;
 }
 

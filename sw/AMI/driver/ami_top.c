@@ -436,7 +436,7 @@ int pcie_device_probe(struct pci_dev *dev, const struct pci_device_id *id)
 
 	if (!is_supported_pcie_device_id(dev->device)) {
 		DEV_VDBG(dev, "Device ID not supported: 0x%X", dev->device);
-		return -EINVAL;
+		return -ENODEV;
 	}
 
 	DEV_VDBG(dev,

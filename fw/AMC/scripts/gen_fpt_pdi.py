@@ -92,7 +92,7 @@ fpt_config_data = {
         {
             'type':            0x00000F00,        # "USER"
             'base_addr':       0x0E880000,
-            'partition_size':  16 * 1024 * 1024,  # 0x0170_0000
+            'partition_size':  23 * 1024 * 1024,  # 0x0170_0000
             'pdi_md5':         0x00000000000000000000000000000000,
             'pdi_size':        0x00000000,
             'partition_flags': 0x00,

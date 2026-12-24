@@ -603,7 +603,7 @@ static int iAmiCallback(EVLSignal* pxSignal)
 						(int)xCopyRequest.ulSrcPartition,
 						xCopyRequest.ulDestDevice,
 						(int)xCopyRequest.ulDestPartition,
-						(uint32_t)xCopyRequest.ullAddress + (uint32_t)HAL_RPU_MEMORY_BUFFER_BASE,
+						(uint32_t)HAL_RPU_MEMORY_BUFFER_BASE, /* not in shared memory */
 						xCopyRequest.ulMaxLength)) {
 					iStatus = OK;
 				} else {

@@ -1705,6 +1705,15 @@ static int iDownloadPdiImage(APCMboxDownloadImage* pxImageData)
 		if (0 == pxImageData->ulPacketSize) {
 			INC_ERROR_COUNTER_WITH_STATE(APC_PROXY_ERRORS_PACKET_SIZE_ERROR)
 			PLL_ERR(APC_NAME, "ERROR: packet size set to %d KB\r\n", pxImageData->ulPacketSize);
+		} else if ((((uint64_t)pxImageData->usPacketNum * pxImageData->ulPacketSize *
+						APC_BASE_PACKET_SIZE) +
+					   ulImageSize) > HAL_RPU_MEMORY_BUFFER_SIZE) {
+			INC_ERROR_COUNTER_WITH_STATE(APC_PROXY_ERRORS_IMAGE_SIZE_ERROR)
+			PLL_ERR(APC_NAME,
+				"ERROR: packet %d (%d bytes) is outside the %d byte PDI buffer\r\n",
+				pxImageData->usPacketNum,
+				ulImageSize,
+				HAL_RPU_MEMORY_BUFFER_SIZE);
 		} else {
 			uint32_t ulDestAddr =
 				pxImageData->usPacketNum * (pxImageData->ulPacketSize * APC_BASE_PACKET_SIZE);
@@ -1797,6 +1806,9 @@ static int iCopyImage(APCMboxCopyImage* pxCopyData)
 		int iSrcPartition                = pxCopyData->iSrcPartition;
 		APC_BOOT_DEVICES xDestBootDevice = pxCopyData->xDestBootDevice;
 		int iDestPartition               = pxCopyData->iDestPartition;
+		uint32_t ulMaxPacketSize         = APC_COPY_PACKET_SIZE_KB * APC_BASE_PACKET_SIZE;
+		uint32_t ulCopySize =
+			pxThis->ppxFptPartitions[xSrcBootDevice][iSrcPartition].ulPartitionSize;
 
 		if (pxThis->ppxFptPartitions[xSrcBootDevice][iSrcPartition].ulPartitionSize >
 			pxThis->ppxFptPartitions[xDestBootDevice][iDestPartition].ulPartitionSize) {
@@ -1805,69 +1817,44 @@ static int iCopyImage(APCMboxCopyImage* pxCopyData)
 				"ERROR: %d bytes is bigger than allocated %d bytes\r\n",
 				pxThis->ppxFptPartitions[xSrcBootDevice][iSrcPartition].ulPartitionSize,
 				pxThis->ppxFptPartitions[xDestBootDevice][iDestPartition].ulPartitionSize);
-		} else if (pxThis->ppxFptPartitions[xSrcBootDevice][iSrcPartition].ulPartitionSize >
-			ulAllocatedSize) {
+		} else if (MIN(ulCopySize, ulMaxPacketSize) > ulAllocatedSize) {
+			/* Every packet is read to the start of the buffer, so only one packet has to fit */
 			INC_ERROR_COUNTER_WITH_STATE(APC_PROXY_ERRORS_IMAGE_SIZE_ERROR)
 			PLL_ERR(APC_NAME,
 				"ERROR: insufficient memory (%d bytes) reserved for copy\r\n",
 				ulAllocatedSize);
 		} else {
-			uint32_t ulCopySize = 0;
 			uint32_t ulSrcAddr =
 				pxThis->ppxFptPartitions[xSrcBootDevice][iSrcPartition].ulPartitionBaseAddr;
 			uint32_t ulStartMs              = ulOSAL_GetUptimeMs();
 			uint32_t ulTotalBytesWritten    = 0;
-			uint32_t ulBootTag              = 0;
 			APCMboxDownloadImage xImageData = {
 				.xBootDevice  = xSrcBootDevice,
 				.iPartition   = iSrcPartition,
-				.ulImageSize  = APC_COPY_PACKET_SIZE_KB * APC_BASE_PACKET_SIZE,
+				.ulImageSize  = ulMaxPacketSize,
 				.ulSrcAddr    = pxCopyData->ulCpyAddr,
 				.usPacketNum  = 0,
 				.ulPacketSize = APC_COPY_PACKET_SIZE_KB,
 			};
 
-			/* ensure that the smallest safe value is copied */
-			if (ulAllocatedSize <
-				pxThis->ppxFptPartitions[xSrcBootDevice][iSrcPartition].ulPartitionSize) {
-				ulCopySize = ulAllocatedSize;
-			} else {
-				ulCopySize =
-					pxThis->ppxFptPartitions[xSrcBootDevice][iSrcPartition].ulPartitionSize;
-			}
-
 			while (ulCopySize > ulTotalBytesWritten) {
 				/* set packet size */
-				if (ulCopySize <
-					(ulTotalBytesWritten + (xImageData.ulPacketSize * APC_BASE_PACKET_SIZE))) {
-					xImageData.ulImageSize = ulCopySize - ulTotalBytesWritten; /* remaining bytes */
-				} else {
-					xImageData.ulImageSize =
-						xImageData.ulPacketSize * APC_BASE_PACKET_SIZE; /* full packet size */
-				}
+				xImageData.ulImageSize =
+					MIN(ulCopySize - ulTotalBytesWritten, ulMaxPacketSize);
 
-				/* Read each packet into the shared memory */
+				/* Read each packet into the copy buffer */
 				PLL_DBG(APC_NAME,
 					"===== Reading packet %d from P.%d to RAM =====\r\n",
 					xImageData.usPacketNum,
 					iSrcPartition);
 				if ((FW_IF_ERRORS_NONE ==
 						pxThis->ppxFwIf[xSrcBootDevice]->read(pxThis->ppxFwIf[xSrcBootDevice],
-							(uint64_t)(ulSrcAddr +
-								(xImageData.usPacketNum *
-									(xImageData.ulPacketSize * APC_BASE_PACKET_SIZE))),
-							(pucCpyData +
-								(xImageData.usPacketNum *
-									(xImageData.ulPacketSize * APC_BASE_PACKET_SIZE))),
+							(uint64_t)(ulSrcAddr + (xImageData.usPacketNum * ulMaxPacketSize)),
+							pucCpyData,
 							&xImageData.ulImageSize,
 							0)) &&
-					(xImageData.ulImageSize <=
-						pxThis->ppxFptPartitions[xSrcBootDevice][iSrcPartition].ulPartitionSize) &&
-					(xImageData.ulImageSize <= ulAllocatedSize) && (0 < xImageData.ulImageSize)) {
+					(xImageData.ulImageSize <= ulMaxPacketSize) && (0 < xImageData.ulImageSize)) {
 					if (0 != xImageData.usPacketNum) {
-						xImageData.ulSrcAddr   = (pxCopyData->ulCpyAddr +
-                            (xImageData.usPacketNum *
-                                (xImageData.ulPacketSize * APC_BASE_PACKET_SIZE)));
 						xImageData.xBootDevice = xSrcBootDevice;
 						xImageData.iPartition  = iSrcPartition;
 
@@ -1907,10 +1894,8 @@ static int iCopyImage(APCMboxCopyImage* pxCopyData)
 					} else {
 						/* invalidate the PDI magic number, to ensure it isn't bootable until
 						 * complete */
-						ulBootTag = APC_PMC_BOOT_TAG(pucCpyData); /* save boot tag */
 						APC_PMC_BOOT_TAG(pucCpyData) =
 							APC_INVALID_PDI_TAG; /* invalidate boot tag */
-						xImageData.ulSrcAddr   = pxCopyData->ulCpyAddr;
 						xImageData.xBootDevice = xDestBootDevice;
 						xImageData.iPartition  = iDestPartition;
 
@@ -1943,20 +1928,23 @@ static int iCopyImage(APCMboxCopyImage* pxCopyData)
 			}
 
 			if (ulCopySize == ulTotalBytesWritten) {
-				/* PDI is now bootable - re-validate the PDI magic number - re-download first packet
+				/* PDI is now bootable - re-validate the PDI magic number - read the first packet
+				 * again (the buffer has been reused since) and re-download it
 				 */
-				APC_PMC_BOOT_TAG(pucCpyData) = ulBootTag;
-				PLL_DBG(APC_NAME, "Tag:  0x%08x\r\n", APC_PMC_BOOT_TAG(pucCpyData));
-
 				xImageData.xBootDevice = xSrcBootDevice;
 				xImageData.iPartition  = iSrcPartition;
 				xImageData.usPacketNum = 0;
-				xImageData.ulSrcAddr   = pxCopyData->ulCpyAddr;
-				xImageData.ulImageSize =
-					xImageData.ulPacketSize * APC_BASE_PACKET_SIZE; /* full packet size */
+				xImageData.ulImageSize = MIN(ulCopySize, ulMaxPacketSize);
 
 				PLL_DBG(APC_NAME, "===== Verifying packet %d =====\r\n", xImageData.usPacketNum);
-				if (OK == iVerifyDownload(&xImageData)) {
+				if ((FW_IF_ERRORS_NONE ==
+						pxThis->ppxFwIf[xSrcBootDevice]->read(pxThis->ppxFwIf[xSrcBootDevice],
+							(uint64_t)ulSrcAddr,
+							pucCpyData,
+							&xImageData.ulImageSize,
+							0)) &&
+					(OK == iVerifyDownload(&xImageData))) {
+					PLL_DBG(APC_NAME, "Tag:  0x%08x\r\n", APC_PMC_BOOT_TAG(pucCpyData));
 					PLL_DBG(APC_NAME,
 						"Packet %d of partition %d successfully copied to RAM\r\n",
 						xImageData.usPacketNum,

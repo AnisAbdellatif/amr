@@ -30,6 +30,7 @@
 #define HAL_RPU_MEMORY_BUFFER_BASE                                \
 	(0x2000000) /* 32MB - 128MB RPU Memory (0-32MB RPU code/data) \
 	             */
+#define HAL_RPU_MEMORY_BUFFER_SIZE (0x6000000) /* 96MB */
 
 
 /* FAL */

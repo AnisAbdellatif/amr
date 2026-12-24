@@ -232,8 +232,10 @@ int iAPC_UpdateFpt(EVLSignal* pxSignal,
  * @iSrcPartition:   The partition in the FPT to copy this image from
  * @xDestBootDevice: Target boot device to copy to
  * @iDestPartition:  The partition in the FPT to copy this image to
- * @ulCpyAddr:       Address (in RAM) to copy the source partition to before writing it
- * @ulAllocatedSize: Maximum size available to copy
+ * @ulCpyAddr:       Address (in RAM) to copy each packet of the source partition to before
+ *                   writing it
+ * @ulAllocatedSize: Size of the buffer at ulCpyAddr, at least one packet (128KB) or the
+ *                   source partition if this is smaller
  *
  * @return  OK       Image copied successfully
  *          ERROR    Image not copied successfully

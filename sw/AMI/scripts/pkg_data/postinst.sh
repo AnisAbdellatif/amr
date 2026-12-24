@@ -280,10 +280,8 @@ else
         # VFIO-specific setup: recovery tools, udev rules, systemd service
         VFIO_SRC_DIR="/usr/src/${MOD_NAME}-${MOD_VER_STR}/scripts"
 
-        if [ -f "${VFIO_SRC_DIR}/recover_vfio_device.sh" ]; then
-            echo "Installing VFIO recovery tool: /usr/local/sbin/ami-vfio-recover"
-            install -m 755 "${VFIO_SRC_DIR}/recover_vfio_device.sh" /usr/local/sbin/ami-vfio-recover
-        fi
+        echo "Installing VFIO recovery tool: /usr/local/sbin/ami-vfio-recover"
+        install -D -m 755 "${VFIO_SRC_DIR}/recover_vfio_device.sh" /usr/local/sbin/ami-vfio-recover
 
         echo "Installing udev rules: /etc/udev/rules.d/90-ami-vfio.rules"
         mkdir -p /etc/udev/rules.d

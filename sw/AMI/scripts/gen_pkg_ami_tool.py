@@ -282,8 +282,9 @@ def main(args):
             for name in files:
                 ami_tool_srcs.append(join(path, name).split(PROJECT_DIR)[-1].split('/', 1)[-1])
 
-        # For VFIO driver, also include vfio-driver sources
+        # Include the recovery helper and VFIO driver sources for userspace installs.
         if opt.driver == 'vfio':
+            ami_tool_srcs.append('scripts/recover_vfio_device.sh')
             vfio_driver_dir = join(PROJECT_DIR, 'api', 'vfio-driver')
             if os.path.exists(vfio_driver_dir):
                 for path, _, files in walk(vfio_driver_dir):

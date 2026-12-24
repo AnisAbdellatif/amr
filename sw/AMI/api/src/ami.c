@@ -318,6 +318,15 @@ int ami_set_last_error(enum ami_error err, const char *ctxt, ...)
 			);
 			break;
 
+		case AMI_ERROR_ENOTSUP:
+			snprintf(
+				last_error_str,
+				MAX_ERROR_STR,
+				"ENOTSUP: Not supported on this card [%s].\r\n",
+				error_ctxt
+			);
+			break;
+
 		default:
 			sprintf(
 				last_error_str,

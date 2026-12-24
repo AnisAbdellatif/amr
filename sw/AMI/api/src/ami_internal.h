@@ -50,6 +50,7 @@
  * @AMI_ERROR_ERET: error return code from function call
  * @AMI_ERROR_ENODEV: no such device
  * @AMI_ERROR_EVER: version mismatch
+ * @AMI_ERROR_ENOTSUP: this kind of card cannot do that
  */
 enum ami_error {
 	AMI_ERROR_NONE = 0,
@@ -61,6 +62,7 @@ enum ami_error {
 	AMI_ERROR_ERET,
 	AMI_ERROR_ENODEV,
 	AMI_ERROR_EVER,
+	AMI_ERROR_ENOTSUP,
 };
 
 /**

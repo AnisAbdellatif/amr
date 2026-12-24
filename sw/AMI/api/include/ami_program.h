@@ -133,6 +133,9 @@ struct ami_pdi_progress {
  * events - `ctr` will be equal to the number of bytes successfully written
  * and `data` will be a pointer to `struct ami_pdi_progress`.
  *
+ * An AVED card can only be flashed. Programming a PDI without flashing it is an
+ * error there, reported before anything is sent to the card.
+ *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
  */
 int ami_prog_download_pdi(ami_device *dev, const char *path,
@@ -209,6 +212,8 @@ int ami_prog_get_fpt_header(ami_device *dev, uint8_t boot_device,
  * @boot_device: Target boot device.
  * @num: Partition number to set.
  * @partition: Struct to hold partition information.
+ *
+ * AVED cards do not support this, which is an error.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
  */

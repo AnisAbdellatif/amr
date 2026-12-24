@@ -134,6 +134,15 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 	if (!dev || !path)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
+	if ((dev->base == AMI_BASE_AVED) &&
+	    ((partition == AMI_IOC_PDI_PROGRAM_MAGIC) ||
+	     (partition == AMI_IOC_PDI_APU_PROGRAM_MAGIC) ||
+	     (partition == AMI_IOC_PDI_RPU_PROGRAM_MAGIC)))
+		return AMI_API_ERROR_M(
+			AMI_ERROR_ENOTSUP,
+			"AVED cards cannot program a PDI without flashing it"
+		);
+
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;  /* last error is set by ami_open_cdev */
 
@@ -478,6 +487,12 @@ int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 
 	if (!dev || !partition)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	if (dev->base == AMI_BASE_AVED)
+		return AMI_API_ERROR_M(
+			AMI_ERROR_ENOTSUP,
+			"AVED cards cannot change a partition entry"
+		);
 
 	if (ami_open_cdev(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */

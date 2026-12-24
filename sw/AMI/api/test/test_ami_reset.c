@@ -1334,6 +1334,45 @@ void test_progress(void **state)
 	ami_dev_delete(&dev);
 }
 
+/* What an AVED card cannot do does not even reach the driver. */
+void test_unsupported_aved(void **state)
+{
+	static const uint32_t live[] = {
+		AMI_IOC_PDI_PROGRAM_MAGIC, AMI_IOC_PDI_APU_PROGRAM_MAGIC, AMI_IOC_PDI_RPU_PROGRAM_MAGIC,
+	};
+	ami_device *dev = find("c1:00.0");
+	struct ami_fpt_partition part = { 0 };
+	char image[PATH_MAX] = { 0 };
+
+	make_file("pdi", 3, "/image");
+	make_path(image, "/image");
+
+	for (int i = 0; i < 3; i++)
+		assert_int_equal(ami_prog_download_pdi(dev, image, 0, live[i], NULL), AMI_STATUS_OK);
+	assert_string_equal(events, "flash flash flash");
+	ami_dev_delete(&dev);
+
+	events[0] = '\0';
+	set_base("aved\n");
+	dev = find("c1:00.0");
+	for (int i = 0; i < 3; i++) {
+		assert_int_equal(ami_prog_download_pdi(dev, image, 0, live[i], NULL), AMI_STATUS_ERROR);
+		assert_int_equal(ami_last_error, AMI_ERROR_ENOTSUP);
+	}
+	assert_int_equal(ami_prog_set_fpt_partition(dev, 0, 1, &part), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ENOTSUP);
+	assert_non_null(strstr(ami_get_last_error(), "ENOTSUP: Not supported on this card"));
+	assert_string_equal(events, "");
+	assert_false(is_locked(LOCK_EX));
+
+	/* the rest works */
+	assert_int_equal(ami_prog_download_pdi(dev, image, 0, 1, NULL), AMI_STATUS_OK);
+	assert_int_equal(ami_prog_update_fpt(dev, image, 0, NULL), AMI_STATUS_OK);
+	assert_int_equal(ami_prog_copy_partition(dev, 0, 1, 0, 2, NULL), AMI_STATUS_OK);
+	assert_string_equal(events, "flash flash flash");
+	ami_dev_delete(&dev);
+}
+
 /* Another process holds the lock for a while. */
 static void hold_lock(int op, long msec)
 {
@@ -1502,6 +1541,7 @@ int main(void)
 		RESET_TEST(test_boot_aved),
 		RESET_TEST(test_boot_errors),
 		RESET_TEST(test_progress),
+		RESET_TEST(test_unsupported_aved),
 		RESET_TEST(test_lock),
 		RESET_TEST(test_no_lock_file),
 		RESET_TEST(test_signals),

@@ -649,6 +649,8 @@ static int amc_write(struct device *dev, enum hwmon_sensor_types type,
 		case hwmon_chip_update_interval:
 			if (val < 0)
 				pf_dev->sensor_refresh = 0;
+			else if (val > U16_MAX)
+				ret = -EINVAL;
 			else
 				pf_dev->sensor_refresh = (uint16_t)val;
 

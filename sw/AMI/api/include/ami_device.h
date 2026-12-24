@@ -148,9 +148,10 @@ int ami_dev_find_next(ami_device **dev, int b, int d, int f, ami_device *prev);
  * and returns the handle if successful. No extra logic or setup is
  * performed. For a higher level function, see `ami_dev_bringup`.
  *
- * The format of the BDF string is "bb:dd.f" where bb is the bus,
- * dd is the device, and f is the function (all hexadecimal). Anything that is
- * not a complete, valid address is refused.
+ * The format of the BDF string is "[dddd:]bb:dd.f" where dddd is the PCI
+ * domain, bb is the bus, dd is the device, and f is the function (all
+ * hexadecimal). Anything that is not a complete, valid address is refused, and
+ * so is an address without a domain that exists in several domains.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
  */
@@ -190,7 +191,7 @@ int ami_dev_request_access(ami_device *dev);
 /**
  * ami_dev_pci_reload() - Remove a device from the PCI tree and rescan the bus.
  * @dev: Device handle.
- * @bdf: Device BDF.
+ * @bdf: Device BDF, see `ami_dev_find` for the format.
  *
  * This function accepts either a device handle or a BDF string for the device
  * to be reloaded. If a device handle is given, an attempt is made to update

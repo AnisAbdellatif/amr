@@ -43,6 +43,8 @@
 #define PCI_BRIDGE_CTL_BUS_RESET	(0x40)
 
 #define SYSFS_ENABLE			"1"
+#define SYSFS_PCI_DEVICES		"/sys/bus/pci/devices"
+#define SYSFS_PCI_DRIVERS		"/sys/bus/pci/drivers"
 #define SYSFS_PCI_RESCAN		"/sys/bus/pci/rescan"
 
 /*****************************************************************************/
@@ -122,70 +124,127 @@ bool ami_pci_parse(const char *str, struct ami_pci_addr *addr)
 }
 
 /*
- * Find a device's sysfs name, domain included.
+ * Get the sysfs name of a device.
  */
-int ami_pci_dev_name(uint16_t bdf, char name[AMI_PCI_NAME_MAX])
+void ami_pci_name(const struct ami_pci_addr *addr, char name[AMI_PCI_NAME_MAX])
+{
+	snprintf(name, AMI_PCI_NAME_MAX, "%04x:%02x:%02x.%x",
+		addr->domain, addr->bus, addr->dev, addr->func);
+}
+
+/*
+ * Check if a device is bound to a driver.
+ */
+bool ami_pci_bound(const struct ami_pci_addr *addr, const char *driver)
+{
+	char name[AMI_PCI_NAME_MAX] = { 0 };
+	char path[PCI_PATH_MAX] = { 0 };
+
+	ami_pci_name(addr, name);
+	snprintf(path, PCI_PATH_MAX, SYSFS_PCI_DRIVERS "/%s/%s", driver, name);
+
+	return access(path, F_OK) == 0;
+}
+
+/*
+ * Find devices in the PCI tree.
+ */
+int ami_pci_find(const struct ami_pci_addr *match, const char *driver,
+	struct ami_pci_addr *found, int max, int *n)
 {
 	int ret = AMI_STATUS_OK;
 	DIR *dir = NULL;
 	struct dirent *e = NULL;
-	unsigned int d = 0, b = 0, s = 0, f = 0;
-	int found = 0;
-	bool found_ami = false;
+	struct ami_pci_addr addr = { 0 };
 
-	if (!(dir = opendir(AMI_PCI_DEVICES)))
+	*n = 0;
+
+	if (!(dir = opendir(SYSFS_PCI_DEVICES)))
 		return AMI_API_ERROR(AMI_ERROR_EBADF);
 
 	while ((ret = next_entry(dir, &e)) == AMI_STATUS_OK && e) {
-		char link[PCI_PATH_MAX] = { 0 };
-		char path[sizeof(AMI_PCI_DEVICES) + sizeof(e->d_name) + 8] = { 0 };
-		size_t len = strlen(e->d_name);
-		bool ami = false;
-		ssize_t n = 0;
-
-		if (len >= AMI_PCI_NAME_MAX ||
-		    sscanf(e->d_name, "%x:%x:%x.%x", &d, &b, &s, &f) != 4 ||
-		    AMI_MK_BDF(b, s, f) != bdf)
+		if (!ami_pci_parse(e->d_name, &addr) ||
+		    (match->domain != AMI_PCI_DOMAIN_ANY && addr.domain != match->domain) ||
+		    addr.bus != match->bus || addr.dev != match->dev ||
+		    (match->func != AMI_PCI_FUNC_ANY && addr.func != match->func) ||
+		    (driver && !ami_pci_bound(&addr, driver)))
 			continue;
 
-		snprintf(path, sizeof(path), AMI_PCI_DEVICES "/%s/driver", e->d_name);
-		n = readlink(path, link, sizeof(link) - 1);
-		if (n > 0) {
-			link[n] = '\0';
-			ami = !strcmp(basename(link), "ami");
-		}
-
-		/* the ami-bound one wins; two others are ambiguous */
-		if (!found || (ami && !found_ami)) {
-			memcpy(name, e->d_name, len + 1);
-			found_ami = ami;
-			found = 1;
-		} else if (ami == found_ami) {
-			found = 2;
-		}
+		if (*n < max)
+			found[*n] = addr;
+		(*n)++;
 	}
 
 	closedir(dir);
+	return ret;
+}
 
-	if (ret)
-		return ret;
+/*
+ * Find a device and all other functions of its card.
+ */
+int ami_pci_find_card(struct ami_pci_addr *addr,
+	struct ami_pci_addr funcs[AMI_PCI_FUNCS_MAX], int *n)
+{
+	struct ami_pci_addr card = *addr;
+	bool found = false;
 
-	if (found != 1)
-		return AMI_API_ERROR(found ? AMI_ERROR_EINVAL : AMI_ERROR_ENODEV);
+	card.func = AMI_PCI_FUNC_ANY;
 
+	if (ami_pci_find(&card, NULL, funcs, AMI_PCI_FUNCS_MAX, n) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	for (int i = 0; i < *n; i++) {
+		/* one card has no more than AMI_PCI_FUNCS_MAX functions */
+		if (i == AMI_PCI_FUNCS_MAX || funcs[i].domain != funcs[0].domain)
+			return AMI_API_ERROR_M(
+				AMI_ERROR_EINVAL,
+				"%02x:%02x exists in several PCI domains, give the domain",
+				addr->bus,
+				addr->dev
+			);
+
+		found |= (funcs[i].func == addr->func);
+	}
+
+	if (!found)
+		return AMI_API_ERROR(AMI_ERROR_ENODEV);
+
+	addr->domain = funcs[0].domain;
 	return AMI_STATUS_OK;
 }
 
 /*
- * Remove a device, by sysfs name, from the PCI tree.
+ * Find the port above a device.
  */
-int ami_pci_remove(const char *name)
+int ami_pci_port(const struct ami_pci_addr *addr, char port[AMI_PCI_NAME_MAX])
+{
+	char name[AMI_PCI_NAME_MAX] = { 0 };
+	char path[PCI_PATH_MAX] = { 0 };
+	char link[PCI_PATH_MAX] = { 0 };
+
+	ami_pci_name(addr, name);
+	snprintf(path, PCI_PATH_MAX, SYSFS_PCI_DEVICES "/%s", name);
+
+	errno = 0;
+	if (readlink(path, link, PCI_PATH_MAX - 1) == AMI_LINUX_STATUS_ERROR)
+		return AMI_API_ERROR_M(AMI_ERROR_ERET, "errno %d (%s)", errno, strerror(errno));
+
+	snprintf(port, AMI_PCI_NAME_MAX, "%s", basename(dirname(link)));
+	return AMI_STATUS_OK;
+}
+
+/*
+ * Remove a device from the PCI tree.
+ */
+int ami_pci_remove(const struct ami_pci_addr *addr)
 {
 	int ret = AMI_STATUS_ERROR;
 	int file = AMI_INVALID_FD;
+	char name[AMI_PCI_NAME_MAX] = { 0 };
 	char path[PCI_PATH_MAX] = { 0 };
 
-	snprintf(path, PCI_PATH_MAX, AMI_PCI_DEVICES "/%s/remove", name);
+	ami_pci_name(addr, name);
+	snprintf(path, PCI_PATH_MAX, SYSFS_PCI_DEVICES "/%s/remove", name);
 
 	if ((file = open(path, O_WRONLY)) != AMI_INVALID_FD) {
 		if (write(file, SYSFS_ENABLE, strlen(SYSFS_ENABLE)) != AMI_LINUX_STATUS_ERROR)
@@ -204,57 +263,22 @@ int ami_pci_remove(const char *name)
 /*
  * Remove every other function of a device from the PCI tree.
  */
-int ami_pci_remove_siblings(uint16_t bdf,
-	char (*removed)[AMI_PCI_NAME_MAX], int *n_removed)
+int ami_pci_remove_siblings(const struct ami_pci_addr *addr,
+	const struct ami_pci_addr *funcs, int n, int *n_removed)
 {
-	int ret = AMI_STATUS_OK;
-	char own[AMI_PCI_NAME_MAX] = { 0 };
-	char others[AMI_PCI_FUNCS_MAX][AMI_PCI_NAME_MAX] = { { 0 } };
-	unsigned int dom = 0, d = 0, b = 0, s = 0, f = 0;
-	int n = 0;
-	DIR *dir = NULL;
-	struct dirent *e = NULL;
-
 	*n_removed = 0;
 
-	if ((ret = ami_pci_dev_name(bdf, own)))
-		return ret;
-
-	sscanf(own, "%x:", &dom);
-
-	/* collect first: removing entries while reading the directory is not safe */
-	if (!(dir = opendir(AMI_PCI_DEVICES)))
-		return AMI_API_ERROR(AMI_ERROR_EBADF);
-
-	while ((ret = next_entry(dir, &e)) == AMI_STATUS_OK && e) {
-		size_t len = strlen(e->d_name);
-
-		if (len >= AMI_PCI_NAME_MAX ||
-		    sscanf(e->d_name, "%x:%x:%x.%x", &d, &b, &s, &f) != 4 ||
-		    d != dom || b != AMI_PCI_BUS(bdf) || s != AMI_PCI_DEV(bdf) ||
-		    f == AMI_PCI_FUNC(bdf))
+	for (int i = 0; i < n; i++) {
+		if (funcs[i].func == addr->func)
 			continue;
 
-		if (n == AMI_PCI_FUNCS_MAX) {
-			ret = AMI_API_ERROR(AMI_ERROR_EINVAL);
-			break;
-		}
-		memcpy(others[n++], e->d_name, len + 1);
+		if (ami_pci_remove(&funcs[i]) != AMI_STATUS_OK)
+			return AMI_STATUS_ERROR;
+
+		(*n_removed)++;
 	}
 
-	closedir(dir);
-
-	if (ret)
-		return ret;
-
-	for (int i = 0; i < n; i++) {
-		if ((ret = ami_pci_remove(others[i])) != AMI_STATUS_OK)
-			break;
-
-		memcpy(removed[(*n_removed)++], others[i], AMI_PCI_NAME_MAX);
-	}
-
-	return ret;
+	return AMI_STATUS_OK;
 }
 
 /*
@@ -280,9 +304,9 @@ int ami_pci_rescan(void)
 }
 
 /*
- * Rescan until every named function is back.
+ * Rescan until every given function is back.
  */
-int ami_pci_rescan_wait(char names[][AMI_PCI_NAME_MAX], int n)
+int ami_pci_rescan_wait(const struct ami_pci_addr *funcs, int n)
 {
 	int ret = ami_pci_rescan();
 	long waited = 0;
@@ -291,9 +315,11 @@ int ami_pci_rescan_wait(char names[][AMI_PCI_NAME_MAX], int n)
 		bool all = true;
 
 		for (int i = 0; i < n && all; i++) {
+			char name[AMI_PCI_NAME_MAX] = { 0 };
 			char path[PCI_PATH_MAX] = { 0 };
 
-			snprintf(path, sizeof(path), AMI_PCI_DEVICES "/%s", names[i]);
+			ami_pci_name(&funcs[i], name);
+			snprintf(path, sizeof(path), SYSFS_PCI_DEVICES "/%s", name);
 			all = (access(path, F_OK) == 0);
 		}
 

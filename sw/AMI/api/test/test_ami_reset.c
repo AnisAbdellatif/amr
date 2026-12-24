@@ -60,7 +60,7 @@ struct fake_func {
 	bool        present;
 };
 
-static struct fake_func funcs[4];
+static struct fake_func funcs[6];
 static int              n_funcs;
 static char             root[PATH_MAX];      /* the fake tree is below this */
 static char             events[1024];        /* what the "kernel" was told to do */
@@ -68,6 +68,7 @@ static char             cdev_path[PATH_MAX]; /* last device file opened */
 static const char      *fail_write;          /* writes to paths containing this fail */
 static int              fail_readdir;        /* directory reads until one fails, -1: none */
 static bool             fail_sensors;
+static bool             list_domains;        /* the driver lists domains other than 0 */
 static long             slept;               /* ms */
 
 static void event(const char *what, const char *name)
@@ -142,7 +143,8 @@ static void update_tree(void)
 
 		/* minor i + 1, hwmon i + 11 */
 		snprintf(map + strlen(map), sizeof(map) - strlen(map), "%s %d %d\n",
-			f->name + 5, i + 1, i + 11);
+			f->name + ((list_domains && strncmp(f->name, "0000", 4)) ? 0 : 5),
+			i + 1, i + 11);
 		n++;
 	}
 
@@ -193,6 +195,7 @@ static int setup(void **state)
 	fail_write = NULL;
 	fail_readdir = -1;
 	fail_sensors = false;
+	list_domains = false;
 	slept = 0;
 
 	make_dir("/sys/bus/pci/devices", "", "");
@@ -479,6 +482,110 @@ void test_get_pci_port(void **state)
 	ami_dev_delete(&dev);
 }
 
+/* The only card is in another domain than 0. */
+void test_domain(void **state)
+{
+	ami_device *dev = NULL;
+	char port[AMI_DEV_PCI_PORT_SIZE] = { 0 };
+	char dev_state[AMI_DEV_STATE_SIZE] = { 0 };
+
+	n_funcs = 0;
+	add_func("0001:21:00.0", "0001:20:01.0", "READY\n");
+	add_func("0001:21:00.1", "0001:20:01.0", NULL);
+
+	assert_int_equal(ami_dev_find("0000:21:00.0", &dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ENODEV);
+
+	dev = find("21:00.0");
+	assert_int_equal(dev->domain, 1);
+	assert_string_equal(cdev_path, "/dev/ami-bdf-21:00.0");
+	assert_int_equal(ami_dev_get_state(dev, dev_state), AMI_STATUS_OK);
+	assert_string_equal(dev_state, "READY");
+	assert_int_equal(ami_dev_get_pci_port(dev, port), AMI_STATUS_OK);
+	assert_string_equal(port, "0001:20:01.0");
+
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_string_equal(events, "-0001:21:00.1 -0001:21:00.0 reset release rescan");
+	assert_int_equal(dev->domain, 1);
+	ami_dev_delete(&dev);
+
+	/* the same with a driver that lists the domain */
+	list_domains = true;
+	update_tree();
+	dev = find("21:00.0");
+	assert_int_equal(dev->domain, 1);
+	assert_string_equal(cdev_path, "/dev/ami-bdf-0001:21:00.0");
+	ami_dev_delete(&dev);
+}
+
+/* Two cards with the same address in two domains. */
+void test_two_domains(void **state)
+{
+	ami_device *dev = NULL;
+	ami_device *next = NULL;
+
+	add_func("0001:c1:00.0", "0001:c0:01.0", NULL);
+	add_func("0001:c1:00.1", "0001:c0:01.0", NULL);
+
+	/* only one is bound to the driver, which does not list domains */
+	dev = find("c1:00.0");
+	assert_int_equal(dev->domain, 0);
+	assert_int_equal(ami_dev_find("0001:c1:00.0", &next), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ENODEV);
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_OK);
+	assert_string_equal(events, REMOVED " rescan");
+	ami_dev_delete(&dev);
+
+	/* a reload by address could mean the unbound one */
+	events[0] = '\0';
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	assert_string_equal(events, "");
+	assert_int_equal(ami_dev_pci_reload(NULL, "0001:c1:00.0"), AMI_STATUS_OK);
+	assert_string_equal(events, "-0001:c1:00.1 -0001:c1:00.0 rescan");
+
+	/* both are bound */
+	get_func("0001:c1:00.0")->state = "READY\n";
+	list_domains = true;
+	update_tree();
+
+	assert_int_equal(ami_dev_find("c1:00.0", &dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	assert_null(dev);
+
+	dev = find("0000:c1:00.0");
+	assert_int_equal(dev->domain, 0);
+	assert_int_equal(dev->cdev_num, 1);
+	ami_dev_delete(&dev);
+
+	dev = find("0001:c1:00.0");
+	assert_int_equal(dev->domain, 1);
+	assert_int_equal(dev->cdev_num, 3);
+	events[0] = '\0';
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_string_equal(events, "-0001:c1:00.1 -0001:c1:00.0 reset release rescan");
+	assert_int_equal(dev->domain, 1);
+	ami_dev_delete(&dev);
+
+	/* the search without an address gives both */
+	assert_int_equal(ami_dev_find_next(&dev, AMI_ANY_DEV, AMI_ANY_DEV, AMI_ANY_DEV, NULL), AMI_STATUS_OK);
+	assert_int_equal(ami_dev_find_next(&next, AMI_ANY_DEV, AMI_ANY_DEV, AMI_ANY_DEV, dev), AMI_STATUS_OK);
+	assert_int_equal(dev->domain, 0);
+	assert_int_equal(next->domain, 1);
+	ami_dev_delete(&dev);
+	ami_dev_delete(&next);
+
+	/* a driver that does not list domains, with neither card in domain 0 */
+	n_funcs = 0;
+	add_func("0001:21:00.0", "0001:20:01.0", "READY\n");
+	add_func("0002:21:00.0", "0002:20:01.0", "READY\n");
+	list_domains = false;
+	update_tree();
+	assert_int_equal(ami_dev_find("21:00.0", &dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	assert_null(dev);
+}
+
 void test_reload(void **state)
 {
 	ami_device *dev = find("c1:00.0");
@@ -583,6 +690,8 @@ int main(void)
 		RESET_TEST(test_find_next),
 		RESET_TEST(test_find),
 		RESET_TEST(test_get_pci_port),
+		RESET_TEST(test_domain),
+		RESET_TEST(test_two_domains),
 		RESET_TEST(test_reload),
 		RESET_TEST(test_scan_error),
 		RESET_TEST(test_hot_reset),

@@ -298,7 +298,7 @@ void test_fail_ami_dev_find_next(void **state)
 	/* Failure path - could not allocate memory for device */
 	WRAPPER_ACTION(FAIL, calloc);
 	will_return(__wrap_getline, "1");
-	will_return(__wrap_getline, "c1:00.0 1 2");
+	will_return(__wrap_getline, "0000:c1:00.0 1 2");
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_ENOMEM);
 	will_return(__wrap_ami_get_driver_version, GIT_TAG_VER_MAJOR);

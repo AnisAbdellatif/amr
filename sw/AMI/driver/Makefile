@@ -19,8 +19,9 @@ $(TARGET_MODULE)-objs += amc_proxy.o
 $(TARGET_MODULE)-objs += ami_gcq.o
 
 CFLAGS       :=
-DRIVER_DIR   := $(PWD)
-INCLUDE_DIRS := $(DRIVER_DIR)
+# $(PWD) is not updated by "make -C"; kbuild sets $(src) when it re-reads this file
+DRIVER_DIR   := $(CURDIR)
+INCLUDE_DIRS := $(src)
 KERNEL_DIR   := /lib/modules/`uname -r`/build
 
 #CFLAGS_file_name will apply the macros to those files
@@ -31,8 +32,8 @@ KERNEL_DIR   := /lib/modules/`uname -r`/build
 ccflags-y :=-DDEBUG -DVERBOSE_DEBUG
 ccflags-y += $(addprefix -I,$(INCLUDE_DIRS)) $(CFLAGS)
 
-all: clean
-	$(MAKE) -C ${KERNEL_DIR} M=${PWD} modules
+all:
+	$(MAKE) -C ${KERNEL_DIR} M=$(DRIVER_DIR) modules
 
 clean:
-	$(MAKE) -C ${KERNEL_DIR} M=${PWD} clean
+	$(MAKE) -C ${KERNEL_DIR} M=$(DRIVER_DIR) clean

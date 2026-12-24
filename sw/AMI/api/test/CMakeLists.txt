@@ -76,6 +76,7 @@ target_link_libraries(test_ami_reset
 	cmocka
 	-Wl,--wrap=ioctl
 	-Wl,--wrap=open
+	-Wl,--wrap=close
 	-Wl,--wrap=fopen
 	-Wl,--wrap=opendir
 	-Wl,--wrap=readdir

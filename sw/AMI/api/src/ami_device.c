@@ -70,6 +70,14 @@
 static int open_sysfs(ami_device *dev, const char *attr, int mode);
 
 /**
+ * discard_handle() - Delete a handle that could not be set up.
+ * @dev: Pointer to device handle.
+ *
+ * The last error stays the one that made the setup fail.
+ */
+static void discard_handle(ami_device **dev);
+
+/**
  * get_new_device_handle() - Get a fresh handle for a specific device.
  * @new_dev: Variable to store new handle.
  * @addr: PCI address of old handle.
@@ -157,23 +165,36 @@ static int open_sysfs(ami_device *dev, const char *attr, int mode)
 }
 
 /*
+ * Delete a handle that could not be set up.
+ */
+static void discard_handle(ami_device **dev)
+{
+	struct ami_error_state err = { 0 };
+
+	ami_save_error(&err);
+	ami_dev_delete(dev);
+	ami_restore_error(&err);
+}
+
+/*
  * Get a fresh handle for a specific device.
  */
 static int get_new_device_handle(ami_device **new_dev, const struct ami_pci_addr *addr,
 	bool with_sensors)
 {
 	int ret = AMI_STATUS_ERROR;
-	ami_device *dev = NULL;
 
 	if (!new_dev || (*new_dev))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	ret = ami_dev_find_addr(&dev, addr);
+	ret = ami_dev_find_addr(new_dev, addr);
 
-	if (ret == AMI_STATUS_OK) {
-		/* Check if we need to setup sensors. */
-		if (!with_sensors || ((ret = ami_sensor_discover(dev)) == AMI_STATUS_OK))
-			*new_dev = dev;
+	/* Check if we need to setup sensors. */
+	if ((ret == AMI_STATUS_OK) && with_sensors) {
+		ret = ami_sensor_discover(*new_dev);
+
+		if (ret != AMI_STATUS_OK)
+			discard_handle(new_dev);
 	}
 
 	return ret;
@@ -364,7 +385,12 @@ static int find_dev(ami_device **dev, uint32_t domain, int b, int d, int f,
 		return AMI_API_ERROR(AMI_ERROR_ENOMEM);
 
 	**dev = found;
-	return ami_dev_register(*dev);
+	ret = ami_dev_register(*dev);
+
+	if (ret != AMI_STATUS_OK)
+		discard_handle(dev);
+
+	return ret;
 }
 
 /*****************************************************************************/
@@ -526,8 +552,12 @@ int ami_dev_bringup(const char *bdf, ami_device **dev)
 	if (!bdf || !dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	if (ami_dev_find(bdf, dev) == AMI_STATUS_OK)
+	if (ami_dev_find(bdf, dev) == AMI_STATUS_OK) {
 		ret = ami_sensor_discover(*dev);
+
+		if (ret != AMI_STATUS_OK)
+			discard_handle(dev);
+	}
 
 	return ret;
 }

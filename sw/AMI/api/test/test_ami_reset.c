@@ -70,6 +70,8 @@ static char             cdev_path[PATH_MAX]; /* last device file opened */
 static const char      *fail_write;          /* writes to paths containing this fail */
 static int              fail_readdir;        /* directory reads until one fails, -1: none */
 static bool             fail_sensors;
+static unsigned long    fail_ioctl;          /* this request fails */
+static int              n_cdev;              /* device files open */
 static bool             list_domains;        /* the driver lists domains other than 0 */
 static long             slept;               /* ms */
 
@@ -197,6 +199,8 @@ static int setup(void **state)
 	fail_write = NULL;
 	fail_readdir = -1;
 	fail_sensors = false;
+	fail_ioctl = 0;
+	n_cdev = 0;
 	list_domains = false;
 	slept = 0;
 
@@ -251,6 +255,7 @@ int __wrap_open(const char *path, int flags, ...)
 	if (!strncmp(path, "/dev/ami", 8)) {
 		snprintf(cdev_path, sizeof(cdev_path), "%s", path);
 		path = "/dev/null";
+		n_cdev++;
 	}
 
 	return __real_open(redirect(path, buf), flags, mode);
@@ -343,8 +348,27 @@ ssize_t __wrap_write(int fd, const void *buf, size_t size)
 	return size;
 }
 
+extern int __real_close(int fd);
+
+int __wrap_close(int fd)
+{
+	char link[64] = { 0 };
+	char path[PATH_MAX] = { 0 };
+
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+	if (__real_readlink(link, path, sizeof(path) - 1) > 0 && !strcmp(path, "/dev/null"))
+		n_cdev--;
+
+	return __real_close(fd);
+}
+
 int __wrap_ioctl(int fd, unsigned long request, ...)
 {
+	if (fail_ioctl && request == fail_ioctl) {
+		errno = EPERM;
+		return -1;
+	}
+
 	return 0;
 }
 
@@ -472,6 +496,35 @@ void test_find(void **state)
 	assert_int_equal(ami_dev_bringup("c1:00.0", &dev), AMI_STATUS_OK);
 	assert_non_null(dev->sensors);
 	ami_dev_delete(&dev);
+}
+
+/* A handle that cannot be set up is not returned and leaves nothing open. */
+void test_setup_error(void **state)
+{
+	ami_device *dev = NULL;
+
+	fail_ioctl = AMI_IOC_APP_SETUP;
+	assert_int_equal(ami_dev_find("c1:00.0", &dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_null(dev);
+	assert_int_equal(n_cdev, 0);
+
+	fail_ioctl = 0;
+	fail_sensors = true;
+	assert_int_equal(ami_dev_bringup("c1:00.0", &dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ERET);
+	assert_null(dev);
+	assert_int_equal(n_cdev, 0);
+
+	/* the card is back, but the new handle cannot be set up like the old one */
+	fail_sensors = false;
+	assert_int_equal(ami_dev_bringup("c1:00.0", &dev), AMI_STATUS_OK);
+	assert_int_equal(n_cdev, 1);
+	fail_sensors = true;
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ERET);
+	assert_null(dev);
+	assert_int_equal(n_cdev, 0);
 }
 
 void test_get_pci_port(void **state)
@@ -748,6 +801,7 @@ int main(void)
 		RESET_TEST(test_parse),
 		RESET_TEST(test_find_next),
 		RESET_TEST(test_find),
+		RESET_TEST(test_setup_error),
 		RESET_TEST(test_get_pci_port),
 		RESET_TEST(test_domain),
 		RESET_TEST(test_two_domains),

@@ -116,8 +116,8 @@ enum AMI_PCIE_DEVICE_ID {
  * attached to the AMI driver. Upon success, it populates all necessary
  * fields in the device struct that gets passed into this function. This
  * can then be used as a device handle to all other API calls that need it.
- * If no device is found, or the end of list has been reached an error is
- * returned and the `dev` parameter is not modified.
+ * If no device is found, the end of list has been reached, or the device cannot
+ * be set up, an error is returned and `*dev` is still NULL.
  *
  * Note that `prev` must not be a handle to a device which was deleted.
  *
@@ -162,6 +162,8 @@ int ami_dev_find(const char *bdf, ami_device **dev);
  * @bdf: Human readable BDF of the device to search for.
  * @dev: Pointer to device handle.
  *
+ * On error, `*dev` is still NULL and there is nothing to delete.
+ *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
  */
 int ami_dev_bringup(const char *bdf, ami_device **dev);
@@ -203,6 +205,9 @@ int ami_dev_request_access(ami_device *dev);
  * do not have any open device handles pointing to the same device - this
  * could lead to stability issues!
  *
+ * After an error, `*dev` is either a valid handle (the old one or a new one),
+ * which must still be deleted with `ami_dev_delete`, or NULL.
+ *
  * This function requires sudo/root permissions.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
@@ -217,6 +222,9 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf);
  * re-initialise it once the hot reset is complete. It is important that you
  * do not have any other open device handles pointing to the same device - this
  * could lead to stability issues!
+ *
+ * After an error, `*dev` is either a valid handle (the old one or a new one),
+ * which must still be deleted with `ami_dev_delete`, or NULL.
  *
  * This function requires sudo/root permissions.
  *

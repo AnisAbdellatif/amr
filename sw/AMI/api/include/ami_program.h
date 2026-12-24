@@ -158,7 +158,9 @@ int ami_prog_update_fpt(ami_device *dev, const char *path, uint8_t boot_device,
  * @dev: Device handle.
  * @partition: Partition number to set.
  *
- * NOTE: This function will update the given device handle.
+ * NOTE: This function will update the given device handle. After an error,
+ * `*dev` is either a valid handle, which must still be deleted with
+ * `ami_dev_delete`, or NULL.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
  */

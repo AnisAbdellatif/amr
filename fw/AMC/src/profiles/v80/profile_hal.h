@@ -25,7 +25,11 @@
 #endif
 
 #define HAL_SMBUS_FEATURE    (1) /* SMBus stack present (real FAL vs stub) */
-#define HAL_PL_SMBUS_FEATURE (1) /* SMBus IP is in PL -> defer init until PDI load */
+/* SMBus IP is in PL -> defer init until PDI load. Built with 0 for a monolithic
+ * (DFX) image, whose PL is up before AMC starts. */
+#ifndef HAL_PL_SMBUS_FEATURE
+#define HAL_PL_SMBUS_FEATURE (1)
+#endif
 #define HAL_SMBUS_BASE_ADDR  (XPAR_SMBUS_0_BASEADDR)
 #define HAL_SMBUS_ADDR       (0x18)
 #define HAL_SMBUS_INTERRUPT                                       \

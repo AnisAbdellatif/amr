@@ -24,6 +24,7 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
@@ -78,6 +79,7 @@ static bool             fail_sensors;
 static unsigned long    fail_ioctl;          /* this request fails */
 static int              n_cdev;              /* device files open */
 static bool             list_domains;        /* the driver lists domains other than 0 */
+static bool             interrupt;           /* the user wants to stop the first removal */
 static long             slept;               /* ms */
 static int              other_lock = -1;     /* the PCI lock of another process */
 static long             other_lock_ms;       /* how long it is held */
@@ -210,6 +212,7 @@ static int setup(void **state)
 	fail_ioctl = 0;
 	n_cdev = 0;
 	list_domains = false;
+	interrupt = false;
 	slept = 0;
 
 	make_dir("/run", "", "");
@@ -380,6 +383,12 @@ ssize_t __wrap_write(int fd, const void *buf, size_t size)
 	if (!strcmp(file, "remove")) {
 		struct fake_func *f = get_func(strrchr(path, '/') + 1);
 
+		if (interrupt) {
+			interrupt = false;
+			raise(SIGINT);
+			raise(SIGTERM);
+			raise(SIGHUP);
+		}
 		event("-", f->name);
 		f->present = false;
 	} else if (!strcmp(file, "rescan")) {
@@ -1086,6 +1095,47 @@ void test_no_lock_file(void **state)
 	ami_dev_delete(&dev);
 }
 
+static void on_signal(int sig)
+{
+	event("signal", "");
+}
+
+/* A signal has to wait until the card is back. */
+void test_signals(void **state)
+{
+	static const int signals[] = { SIGINT, SIGTERM, SIGHUP };
+	struct sigaction action = { .sa_handler = on_signal };
+	struct sigaction old[3];
+	sigset_t before, after;
+	ami_device *dev = find("c1:00.0");
+
+	for (int i = 0; i < 3; i++)
+		sigaction(signals[i], &action, &old[i]);
+	pthread_sigmask(SIG_SETMASK, NULL, &before);
+
+	interrupt = true;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_string_equal(events, REMOVED " reset release rescan signal signal signal");
+
+	events[0] = '\0';
+	interrupt = true;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
+	assert_events("boot " REMOVED " rescan signal signal signal");
+
+	/* also after an error */
+	events[0] = '\0';
+	interrupt = true;
+	fail_write = "/rescan";
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_ERROR);
+	assert_string_equal(events, REMOVED " signal signal signal");
+
+	pthread_sigmask(SIG_SETMASK, NULL, &after);
+	for (int i = 0; i < 3; i++) {
+		assert_int_equal(sigismember(&after, signals[i]), sigismember(&before, signals[i]));
+		sigaction(signals[i], &old[i], NULL);
+	}
+}
+
 /*****************************************************************************/
 
 #define RESET_TEST(f)	cmocka_unit_test_setup_teardown(f, setup, teardown)
@@ -1112,6 +1162,7 @@ int main(void)
 		RESET_TEST(test_boot_errors),
 		RESET_TEST(test_lock),
 		RESET_TEST(test_no_lock_file),
+		RESET_TEST(test_signals),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

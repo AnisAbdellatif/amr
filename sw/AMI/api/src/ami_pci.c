@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <libgen.h>
 #include <dirent.h>
+#include <signal.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 
@@ -63,9 +64,10 @@
 
 /* The lock held by this thread; flock() already works between threads. */
 static __thread struct {
-	int  fd;         /* invalid if the shared lock goes without the file */
-	int  depth;
-	bool exclusive;
+	int      fd;       /* invalid if the shared lock goes without the file */
+	int      depth;
+	bool     exclusive;
+	sigset_t signals;  /* mask to restore, if exclusive */
 } lock = { .fd = AMI_INVALID_FD };
 
 /*****************************************************************************/
@@ -334,6 +336,16 @@ int ami_pci_lock(bool exclusive)
 	lock.depth = 1;
 	lock.exclusive = exclusive;
 
+	if (exclusive) {
+		sigset_t set;
+
+		sigemptyset(&set);
+		sigaddset(&set, SIGINT);
+		sigaddset(&set, SIGTERM);
+		sigaddset(&set, SIGHUP);
+		pthread_sigmask(SIG_BLOCK, &set, &lock.signals);
+	}
+
 	return AMI_STATUS_OK;
 }
 
@@ -350,6 +362,10 @@ void ami_pci_unlock(void)
 		close(lock.fd);
 
 	lock.fd = AMI_INVALID_FD;
+
+	/* last, a pending signal may end the process here */
+	if (lock.exclusive)
+		pthread_sigmask(SIG_SETMASK, &lock.signals, NULL);
 }
 
 /*

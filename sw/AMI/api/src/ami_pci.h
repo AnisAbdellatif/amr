@@ -134,6 +134,10 @@ int ami_pci_port(const struct ami_pci_addr *addr, char port[AMI_PCI_NAME_MAX]);
  * If the lock file cannot be opened, the exclusive lock fails; the shared one
  * is granted anyway, as flashing alone is no worse without it.
  *
+ * While the calling thread has the exclusive lock, SIGINT, SIGTERM and SIGHUP
+ * are blocked for it, so that they do not end the process with the card out of
+ * the PCI tree. They take effect when the lock is released.
+ *
  * Calls may be nested within a thread, but not exclusive inside shared.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR. Only on success, ami_pci_unlock()

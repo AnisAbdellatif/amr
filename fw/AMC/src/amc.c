@@ -1141,7 +1141,8 @@ static void vConfigureSharedMemTable(void)
 	uint8_t* pucDestAdd   = NULL;
 	uint32_t uuid         = 0;
 
-	xShmTable.ulMagicNum               = HAL_SHARED_MEM_TABLE_MAGIC_NO;
+	/* The magic number tells AMI that the table is complete, so it is written last */
+	xShmTable.ulMagicNum               = 0;
 	xShmTable.xRingBuf.ulRingBufOffset = HAL_SHARED_MEM_TABLE_SIZE;
 	xShmTable.xRingBuf.ulRingBufLen    = HAL_RPU_RING_BUFFER_LEN;
 	xShmTable.xStatus.ulStatusOff      = HAL_SHARED_MEM_TABLE_SIZE + HAL_RPU_RING_BUFFER_LEN;
@@ -1189,6 +1190,10 @@ static void vConfigureSharedMemTable(void)
 	pvOSAL_MemCpy(pucDestAdd, &uuid, sizeof(uuid));
 	HAL_FLUSH_CACHE_DATA((HAL_RPU_SHARED_MEMORY_BASEADDR + xShmTable.xUuid.ulUuidOff),
 		xShmTable.xUuid.ulUuidLen);
+
+	/* Everything above has been flushed - publish the table */
+	HAL_IO_WRITE32(HAL_SHARED_MEM_TABLE_MAGIC_NO,
+		HAL_RPU_SHARED_MEMORY_BASEADDR + offsetof(HALShmTable, ulMagicNum));
 }
 
 /**

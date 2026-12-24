@@ -463,6 +463,36 @@ static umode_t amc_is_visible(const void *data, enum hwmon_sensor_types type,
 }
 
 /**
+ * has_amc() - Check that there is an AMC behind the cached sensor data.
+ * @pf_dev: The PCI device data.
+ *
+ * Return: True unless the AMC is gone, in which case the cache is stale.
+ */
+static bool has_amc(struct pf_dev_struct *pf_dev)
+{
+	return (pf_dev->state != PF_DEV_STATE_NO_AMC) &&
+		(pf_dev->state != PF_DEV_STATE_SHUTDOWN);
+}
+
+/**
+ * get_sensor_pf_dev() - `get_pf_dev_entry` for the non-standard attributes.
+ * @dev: The hwmon device.
+ *
+ * Return: Referenced device data, or NULL if unavailable or without an AMC.
+ */
+static struct pf_dev_struct *get_sensor_pf_dev(struct device *dev)
+{
+	struct pf_dev_struct *pf_dev = get_pf_dev_entry(dev, PF_DEV_CACHE_DEV);
+
+	if (pf_dev && !has_amc(pf_dev)) {
+		put_pf_dev_entry(pf_dev);
+		pf_dev = NULL;
+	}
+
+	return pf_dev;
+}
+
+/**
  * get_sensor_value() - Get the value of a sensor attribute.
  * @pf_dev: The PCI device data.
  * @type: The requested sensor type.
@@ -789,8 +819,10 @@ static ssize_t temp_average_show(struct device *dev, struct device_attribute *da
 	if (!dev || !da || !buf)
 		return 0;
 
-	pf_dev = dev_get_drvdata(dev);
 	sensor_da = to_sensor_dev_attr_2(da);
+	pf_dev = get_sensor_pf_dev(dev);
+	if (!pf_dev)
+		return -ENODEV;
 
 	mutex_lock(&pf_dev->sensor_lock);
 	ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
@@ -799,6 +831,7 @@ static ssize_t temp_average_show(struct device *dev, struct device_attribute *da
 		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
 			SENSOR_ATTR_AVERAGE, sensor_da->index, &value);
 	mutex_unlock(&pf_dev->sensor_lock);
+	put_pf_dev_entry(pf_dev);
 	if (ret)
 		return ret;
 
@@ -873,13 +906,16 @@ static ssize_t sensor_status_show(struct device *dev, struct device_attribute *d
 	if (!dev || !da || !buf)
 		return 0;
 
-	pf_dev = dev_get_drvdata(dev);
 	sensor_da = to_sensor_dev_attr_2(da);
+	pf_dev = get_sensor_pf_dev(dev);
+	if (!pf_dev)
+		return -ENODEV;
 
 	mutex_lock(&pf_dev->sensor_lock);
 	ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
 		SENSOR_ATTR_STATUS, sensor_da->index, &status);
 	mutex_unlock(&pf_dev->sensor_lock);
+	put_pf_dev_entry(pf_dev);
 	if (ret)
 		return ret;
 
@@ -1047,8 +1083,10 @@ static ssize_t sensor_label_show(struct device *dev, struct device_attribute *da
 	if (!dev || !da || !buf)
 		return 0;
 
-	pf_dev = dev_get_drvdata(dev);
 	sensor_da = to_sensor_dev_attr_2(da);
+	pf_dev = get_sensor_pf_dev(dev);
+	if (!pf_dev)
+		return -ENODEV;
 
 	/* The label points into the cache, so print it under the lock. */
 	mutex_lock(&pf_dev->sensor_lock);
@@ -1057,6 +1095,7 @@ static ssize_t sensor_label_show(struct device *dev, struct device_attribute *da
 	if (!ret)
 		ret = snprintf(buf, PAGE_SIZE, "%s\n", (char *)label_addr);
 	mutex_unlock(&pf_dev->sensor_lock);
+	put_pf_dev_entry(pf_dev);
 
 	return ret;
 }
@@ -1241,6 +1280,10 @@ static int read_sensor_val_locked(struct pf_dev_struct *pf_dev,
 				return -EINVAL;
 		}
 	}
+
+	/* Don't serve cached values once the AMC is gone. */
+	if (!has_amc(pf_dev))
+		return -ENODEV;
 
 	/*
 	 * Update sensor readings.

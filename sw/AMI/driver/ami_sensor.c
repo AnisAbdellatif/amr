@@ -8,6 +8,12 @@
 #include <linux/kthread.h>
 #include <linux/delay.h>
 #include <linux/jiffies.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+#include <linux/unaligned.h>
+#else
+#include <asm/unaligned.h>
+#endif
 
 #include "ami_top.h"
 #include "ami_sensor.h"
@@ -611,10 +617,10 @@ long make_val(enum sdr_value_type type, uint8_t size, uint8_t *data)
 			return (long)(*(uint8_t *)data);
 
 		case SDR_VALUE_SIZE_WORD:
-			return (long)(*(uint16_t *)data);
+			return (long)get_unaligned_le16(data);
 
 		case SDR_VALUE_SIZE_DWORD:
-			return (long)(*(uint32_t *)data);
+			return (long)get_unaligned_le32(data);
 
 		default:
 			break;

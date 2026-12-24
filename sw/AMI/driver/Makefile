@@ -22,7 +22,7 @@ CFLAGS       :=
 # $(PWD) is not updated by "make -C"; kbuild sets $(src) when it re-reads this file
 DRIVER_DIR   := $(CURDIR)
 INCLUDE_DIRS := $(src)
-KERNEL_DIR   := /lib/modules/`uname -r`/build
+KERNEL_DIR   ?= /lib/modules/$(or $(KERNELRELEASE),$(shell uname -r))/build
 
 #CFLAGS_file_name will apply the macros to those files
 # CFLAGS_versal_amc.o:=-DDEBUG

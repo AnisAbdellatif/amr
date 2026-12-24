@@ -16,6 +16,7 @@
 #include <sys/resource.h>
 #include <sys/eventfd.h>
 #include <time.h>
+#include <sys/utsname.h>
 
 /* Test includes */
 #include "test_harness.h"
@@ -25,6 +26,7 @@
 
 /* AMI API includes */
 #include "ami_internal.h"
+#include "ami_program.h"
 
 /*****************************************************************************/
 /* Defines                                                                   */
@@ -397,7 +399,30 @@ void test_happy_ami_stop_watching_events(void **state)
 	assert_int_equal(ami_watch_driver_events(&evt, count_events, NULL), AMI_STATUS_OK);
 	assert_int_equal(eventfd_write(evt.efd, 3), 0);
 	assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
-	assert_int_equal(event_calls, 1);
+	assert_int_equal(event_total, 3);
+}
+
+void test_happy_ami_watch_pdi_progress(void **state)
+{
+	/* One full chunk of the driver (6 MiB) and a short one */
+	const uint32_t chunk = 6144 * 1024;
+	struct ami_pdi_progress progress = { 0 };
+	struct ami_event_data evt = { 0 };
+	struct utsname uts = { 0 };
+	int major = 0, minor = 0;
+	bool counts_events = false;
+
+	assert_int_equal(uname(&uts), 0);
+	assert_int_equal(sscanf(uts.release, "%d.%d", &major, &minor), 2);
+	counts_events = (major > 6) || ((major == 6) && (minor >= 8));
+
+	/* Happy path - two events read in one go add up to the image size */
+	event_total = 0;
+	progress.bytes_to_write = chunk + 100;
+	assert_int_equal(ami_watch_driver_events(&evt, count_events, &progress), AMI_STATUS_OK);
+	assert_int_equal(eventfd_write(evt.efd, counts_events ? 2 : chunk + 100), 0);
+	assert_int_equal(ami_stop_watching_events(&evt), AMI_STATUS_OK);
+	assert_int_equal(event_total, chunk + 100);
 }
 
 /*****************************************************************************/
@@ -417,6 +442,7 @@ int main(void)
 		cmocka_unit_test(test_fail_ami_parse_bdf),
 		cmocka_unit_test(test_fail_ami_watch_driver_events),
 		cmocka_unit_test(test_happy_ami_stop_watching_events),
+		cmocka_unit_test(test_happy_ami_watch_pdi_progress),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

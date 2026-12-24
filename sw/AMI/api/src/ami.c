@@ -42,6 +42,9 @@
 #define EVENT_POLL_FDS		(2)  /* driver events, stop request */
 #define EVENT_POLL_TIMEOUT_MS	(1000)
 
+/* Bytes per PDI progress event: PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER in driver/ami_program.h */
+#define DRIVER_PDI_CHUNK_BYTES	(6144 * 1024)
+
 #define MSEC_TO_SEC(msec)	(msec / 1000)
 #define MSEC_TO_NSEC(msec)	((msec % 1000) * 1000000)
 
@@ -93,7 +96,7 @@ static void *ami_event_thread(void *data)
 	uint64_t efd_ctr = 0;
 	bool stop = false;
 	int ready = 0;
-	uint64_t chunk_size = PDI_CHUNK_SIZE * PDI_CHUNK_MULTIPLIER;
+	uint64_t remaining = 0;
 	enum ami_event_status status = AMI_EVENT_STATUS_TIMEOUT;
 
 	if (!data)
@@ -101,6 +104,9 @@ static void *ami_event_thread(void *data)
 
 	d = (struct ami_event_data*)data;
 	p = d->callback_data;
+
+	if (p)
+		remaining = p->bytes_to_write;
 
 	/* callback is necessary */
 	if (!d->callback)
@@ -136,19 +142,21 @@ static void *ami_event_thread(void *data)
 			stop = true;  /* broken descriptor, polling it again would spin */
 		}
 
-		if (kernel_version_cmp("6.8.0") >= 0) {
-			d->callback(
-				status,
-				p ? (p->bytes_to_write > chunk_size ? chunk_size : p->bytes_to_write):1,
-				d->callback_data
-			);
-		} else {
-			d->callback(
-				status,
-				efd_ctr,
-				d->callback_data
-			);
+		/*
+		 * Since 6.8 the driver can only add 1 per chunk, older kernels add
+		 * the byte count. The short chunk is not the last one sent (the first
+		 * chunk is), so cap the running total at the image size.
+		 */
+		if (p && (kernel_version_cmp("6.8.0") >= 0)) {
+			efd_ctr *= DRIVER_PDI_CHUNK_BYTES;
+
+			if (efd_ctr > remaining)
+				efd_ctr = remaining;
+
+			remaining -= efd_ctr;
 		}
+
+		d->callback(status, efd_ctr, d->callback_data);
 	}
 
 	return NULL;

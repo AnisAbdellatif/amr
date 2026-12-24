@@ -10,6 +10,7 @@
 
 #include <linux/types.h>
 #include <linux/errno.h>
+#include <linux/semaphore.h>
 
 #include "ami.h"
 #include "ami_gcq.h"
@@ -280,6 +281,17 @@ struct amc_proxy_heartbeat_response {
 };
 
 /**
+ * struct gcq_shared_page - part of the shared memory, used by one command at a time
+ * @sema: held for the command which uses the page
+ * @orphaned: nobody waits for that command any more, so only the AMC can end it.
+ *   Only changed for the command which holds the page.
+ */
+struct gcq_shared_page {
+	struct semaphore	sema;
+	bool			orphaned;
+};
+
+/**
  * struct amc_proxy_cmd_struct: dynamically allocated per command request/response
  *
  * @cmd_list: used to store the list element
@@ -295,7 +307,7 @@ struct amc_proxy_heartbeat_response {
  * @cmd_suppress_dbg: flag to indicate debug suppressed for command
  * @cmd_opcode: opcode associated with the command
  * @timed_out: boolean indicating if this command timed out
- * @cmd_page_sema: semaphore of the shared memory page used by the command or NULL
+ * @cmd_page: shared memory page used by the command or NULL
  * @orphaned: nobody waits for this command any more
  * @cmd_quiet: don't log errors - the AMC is already known not to answer
  *
@@ -320,7 +332,7 @@ struct amc_proxy_cmd_struct {
 	bool			cmd_suppress_dbg;
 	uint32_t		cmd_opcode;
 	bool			timed_out;
-	struct semaphore	*cmd_page_sema;
+	struct gcq_shared_page	*cmd_page;
 	bool			orphaned;
 	bool			cmd_quiet;
 };

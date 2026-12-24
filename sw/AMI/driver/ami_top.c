@@ -167,8 +167,6 @@ static void amc_event_cb(enum amc_event_id id, void *data)
 
 			if (!pf_dev || !pf_dev->amc_ctrl_ctxt) {
 				PR_ERR("AMC Heartbeat callback cannot recover!");
-			} else if (pf_dev->state == PF_DEV_STATE_SHUTDOWN) {
-				break;
 			} else if (id == AMC_EVENT_ID_HEARTBEAT_FATAL) {
 				stop_gcq_services(pf_dev->amc_ctrl_ctxt);
 				/* Overwrite the device state */

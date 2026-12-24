@@ -13,7 +13,6 @@
 #include <unistd.h>
 #include <string.h>
 #include <errno.h>
-#include <libgen.h>
 #include <dirent.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -61,25 +60,13 @@
 #define SYSFS_PCI_LINK_WIDTH_C	"link_width_current"
 #define SYSFS_PCI_LINK_WIDTH_M	"link_width_max"
 
-/* For PCI reloading */
-
-/*
- * NOTE: The following delays may need tweaking.
- * It is possible that a device may not show up after a rescan
- * if improper delays are used!
- */
-#define HOT_RESET_SBR_SET_DELAY_MS	(2)
-#define HOT_RESET_RESCAN_DELAY_MS	(5000)
-
-#define PCI_DEV_DIR			"/sys/bus/pci/devices/0000:%02x:%02x.%1x"
-#define PCI_BRIDGE_CONTROL		(0x3e)
-#define PCI_BRIDGE_CTL_BUS_RESET	(0x40)
-
-#define SYSFS_ENABLE			"1"
 #define SYSFS_PCI_CONFIG		"/sys/bus/pci/devices/%s/config"
-#define SYSFS_PCI_REMOVE		PCI_DEV_DIR "/remove"
-#define SYSFS_PCI_RESCAN		"/sys/bus/pci/rescan"
-#define SYSFS_PCI_DEVICES_DIR		"/sys/bus/pci/devices"
+#define SYSFS_PCI_OVERRIDE		"/sys/bus/pci/devices/%s/driver_override"
+#define SYSFS_PCI_UNBIND		"/sys/bus/pci/devices/%s/driver/unbind"
+
+/* The driver a device has to be bound to */
+#define VFIO_DRIVER			"vfio-pci"
+#define SYSFS_VFIO_DIR			"/sys/bus/pci/drivers/" VFIO_DRIVER
 
 /*****************************************************************************/
 /* Local function declarations                                               */
@@ -101,57 +88,83 @@ static bool amc_version_is_compatible(uint8_t major, uint8_t minor);
 static int open_sysfs(ami_device *dev, const char *attr, int mode);
 
 /**
- * get_new_device_handle() - Get a fresh handle for a specific device.
- * @new_dev: Variable to store new handle.
- * @bdf: BDF of old handle.
- * @with_sensors: Did the old handle have sensor data?
+ * fopen_sysfs() - Open a sysfs node as a stream for reading.
+ * @dev: Device handle.
+ * @attr: Attribute name.
  *
- * This function is essentially a wrapper for `ami_dev_find_next` which performs
- * some additional setup to ensure that the new device handle is in the same
- * state as the old handle (i.e., if the old handle had sensor data, an attempt
- * will be made to fetch sensor data for the new handle also).
+ * Return: The stream (NULL on error).
+ */
+static FILE *fopen_sysfs(ami_device *dev, const char *attr);
+
+/**
+ * write_sysfs() - Write a string to a sysfs file.
+ * @path: Full path of the file.
+ * @str: String to write.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
+ */
+static int write_sysfs(const char *path, const char *str);
+
+/**
+ * discard_handle() - Delete a handle that could not be set up.
+ * @dev: Pointer to device handle.
+ *
+ * The last error stays the one that made the setup fail.
+ */
+static void discard_handle(ami_device **dev);
+
+/**
+ * is_ready() - Check if a device is in the state READY.
+ * @dev: Device handle.
+ *
+ * Return: true if it is; otherwise the last error is set.
+ */
+static bool is_ready(ami_device *dev);
+
+/**
+ * bring_back() - Bring a card back into the PCI tree after it was removed.
+ * @dev: Device handle; replaced by a new one if it was deleted (may be NULL).
+ * @addr: PCI address of the device.
+ * @funcs: All functions of the card.
+ * @bound: For each function, was it bound to vfio-pci?
+ * @n_funcs: Number of functions.
+ * @with_sensors: Did the old handle have sensor data?
+ * @ready: Must the device be READY?
+ * @ret: Result of the reset so far; if it is an error, it is also the result
+ *   of this function, and the last error stays the one that belongs to it.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
  */
-static int get_new_device_handle(ami_device **new_dev, uint16_t bdf, bool with_sensors);
+static int bring_back(ami_device **dev, const struct ami_pci_addr *addr,
+	const struct ami_pci_addr *funcs, const bool *bound, int n_funcs,
+	bool with_sensors, bool ready, int ret);
 
 /**
- * pci_remove() - Remove a device from the PCI tree.
- * @bdf: Numeric BDF of the device to remove.
- *
- * Note that the device to be removed need not be a device attached to the AMI
- * driver - it can be any generic PCI device.
- *
- * Sudo/root permissions are required.
- *
- * If the provided device is attached to the AMI driver, it must be deleted
- * before calling this function, otherwise a SIGBUS will be sent to the calling
- * application. If this is not handled, the process will be terminated.
+ * find_legacy() - Find the next device attached to the AMI kernel driver.
+ * @dev: Pointer to device handle.
+ * @b: Device must have this bus number (can be AMI_ANY_DEV)
+ * @d: Device must have this device number (can be AMI_ANY_DEV)
+ * @f: Device must have this function number (can be AMI_ANY_DEV)
+ * @prev: Previous device handle (may be NULL)
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
  */
-static int pci_remove(uint16_t bdf);
+static int find_legacy(ami_device **dev, int b, int d, int f, ami_device *prev);
 
 /**
- * pci_remove_slot() - Remove all PCI functions for a given bus/device.
- * @bdf: Numeric BDF; function bits are ignored.
- *
- * This helper removes all present functions (.0 - .7) on the same slot.
- * Missing functions are ignored.
+ * find_dev() - Find the next device that matches the specified criteria.
+ * @dev: Pointer to device handle.
+ * @domain: Device must be in this PCI domain (can be AMI_PCI_DOMAIN_ANY)
+ * @b: Device must have this bus number (can be AMI_ANY_DEV)
+ * @d: Device must have this device number (can be AMI_ANY_DEV)
+ * @f: Device must have this function number (can be AMI_ANY_DEV)
+ * @prev: Previous device handle (may be NULL)
+ * @unique: Fail if more than one device matches.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
  */
-static int pci_remove_slot(uint16_t bdf);
-
-/**
- * pci_rescan() - Rescan the PCI tree.
- *
- * Sudo/root permissions are required. This function will not return
- * until any new devices have been fully initialized/probed.
- *
- * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
- */
-static int pci_rescan(void);
+static int find_dev(ami_device **dev, uint32_t domain, int b, int d, int f,
+	ami_device *prev, bool unique);
 
 /*****************************************************************************/
 /* Local function definitions                                                */
@@ -275,186 +288,238 @@ static int open_sysfs(ami_device *dev, const char *attr, int mode)
 {
 	int file = AMI_INVALID_FD;
 	char path[AMI_SYSFS_PATH_MAX] = { 0 };
+	char name[AMI_PCI_NAME_MAX] = { 0 };
+	struct ami_pci_addr addr = { 0 };
 
 	if (!dev || !attr)
 		return file;
 
-	snprintf(
-		path,
-		AMI_SYSFS_PATH_MAX,
-		AMI_DEV_SYSFS_NODE,
-		AMI_PCI_BUS(dev->bdf),
-		AMI_PCI_DEV(dev->bdf),
-		AMI_PCI_FUNC(dev->bdf),
-		attr
-	);
+	addr = ami_dev_get_addr(dev);
+	ami_pci_name(&addr, name);
+	snprintf(path, AMI_SYSFS_PATH_MAX, AMI_DEV_SYSFS_NODE, name, attr);
 
 	return open(path, mode);
 }
 
 /*
- * Get a fresh handle for a specific device.
+ * Open a sysfs node as a stream.
  */
-static int get_new_device_handle(ami_device **new_dev, uint16_t bdf, bool with_sensors)
+static FILE *fopen_sysfs(ami_device *dev, const char *attr)
 {
-	int ret = AMI_STATUS_ERROR;
-	ami_device *dev = NULL;
+	int file = open_sysfs(dev, attr, O_RDONLY);
 
-	if (!new_dev || (*new_dev))
-		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+	return (file == AMI_INVALID_FD) ? NULL : fdopen(file, "r");
+}
 
-	ret = ami_dev_find_next(
-		&dev,
-		AMI_PCI_BUS(bdf),
-		AMI_PCI_DEV(bdf),
-		AMI_PCI_FUNC(bdf),
-		NULL
-	);
+/*
+ * Write a string to a sysfs file.
+ */
+static int write_sysfs(const char *path, const char *str)
+{
+	int ret = AMI_STATUS_OK;
+	int file = open(path, O_WRONLY);
 
-	if (ret == AMI_STATUS_OK) {
-		/* Check if we need to setup sensors. */
-		if (!with_sensors || ((ret = ami_sensor_discover(dev)) == AMI_STATUS_OK)) {
-			*new_dev = dev;
-		} else {
-			/* Sensor discovery failed - clean up the device handle to avoid leak */
-			ami_dev_delete(&dev);
-		}
-	}
+	if (file == AMI_INVALID_FD)
+		return AMI_API_ERROR_M(AMI_ERROR_EBADF, "%s: %s", path, strerror(errno));
 
+	if (write(file, str, strlen(str)) == AMI_LINUX_STATUS_ERROR)
+		ret = AMI_API_ERROR_M(AMI_ERROR_EIO, "%s: %s", path, strerror(errno));
+
+	close(file);
 	return ret;
 }
 
 /*
- * Remove a device from the PCI tree.
+ * Delete a handle that could not be set up.
  */
-static int pci_remove(uint16_t bdf)
+static void discard_handle(ami_device **dev)
+{
+	struct ami_error_state err = { 0 };
+
+	ami_save_error(&err);
+	ami_dev_delete(dev);
+	ami_restore_error(&err);
+}
+
+/*
+ * Check if a device is in the state READY.
+ */
+static bool is_ready(ami_device *dev)
+{
+	char state[AMI_DEV_STATE_SIZE] = { 0 };
+
+	if (ami_dev_get_state(dev, state) != AMI_STATUS_OK)
+		return false;
+
+	if (strcmp(state, AMI_DEV_READY_STR) != 0) {
+		(void)AMI_API_ERROR_M(AMI_ERROR_ERET, "device is in state %s", state);
+		return false;
+	}
+
+	return true;
+}
+
+/*
+ * Bring a card back into the PCI tree after it was removed.
+ */
+static int bring_back(ami_device **dev, const struct ami_pci_addr *addr,
+	const struct ami_pci_addr *funcs, const bool *bound, int n_funcs,
+	bool with_sensors, bool ready, int ret)
+{
+	struct ami_error_state err = { 0 };
+	ami_device *new_dev = NULL;
+	bool reopen = dev && !(*dev);
+	bool was_vfio = false;
+
+	ami_save_error(&err);
+	ret = ami_keep_first(ret, ami_pci_rescan_wait(funcs, n_funcs), &err);
+
+	/* all of them: VFIO opens a device only if its whole IOMMU group is free */
+	for (int i = 0; i < n_funcs; i++) {
+		if (!bound[i])
+			continue;
+
+		ret = ami_keep_first(ret, ami_dev_bind_vfio(&funcs[i]), &err);
+
+		was_vfio |= (funcs[i].func == addr->func);
+	}
+
+	/* without a handle, only check that the device works */
+	if (!reopen && (dev || !was_vfio))
+		return ret;
+
+	ret = ami_keep_first(ret, ami_dev_reopen(&new_dev, addr, ready && was_vfio), &err);
+
+	if (!dev) {
+		ami_dev_delete(&new_dev);
+		ami_restore_error(&err);
+		return ret;
+	}
+
+	if (new_dev && with_sensors) {
+		int step = ami_sensor_discover(new_dev);
+
+		ret = ami_keep_first(ret, step, &err);
+
+		if (step != AMI_STATUS_OK)
+			discard_handle(&new_dev);
+	}
+
+	*dev = new_dev;
+	return ret;
+}
+
+/*
+ * Allocate a handle that is not open yet.
+ */
+static ami_device *new_handle(const struct ami_pci_addr *addr, bool wait_for_amc)
+{
+	ami_device *dev = calloc(1, sizeof(ami_device));
+
+	if (!dev)
+		return NULL;
+
+	dev->bdf = AMI_MK_BDF(addr->bus, addr->dev, addr->func);
+	dev->domain = addr->domain;
+	dev->cdev = AMI_INVALID_FD;
+	dev->use_userspace_gcq = true;
+	dev->quick_open = !wait_for_amc;
+	strcpy(dev->cached_name, "UNKNOWN");
+	strcpy(dev->cached_state, "UNKNOWN");
+	return dev;
+}
+
+/*
+ * Find the next device attached to the AMI kernel driver.
+ */
+static int find_legacy(ami_device **dev, int b, int d, int f, ami_device *prev)
 {
 	int ret = AMI_STATUS_ERROR;
-	int file = AMI_INVALID_FD;
-	char path[AMI_SYSFS_PATH_MAX] = { 0 };
 
-	snprintf(
-		path,
-		AMI_SYSFS_PATH_MAX,
-		SYSFS_PCI_REMOVE,
-		AMI_PCI_BUS(bdf),
-		AMI_PCI_DEV(bdf),
-		AMI_PCI_FUNC(bdf)
-	);
+	/* For reading the device file. */
+	FILE *file = NULL;
+	char *line = NULL;
+	size_t len = 0;
+	bool passed_prev = false;
+	int previous_dev = 0;
+	int current_line = 0;
+	struct ami_version driver_ver = { 0 };
+	/* Parsed values. */
+	int map[AMI_BDF_MAP_MAX] = { 0, 0, 0, AMI_STATUS_ERROR, AMI_STATUS_ERROR };
 
-	if ((file = open(path, O_WRONLY)) != AMI_INVALID_FD) {
-		if (write(file, SYSFS_ENABLE, strlen(SYSFS_ENABLE)) != AMI_LINUX_STATUS_ERROR)
-			ret = AMI_STATUS_OK;
-		else
-			ret = AMI_API_ERROR(AMI_ERROR_EIO);
-
-		close(file);
+	/* Check driver version */
+	if (ami_get_driver_version(&driver_ver) != AMI_STATUS_ERROR) {
+		if ((GIT_TAG_VER_MAJOR != driver_ver.major) || (GIT_TAG_VER_MINOR != driver_ver.minor))
+			return AMI_API_ERROR(AMI_ERROR_EVER);
 	} else {
-		ret = AMI_API_ERROR(AMI_ERROR_EBADF);
+		return AMI_STATUS_ERROR;
 	}
 
-	return ret;
-}
+	file = fopen(AMI_DEVICES_MAP, "r");
 
-/*
- * Remove all PCI functions on a slot from the PCI tree.
- */
-static int pci_remove_slot(uint16_t bdf)
-{
-	int ret = AMI_STATUS_ERROR;
-	int remove_ret = AMI_STATUS_ERROR;
-	bool removed_any = false;
-	DIR *pci_dir = NULL;
-	struct dirent *entry = NULL;
-	uint8_t functions[8] = { 0 };
-	bool function_seen[8] = { false };
-	int function_count = 0;
-	int i = 0;
-	int j = 0;
-	uint8_t bus = AMI_PCI_BUS(bdf);
-	uint8_t dev = AMI_PCI_DEV(bdf);
-	unsigned int domain = 0;
-	unsigned int bus_scan = 0;
-	unsigned int dev_scan = 0;
-	unsigned int fn_scan = 0;
-	char remove_path[AMI_SYSFS_PATH_MAX] = { 0 };
+	if (file) {
+		int nread = 0;
+		bool found = false;
 
-	pci_dir = opendir(SYSFS_PCI_DEVICES_DIR);
-	if (!pci_dir)
-		return AMI_API_ERROR(AMI_ERROR_EBADF);
+		while ((nread = getline(&line, &len, file)) != AMI_LINUX_STATUS_ERROR) {
+			/* First line is the number of devices. */
+			if (0 == current_line++)
+				continue;
 
-	while ((entry = readdir(pci_dir)) != NULL) {
-		if (sscanf(entry->d_name, "%x:%x:%x.%x", &domain, &bus_scan, &dev_scan, &fn_scan) != 4)
-			continue;
+			int iScan = sscanf(
+				line,
+				"%02x:%02x.%1x %d %d",
+				&map[AMI_BDF_MAP_BUS],
+				&map[AMI_BDF_MAP_DEV],
+				&map[AMI_BDF_MAP_FUNC],
+				&map[AMI_BDF_MAP_DEVN],
+				&map[AMI_BDF_MAP_HWMON]
+			);
 
-		if ((domain != 0) || (bus_scan != bus) || (dev_scan != dev) || (fn_scan > 7))
-			continue;
+			if (iScan == AMI_BDF_MAP_MAX) {
+				if (!passed_prev && (!prev || (previous_dev == prev->cdev_num))) {
+					passed_prev = true;
+				}
 
-		if (!function_seen[fn_scan]) {
-			functions[function_count++] = (uint8_t)fn_scan;
-			function_seen[fn_scan] = true;
-		}
-	}
+				if ((passed_prev) &&
+					((b == AMI_ANY_DEV) || (map[AMI_BDF_MAP_BUS] == b)) &&
+					((d == AMI_ANY_DEV) || (map[AMI_BDF_MAP_DEV] == d)) &&
+					((f == AMI_ANY_DEV) || (map[AMI_BDF_MAP_FUNC] == f))) {
+					/* Initialise device attributes. */
+					found = true;
+					*dev = (ami_device*)calloc(1, sizeof(ami_device));
 
-	closedir(pci_dir);
+					if (*dev) {
+						(*dev)->bdf = AMI_MK_BDF(
+							map[AMI_BDF_MAP_BUS],
+							map[AMI_BDF_MAP_DEV],
+							map[AMI_BDF_MAP_FUNC]
+						);
+						(*dev)->cdev = AMI_INVALID_FD;
+						(*dev)->cdev_num = map[AMI_BDF_MAP_DEVN];
+						(*dev)->hwmon_num = map[AMI_BDF_MAP_HWMON];
+						ret = ami_dev_register(*dev);
+					} else {
+						ret = AMI_API_ERROR(AMI_ERROR_ENOMEM);
+					}
+					break;
+				}
 
-	/* Sort discovered functions in descending order (highest -> lowest). */
-	for (i = 0; i < (function_count - 1); i++) {
-		for (j = (i + 1); j < function_count; j++) {
-			if (functions[i] < functions[j]) {
-				uint8_t tmp = functions[i];
-
-				functions[i] = functions[j];
-				functions[j] = tmp;
+				previous_dev = map[AMI_BDF_MAP_DEVN];
+			} else {
+				ret = AMI_API_ERROR(AMI_ERROR_EFMT);
+				break;
 			}
 		}
-	}
 
-	for (i = 0; i < function_count; i++) {
-		uint8_t fn = functions[i];
-		snprintf(
-			remove_path,
-			AMI_SYSFS_PATH_MAX,
-			SYSFS_PCI_REMOVE,
-			bus,
-			dev,
-			fn
-		);
+		fclose(file);
 
-		/* The remove call for one function may drop sibling nodes too. */
-		if (access(remove_path, F_OK) == AMI_LINUX_STATUS_ERROR)
-			continue;
+		if (line)
+			free(line);
 
-		remove_ret = pci_remove(AMI_MK_BDF(bus, dev, fn));
-		if (remove_ret != AMI_STATUS_OK)
-			return remove_ret;
-
-		removed_any = true;
-	}
-
-	if (!removed_any) {
-		return AMI_API_ERROR(AMI_ERROR_ENODEV);
-	}
-
-	ret = AMI_STATUS_OK;
-	return ret;
-}
-
-/*
- * Rescan the PCI bus.
- */
-static int pci_rescan(void)
-{
-	int ret = AMI_STATUS_ERROR;
-	int file = AMI_INVALID_FD;
-
-	if ((file = open(SYSFS_PCI_RESCAN, O_WRONLY)) != AMI_INVALID_FD) {
-		if (write(file, SYSFS_ENABLE, strlen(SYSFS_ENABLE)) != AMI_LINUX_STATUS_ERROR)
-			ret = AMI_STATUS_OK;
-		else
-			ret = AMI_API_ERROR(AMI_ERROR_EIO);
-
-		close(file);
+		/* Check if device was found. */
+		if ((nread == AMI_LINUX_STATUS_ERROR) && !found)
+			ret = AMI_API_ERROR(AMI_ERROR_ENODEV);
 	} else {
 		ret = AMI_API_ERROR(AMI_ERROR_EBADF);
 	}
@@ -462,10 +527,162 @@ static int pci_rescan(void)
 	return ret;
 }
 
+/*
+ * Find the next device that matches the specified criteria.
+ */
+static int find_dev(ami_device **dev, uint32_t domain, int b, int d, int f,
+	ami_device *prev, bool unique)
+{
+	DIR *dir = NULL;
+	struct dirent *entry = NULL;
+	struct ami_pci_addr found = { 0 };
+	int n = 0;
+	/*
+	 * Without prev, return the first matching device. Otherwise, skip the
+	 * devices up to and including prev, then return the next match.
+	 */
+	bool passed_prev = (prev == NULL);
+
+	if (!dev || *dev)
+		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	/* Without vfio-pci, look for the kernel driver (it lists no domains) */
+	if (access(SYSFS_VFIO_DIR, F_OK) != 0)
+		return find_legacy(dev, b, d, f, prev);
+
+	dir = opendir(SYSFS_VFIO_DIR);
+	if (!dir)
+		return AMI_API_ERROR_M(AMI_ERROR_EBADF, SYSFS_VFIO_DIR ": %s", strerror(errno));
+
+	while ((entry = readdir(dir)) != NULL) {
+		struct ami_pci_addr addr = { 0 };
+
+		/* Directory entries for bound devices are their PCI addresses */
+		if (!ami_pci_parse(entry->d_name, &addr) ||
+		    !metal_vfio_is_supported(entry->d_name))
+			continue;
+
+		if (!passed_prev) {
+			passed_prev = (addr.domain == prev->domain) &&
+				(AMI_MK_BDF(addr.bus, addr.dev, addr.func) == prev->bdf);
+			continue;
+		}
+
+		/* Skip non-zero functions unless asked for: secondary PCIe
+		 * functions do not expose the GCQ/AMC interface. */
+		if (((domain != AMI_PCI_DOMAIN_ANY) && (addr.domain != domain)) ||
+		    ((b != AMI_ANY_DEV) && (addr.bus != b)) ||
+		    ((d != AMI_ANY_DEV) && (addr.dev != d)) ||
+		    (addr.func != ((f != AMI_ANY_DEV) ? f : 0)))
+			continue;
+
+		found = addr;
+		n++;
+
+		if (!unique)
+			break;
+	}
+
+	closedir(dir);
+
+	if (n == 0)
+		return AMI_API_ERROR(AMI_ERROR_ENODEV);
+
+	if (n > 1)
+		return AMI_API_ERROR_M(
+			AMI_ERROR_EINVAL,
+			"%02x:%02x.%x exists in several PCI domains, give the domain",
+			found.bus,
+			found.dev,
+			found.func
+		);
+
+	*dev = new_handle(&found, false);
+	if (!(*dev))
+		return AMI_API_ERROR(AMI_ERROR_ENOMEM);
+
+	/* Fill in the cached info (UUID, state, name). Ignore a failure: the
+	 * device is still there, even if its firmware is not ready. */
+	ami_open_cdev(*dev);
+	return AMI_STATUS_OK;
+}
 
 /*****************************************************************************/
 /* Private API function definitions                                          */
 /*****************************************************************************/
+
+/*
+ * Get the full PCI address of a device.
+ */
+struct ami_pci_addr ami_dev_get_addr(const ami_device *dev)
+{
+	return (struct ami_pci_addr) {
+		.domain = dev->domain,
+		.bus = AMI_PCI_BUS(dev->bdf),
+		.dev = AMI_PCI_DEV(dev->bdf),
+		.func = AMI_PCI_FUNC(dev->bdf),
+	};
+}
+
+/*
+ * Bind a device to vfio-pci again after a rescan.
+ */
+int ami_dev_bind_vfio(const struct ami_pci_addr *addr)
+{
+	int ret = AMI_STATUS_ERROR;
+	char name[AMI_PCI_NAME_MAX] = { 0 };
+	char path[AMI_SYSFS_PATH_MAX] = { 0 };
+
+	/* the driver may know the device ID, or a udev rule was faster */
+	if (ami_pci_bound(addr, VFIO_DRIVER))
+		return AMI_STATUS_OK;
+
+	/* an override set before is gone, it belonged to the removed device */
+	ami_pci_name(addr, name);
+	snprintf(path, AMI_SYSFS_PATH_MAX, SYSFS_PCI_OVERRIDE, name);
+	if (write_sysfs(path, VFIO_DRIVER) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	snprintf(path, AMI_SYSFS_PATH_MAX, SYSFS_PCI_UNBIND, name);
+	if ((access(path, F_OK) == 0) && !ami_pci_bound(addr, VFIO_DRIVER))
+		write_sysfs(path, name);
+
+	ret = write_sysfs(SYSFS_VFIO_DIR "/bind", name);
+
+	/* the write fails too if the udev rule bound it in the meantime */
+	return ami_pci_bound(addr, VFIO_DRIVER) ? AMI_STATUS_OK :
+		(ret != AMI_STATUS_OK) ? ret :
+		AMI_API_ERROR_M(AMI_ERROR_ENODEV, "%s is not bound to " VFIO_DRIVER, name);
+}
+
+/*
+ * Get a handle for a card that was reset.
+ */
+int ami_dev_reopen(ami_device **dev, const struct ami_pci_addr *addr, bool ready)
+{
+	char name[AMI_PCI_NAME_MAX] = { 0 };
+
+	/* the AMC starts its log again */
+	ami_pci_name(addr, name);
+	gcq_userspace_clear_log_index_for_bdf(name);
+
+	if (!ready)
+		return find_dev(dev, addr->domain, addr->bus, addr->dev, addr->func, NULL, true);
+
+	/* opening it would also work with the ami driver */
+	if (!ami_pci_bound(addr, VFIO_DRIVER))
+		return AMI_API_ERROR_M(AMI_ERROR_ENODEV, "%s is not bound to " VFIO_DRIVER, name);
+
+	if (ami_dev_open_addr(dev, addr, true) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	if (!is_ready(*dev)) {
+		discard_handle(dev);
+		return AMI_STATUS_ERROR;
+	}
+
+	return AMI_STATUS_OK;
+}
 
 /*
  * Open a character device file.
@@ -476,6 +693,8 @@ int ami_open_cdev(ami_device *dev)
 	int fd = AMI_INVALID_FD;
 	char path[AMI_DEV_NAME_MAX] = { 0 };
 	GCQCfg gcq_cfg;
+	struct ami_pci_addr addr = { 0 };
+	char bdf_str[AMI_PCI_NAME_MAX] = { 0 };
 	char product_name_buf[AMI_MFG_INFO_MAX_STR] = {0};
 
 	if (!dev)
@@ -489,27 +708,12 @@ int ami_open_cdev(ami_device *dev)
 		return AMI_STATUS_OK;  /* Device already opened */
 	}
 
-	uint8_t bus = (dev->bdf >> 8) & 0xFF;
-	uint8_t device = (dev->bdf >> 3) & 0x1F;
-	uint8_t func = dev->bdf & 0x7;
+	addr = ami_dev_get_addr(dev);
+	ami_pci_name(&addr, bdf_str);
 
 	/* Detect if device is bound to vfio-pci */
 	{
-		char bdf_str[32];
-		char driver_symlink[256];
-		char driver_target[256];
-		ssize_t link_len;
-		bool vfio_bound = false;
-
-		snprintf(bdf_str, sizeof(bdf_str), "0000:%02x:%02x.%x", bus, device, func);
-		snprintf(driver_symlink, sizeof(driver_symlink),
-			 "/sys/bus/pci/devices/%s/driver", bdf_str);
-		link_len = readlink(driver_symlink, driver_target,
-				    sizeof(driver_target) - 1);
-		if (link_len > 0) {
-			driver_target[link_len] = '\0';
-			vfio_bound = (strstr(driver_target, "vfio-pci") != NULL);
-		}
+		bool vfio_bound = ami_pci_bound(&addr, VFIO_DRIVER);
 
 		if (!vfio_bound) {
 			fprintf(stderr,
@@ -625,7 +829,8 @@ int ami_open_cdev(ami_device *dev)
 	/* Fallback to old kernel driver (legacy IOCTL path) */
 	dev->use_userspace_gcq = false;
 
-	snprintf(dev->cdev_name, AMI_DEV_NAME_MAX, "ami-bdf-%02x:%02x.%x", bus, device, func);
+	snprintf(dev->cdev_name, AMI_DEV_NAME_MAX, "ami-bdf-%02x:%02x.%x",
+		addr.bus, addr.dev, addr.func);
 	snprintf(path, AMI_DEV_NAME_MAX, "/dev/%.32s", dev->cdev_name);
 
 	fd = open(path, O_RDWR | O_NONBLOCK);
@@ -729,193 +934,24 @@ int ami_dev_deregister(ami_device *dev)
 }
 
 /*
- * Find the next PCI device attached to the AMI driver.
+ * Find the next supported PCI device bound to vfio-pci.
  */
 int ami_dev_find_next(ami_device **dev, int b, int d, int f, ami_device *prev)
 {
-	int ret = AMI_STATUS_ERROR;
-
-	/* For reading the device file. */
-	FILE *file = NULL;
-	char *line = NULL;
-	size_t len = 0;
-	bool passed_prev = false;
-	int previous_dev = 0;
-	int current_line = 0;
-	struct ami_version driver_ver = { 0 };
-	/* Parsed values. */
-	int map[AMI_BDF_MAP_MAX] = { 0, 0, 0, AMI_STATUS_ERROR, AMI_STATUS_ERROR };
-
-	if (!dev || *dev)
-		return AMI_API_ERROR(AMI_ERROR_EINVAL);
-
-	/* Check if any devices are bound to vfio-pci */
-	if (access("/sys/bus/pci/drivers/vfio-pci", F_OK) == 0) {
-		DIR *vfio_dir;
-		struct dirent *entry;
-		unsigned int domain, bus_num, dev_num, func_num;
-		/*
-		 * When prev is NULL this is the first call — return the first
-		 * matching device.  When prev is set, skip devices up to and
-		 * including prev->bdf, then return the next match.
-		 */
-		bool prev_found = (prev == NULL);
-
-		vfio_dir = opendir("/sys/bus/pci/drivers/vfio-pci");
-		if (!vfio_dir)
-			return AMI_STATUS_ERROR;
-
-		while ((entry = readdir(vfio_dir)) != NULL) {
-			/* Directory entries for bound devices are BDF strings */
-			if (sscanf(entry->d_name, "%x:%x:%x.%x",
-				   &domain, &bus_num, &dev_num, &func_num) != 4)
-				continue;
-
-			if (!metal_vfio_is_supported(entry->d_name))
-				continue;
-
-			/* Skip until we have passed the previously returned device */
-			if (!prev_found) {
-				uint16_t entry_bdf = (uint16_t)
-					((bus_num << 8) | (dev_num << 3) | func_num);
-				if (entry_bdf == prev->bdf)
-					prev_found = true;
-				continue;
-			}
-
-			/* Apply BDF filter; skip non-zero functions (secondary PCIe
-			 * functions do not expose the GCQ/AMC interface). */
-			if ((b == AMI_ANY_DEV || b == (int)bus_num) &&
-			    (d == AMI_ANY_DEV || d == (int)dev_num) &&
-			    (f == AMI_ANY_DEV || f == (int)func_num) &&
-			    (f != AMI_ANY_DEV || func_num == 0)) {
-				*dev = calloc(1, sizeof(ami_device));
-				if (*dev) {
-					(*dev)->bdf = (uint16_t)
-						((bus_num << 8) | (dev_num << 3) | func_num);
-					(*dev)->cdev = AMI_INVALID_FD;
-					(*dev)->use_userspace_gcq = true;
-					(*dev)->info_cached = false;
-					strncpy((*dev)->cached_name, "UNKNOWN",
-						sizeof((*dev)->cached_name) - 1);
-					strncpy((*dev)->cached_state, "UNKNOWN",
-						sizeof((*dev)->cached_state) - 1);
-					(*dev)->cached_uuid[0] = '\0';
-					(*dev)->quick_open = true;  /* never stall during enumeration */
-					/* Open VFIO device to populate cached info (UUID,
-					 * state, name).  Ignore failure — the device is
-					 * still enumerated even if firmware is not ready. */
-					ami_open_cdev(*dev);
-					closedir(vfio_dir);
-					return AMI_STATUS_OK;
-				}
-			}
-		}
-
-		closedir(vfio_dir);
-		return AMI_STATUS_ERROR;
-	}
-
-	/* Legacy kernel driver path */
-	/* Check driver version */
-	if (ami_get_driver_version(&driver_ver) != AMI_STATUS_ERROR) {
-		if ((GIT_TAG_VER_MAJOR != driver_ver.major) || (GIT_TAG_VER_MINOR != driver_ver.minor))
-			return AMI_API_ERROR(AMI_ERROR_EVER);
-	} else {
-		return AMI_STATUS_ERROR;
-	}
-
-	file = fopen(AMI_DEVICES_MAP, "r");
-
-	if (file) {
-		int nread = 0;
-		bool found = false;
-
-		while ((nread = getline(&line, &len, file)) != AMI_LINUX_STATUS_ERROR) {
-			/* First line is the number of devices. */
-			if (0 == current_line++)
-				continue;
-
-			int iScan = sscanf(
-				line,
-				"%02x:%02x.%1x %d %d",
-				&map[AMI_BDF_MAP_BUS],
-				&map[AMI_BDF_MAP_DEV],
-				&map[AMI_BDF_MAP_FUNC],
-				&map[AMI_BDF_MAP_DEVN],
-				&map[AMI_BDF_MAP_HWMON]
-			);
-
-			if (iScan == AMI_BDF_MAP_MAX) {
-				if (!passed_prev && (!prev || (previous_dev == prev->cdev_num))) {
-					passed_prev = true;
-				}
-
-				if ((passed_prev) &&
-					((b == AMI_ANY_DEV) || (map[AMI_BDF_MAP_BUS] == b)) &&
-					((d == AMI_ANY_DEV) || (map[AMI_BDF_MAP_DEV] == d)) &&
-					((f == AMI_ANY_DEV) || (map[AMI_BDF_MAP_FUNC] == f))) {
-					/* Initialise device attributes. */
-					found = true;
-					*dev = (ami_device*)calloc(1, sizeof(ami_device));
-
-					if (*dev) {
-						(*dev)->bdf = AMI_MK_BDF(
-							map[AMI_BDF_MAP_BUS],
-							map[AMI_BDF_MAP_DEV],
-							map[AMI_BDF_MAP_FUNC]
-						);
-						(*dev)->cdev = AMI_INVALID_FD;
-						(*dev)->cdev_num = map[AMI_BDF_MAP_DEVN];
-						(*dev)->hwmon_num = map[AMI_BDF_MAP_HWMON];
-						ret = ami_dev_register(*dev);
-					} else {
-						ret = AMI_API_ERROR(AMI_ERROR_ENOMEM);
-					}
-					break;
-				}
-
-				previous_dev = map[AMI_BDF_MAP_DEVN];
-			} else {
-				ret = AMI_API_ERROR(AMI_ERROR_EFMT);
-				break;
-			}
-		}
-
-		fclose(file);
-
-		if (line)
-			free(line);
-
-		/* Check if device was found. */
-		if ((nread == AMI_LINUX_STATUS_ERROR) && !found)
-			ret = AMI_API_ERROR(AMI_ERROR_ENODEV);
-	} else {
-		ret = AMI_API_ERROR(AMI_ERROR_EBADF);
-	}
-
-	return ret;
+	return find_dev(dev, AMI_PCI_DOMAIN_ANY, b, d, f, prev, false);
 }
 
 /*
- * Open a VFIO device by numeric BDF with optional AMC-ready wait.
+ * Open a VFIO device with optional AMC-ready wait.
  */
-int ami_dev_open_bdf(ami_device **dev, uint16_t bdf, bool wait_for_amc)
+int ami_dev_open_addr(ami_device **dev, const struct ami_pci_addr *addr, bool wait_for_amc)
 {
 	if (!dev || *dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	*dev = calloc(1, sizeof(ami_device));
+	*dev = new_handle(addr, wait_for_amc);
 	if (!*dev)
 		return AMI_API_ERROR(AMI_ERROR_ENOMEM);
-
-	(*dev)->bdf = bdf;
-	(*dev)->cdev = AMI_INVALID_FD;
-	(*dev)->use_userspace_gcq = true;
-	(*dev)->info_cached = false;
-	(*dev)->quick_open = !wait_for_amc;
-	strncpy((*dev)->cached_name, "UNKNOWN", sizeof((*dev)->cached_name) - 1);
-	strncpy((*dev)->cached_state, "UNKNOWN", sizeof((*dev)->cached_state) - 1);
 
 	if (ami_open_cdev(*dev) != AMI_STATUS_OK) {
 		free(*dev);
@@ -931,20 +967,12 @@ int ami_dev_open_bdf(ami_device **dev, uint16_t bdf, bool wait_for_amc)
  */
 int ami_dev_find(const char *bdf, ami_device **dev)
 {
-	uint16_t bdf_num = 0;
+	struct ami_pci_addr addr = { 0 };
 
-	if (!dev)
+	if (!dev || !ami_pci_parse(bdf, &addr))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	bdf_num = ami_parse_bdf(bdf);
-
-	return ami_dev_find_next(
-		dev,
-		AMI_PCI_BUS(bdf_num),
-		AMI_PCI_DEV(bdf_num),
-		AMI_PCI_FUNC(bdf_num),
-		NULL
-	);
+	return find_dev(dev, addr.domain, addr.bus, addr.dev, addr.func, NULL, true);
 }
 
 /*
@@ -957,8 +985,12 @@ int ami_dev_bringup(const char *bdf, ami_device **dev)
 	if (!bdf || !dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	if (ami_dev_find(bdf, dev) == AMI_STATUS_OK)
+	if (ami_dev_find(bdf, dev) == AMI_STATUS_OK) {
 		ret = ami_sensor_discover(*dev);
+
+		if (ret != AMI_STATUS_OK)
+			discard_handle(dev);
+	}
 
 	return ret;
 }
@@ -1033,46 +1065,159 @@ int ami_dev_request_access(ami_device *dev)
 }
 
 /*
+ * Remove a device from the PCI tree and rescan the bus, with the lock held.
+ */
+static int pci_reload(ami_device **dev, struct ami_pci_addr addr)
+{
+	int ret = AMI_STATUS_ERROR;
+	struct ami_pci_addr funcs[AMI_PCI_FUNCS_MAX] = { 0 };
+	bool bound[AMI_PCI_FUNCS_MAX] = { false };
+	int n_funcs = 0;
+	int n_removed = 0;
+	bool has_sensors = dev && ((*dev)->sensors != NULL);
+	bool ready = false;
+
+	/* every function of the card, while it is still there */
+	ret = ami_pci_find_card(&addr, funcs, &n_funcs);
+
+	/* a device lost by an earlier reset or removal comes back with a rescan */
+	if ((ret != AMI_STATUS_OK) && (ami_last_error == AMI_ERROR_ENODEV)) {
+		ret = ami_pci_rescan();
+
+		if (ret == AMI_STATUS_OK)
+			ret = ami_pci_find_card(&addr, funcs, &n_funcs);
+	}
+
+	if (ret != AMI_STATUS_OK)
+		return ret;
+
+	for (int i = 0; i < n_funcs; i++)
+		bound[i] = ami_pci_bound(&funcs[i], VFIO_DRIVER);
+
+	/*
+	 * Expect the state it is in now: a card without a running AMC is not
+	 * READY, and one without the driver may be here to be recovered.
+	 */
+	if (dev) {
+		ready = is_ready(*dev);
+	} else if (ami_pci_bound(&addr, VFIO_DRIVER)) {
+		ami_device *old = NULL;
+
+		if (ami_dev_open_addr(&old, &addr, false) == AMI_STATUS_OK)
+			ready = is_ready(old);
+
+		/* the removal waits until nobody has the device open */
+		ami_dev_delete(&old);
+	}
+
+	/* siblings first (e.g. QDMA at .1), so none keeps a stale binding */
+	ret = ami_pci_remove_siblings(&addr, funcs, n_funcs, &n_removed);
+
+	if (ret == AMI_STATUS_OK) {
+		if (dev)
+			ami_dev_delete(dev);
+
+		ret = ami_pci_remove(&addr);
+	}
+
+	/* whatever happened, do not leave a function out of the tree */
+	return bring_back(dev, &addr, funcs, bound, n_funcs, has_sensors, ready, ret);
+}
+
+/*
  * Remove a device from the PCI tree and rescan the bus.
  */
 int ami_dev_pci_reload(ami_device **dev, const char *bdf)
 {
 	int ret = AMI_STATUS_ERROR;
-	uint16_t bdf_num = 0;
-	bool has_sensors = false;
+	struct ami_pci_addr addr = { 0 };
 
 	/* Only `bdf` or `dev` may be specified (not both); *dev must be non-NULL */
 	if ((bdf && dev) || (!dev && !bdf) || (dev && (!(*dev))))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	if (dev) {
-		char bdf_str[32];
+	if (dev)
+		addr = ami_dev_get_addr(*dev);
+	else if (!ami_pci_parse(bdf, &addr))
+		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-		bdf_num = (*dev)->bdf;
-		has_sensors = ((*dev)->sensors != NULL);
-		snprintf(bdf_str, sizeof(bdf_str), "0000:%02x:%02x.%x",
-			 AMI_PCI_BUS(bdf_num), AMI_PCI_DEV(bdf_num),
-			 AMI_PCI_FUNC(bdf_num));
-		gcq_userspace_clear_log_index_for_bdf(bdf_str);
-		ami_dev_delete(dev);
-	} else {
-		bdf_num = ami_parse_bdf(bdf);
-		gcq_userspace_clear_log_index_for_bdf(bdf);
-	}
+	if (ami_pci_lock(true) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
 
-	if (pci_remove_slot(bdf_num) == AMI_STATUS_OK) {
-		if ((ret = pci_rescan()) == AMI_STATUS_OK) {
-			/* Check if we need to update the device handle. */
-			if (dev)
-				ret = get_new_device_handle(
-					dev,
-					bdf_num,
-					has_sensors
-				);
-		}
-	}
+	ret = pci_reload(dev, addr);
+	ami_pci_unlock();
 
 	return ret;
+}
+
+/*
+ * Perform a hot reset on a device, with the lock held.
+ *
+ * Every function of the card is removed from the PCI tree before the reset
+ * and comes back with the rescan after it. Any failure once something has
+ * been removed still ends in a rescan (and a fresh handle when possible):
+ * a function left out of the tree would otherwise stay gone until a reboot.
+ *
+ * BOOT_SEL is not sent: the bus reset also resets the AMC.
+ */
+static int hot_reset(ami_device **dev)
+{
+	int ret = AMI_STATUS_ERROR;
+	char config_path[AMI_SYSFS_PATH_MAX] = { 0 };
+	int config = AMI_INVALID_FD;
+	char port[AMI_PCI_NAME_MAX] = { 0 };
+
+	/* The device itself and its siblings */
+	struct ami_pci_addr funcs[AMI_PCI_FUNCS_MAX] = { 0 };
+	bool bound[AMI_PCI_FUNCS_MAX] = { false };
+	int n_funcs = 0;
+	int n_removed = 0;
+
+	/* Store data so we can restore the handle later. */
+	struct ami_pci_addr addr = ami_dev_get_addr(*dev);
+	bool has_sensors = ((*dev)->sensors != NULL);
+
+	/* As for a reload: a card that was not READY may stay so */
+	bool ready = is_ready(*dev);
+
+	/* Need the port so we can write to PCI config space. */
+	if (ami_pci_port(&addr, port) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	/* Every function of the card, while it is still there */
+	if (ami_pci_find_card(&addr, funcs, &n_funcs) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	for (int i = 0; i < n_funcs; i++)
+		bound[i] = ami_pci_bound(&funcs[i], VFIO_DRIVER);
+
+	snprintf(config_path, AMI_SYSFS_PATH_MAX, SYSFS_PCI_CONFIG, port);
+	config = open(config_path, O_RDWR | O_SYNC);
+
+	if (config == AMI_INVALID_FD)
+		return AMI_API_ERROR(AMI_ERROR_EBADF);
+
+	/* The other functions first, while the card is still up */
+	ret = ami_pci_remove_siblings(&addr, funcs, n_funcs, &n_removed);
+
+	/* Remove device */
+	if (ret == AMI_STATUS_OK) {
+		ami_dev_delete(dev);
+		ret = ami_pci_remove(&addr);
+	}
+
+	/* The PDI reloads here */
+	if (ret == AMI_STATUS_OK)
+		ret = ami_pci_bus_reset(config);
+
+	/* Finished with the config */
+	close(config);
+
+	/* Nothing was touched yet */
+	if (*dev && (n_removed == 0))
+		return ret;
+
+	return bring_back(dev, &addr, funcs, bound, n_funcs, has_sensors, ready, ret);
 }
 
 /*
@@ -1081,157 +1226,16 @@ int ami_dev_pci_reload(ami_device **dev, const char *bdf)
 int ami_dev_hot_reset(ami_device **dev)
 {
 	int ret = AMI_STATUS_ERROR;
-	char config_path[AMI_SYSFS_PATH_MAX] = { 0 };
-	int config = AMI_INVALID_FD;
-	char port[AMI_DEV_PCI_PORT_SIZE] = { 0 };
-	uint16_t bridge_ctl = 0;
-
-	/* Store data so we can restore the handle later. */
-	uint16_t bdf = 0;
-	bool has_sensors = false;
 
 	if (!dev || !(*dev))
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	/*
-	 * For VFIO userspace driver: Stop the logging thread to avoid invalid
-	 * PCI reads during reset. Do NOT send BOOT_SEL - SBR performs a
-	 * complete hardware reset that resets AMC, so BOOT_SEL is not needed
-	 * and may interfere with the reset sequence.
-	 */
-	if ((*dev)->use_userspace_gcq && (*dev)->gcq_ctx) {
-		gcq_userspace_stop_logging((*dev)->gcq_ctx);
-	}
+	if (ami_pci_lock(true) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
 
-	/* Need the port so we can write to PCI config space. */
-	ret = ami_dev_get_pci_port(*dev, port);
+	ret = hot_reset(dev);
+	ami_pci_unlock();
 
-	if (ret)
-		return ret;
-
-	snprintf(
-		config_path,
-		AMI_SYSFS_PATH_MAX,
-		SYSFS_PCI_CONFIG,
-		port
-	);
-
-	config = open(config_path, O_RDWR | O_SYNC);
-
-	if (config == AMI_INVALID_FD)
-		return AMI_API_ERROR(AMI_ERROR_EBADF);
-
-	/* Remove device */
-	has_sensors = ((*dev)->sensors != NULL);
-	bdf = (*dev)->bdf;
-	{
-		char bdf_str[32];
-
-		snprintf(bdf_str, sizeof(bdf_str), "0000:%02x:%02x.%x",
-			 AMI_PCI_BUS(bdf), AMI_PCI_DEV(bdf), AMI_PCI_FUNC(bdf));
-		gcq_userspace_clear_log_index_for_bdf(bdf_str);
-	}
-	ami_dev_delete(dev);
-	ret = pci_remove(bdf);
-	if (ret)
-		goto close_config;
-
-	/*
-	 * On some systems, the device that is being reset disappears from the host,
-	 * forcing a system reboot - adding a delay before setting the SBR seems
-	 * to mitigate this issue.
-	 */
-	ami_msleep(HOT_RESET_SBR_SET_DELAY_MS);
-
-	/* Toggle SBR */
-	/* Read current BRIDGE_CONTROL */
-	errno = 0;
-	if (lseek(config, PCI_BRIDGE_CONTROL, SEEK_SET) != AMI_LINUX_STATUS_ERROR) {
-		errno = 0;
-		if (read(config, &bridge_ctl, sizeof(uint16_t)) == AMI_LINUX_STATUS_ERROR) {
-			ret = AMI_API_ERROR_M(
-				AMI_ERROR_EIO,
-				"errno %d (%s)",
-				errno,
-				strerror(errno)
-			);
-			goto close_config;
-		}
-	} else {
-		ret = AMI_API_ERROR_M(
-			AMI_ERROR_EIO,
-			"errno %d (%s)",
-			errno,
-			strerror(errno)
-		);
-		goto close_config;
-	}
-
-	/* Set SBR - PDI will reload here */
-	errno = 0;
-	bridge_ctl |= PCI_BRIDGE_CTL_BUS_RESET;
-	if (lseek(config, PCI_BRIDGE_CONTROL, SEEK_SET) != AMI_LINUX_STATUS_ERROR) {
-		errno = 0;
-		if (write(config, &bridge_ctl, sizeof(uint16_t)) == AMI_LINUX_STATUS_ERROR) {
-			ret = AMI_API_ERROR_M(
-				AMI_ERROR_EIO,
-				"errno %d (%s)",
-				errno,
-				strerror(errno)
-			);
-			goto close_config;
-		}
-	} else {
-		ret = AMI_API_ERROR_M(
-			AMI_ERROR_EIO,
-			"errno %d (%s)",
-			errno,
-			strerror(errno)
-		);
-		goto close_config;
-	}
-
-	/* Wait a short while before resetting the SBR */
-	ami_msleep(HOT_RESET_SBR_SET_DELAY_MS);
-
-	/* Reset SBR */
-	errno = 0;
-	bridge_ctl &= ~PCI_BRIDGE_CTL_BUS_RESET;
-	if (lseek(config, PCI_BRIDGE_CONTROL, SEEK_SET) != AMI_LINUX_STATUS_ERROR) {
-		errno = 0 ;
-		if (write(config, &bridge_ctl, sizeof(uint16_t)) == AMI_LINUX_STATUS_ERROR) {
-			ret = AMI_API_ERROR_M(
-				AMI_ERROR_EIO,
-				"errno %d (%s)",
-				errno,
-				strerror(errno)
-			);
-			goto close_config;
-		}
-	} else {
-		ret = AMI_API_ERROR_M(
-			AMI_ERROR_EIO,
-			"errno %d (%s)",
-			errno,
-			strerror(errno)
-		);
-		goto close_config;
-	}
-
-	/* Give enough time for the PDI to initialize */
-	ami_msleep(HOT_RESET_RESCAN_DELAY_MS);
-
-	/* Finished with the config */
-	close(config);
-
-	/* Rescan bus */
-	ret = pci_rescan();
-
-	/* Update handle */
-	return get_new_device_handle(dev, bdf, has_sensors);
-
-close_config:
-	close(config);
 	return ret;
 }
 
@@ -1329,16 +1333,16 @@ int ami_dev_get_num_devices(uint16_t *num)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	/* Count devices bound to vfio-pci */
-	if (access("/sys/bus/pci/drivers/vfio-pci", F_OK) == 0) {
-		DIR *vfio_dir = opendir("/sys/bus/pci/drivers/vfio-pci");
+	if (access(SYSFS_VFIO_DIR, F_OK) == 0) {
+		DIR *vfio_dir = opendir(SYSFS_VFIO_DIR);
 		if (vfio_dir) {
 			struct dirent *entry;
 			int count = 0;
-			unsigned int dom, b2, d2, f2;
 
 			while ((entry = readdir(vfio_dir)) != NULL) {
-				if (sscanf(entry->d_name, "%x:%x:%x.%x",
-					   &dom, &b2, &d2, &f2) == 4 && f2 == 0 &&
+				struct ami_pci_addr addr = { 0 };
+
+				if (ami_pci_parse(entry->d_name, &addr) && addr.func == 0 &&
 				    metal_vfio_is_supported(entry->d_name))
 					count++;
 			}
@@ -1384,7 +1388,6 @@ int ami_dev_get_pci_link_speed(ami_device *dev, uint8_t *current, uint8_t *max)
 	int ret = AMI_STATUS_ERROR;
 	char raw_buf_c[AMI_SYSFS_STR_MAX] = { 0 };
 	char raw_buf_m[AMI_SYSFS_STR_MAX] = { 0 };
-	char path[256];
 	FILE *fp;
 
 	if (!dev || !current || !max)
@@ -1392,13 +1395,8 @@ int ami_dev_get_pci_link_speed(ami_device *dev, uint8_t *current, uint8_t *max)
 
 	/* For VFIO driver, read from standard PCI sysfs */
 	if (dev->use_userspace_gcq) {
-		uint8_t bus = (dev->bdf >> 8) & 0xFF;
-		uint8_t device = (dev->bdf >> 3) & 0x1F;
-		uint8_t func = dev->bdf & 0x7;
-
 		/* Read current link speed from current_link_speed */
-		snprintf(path, sizeof(path), "/sys/bus/pci/devices/0000:%02x:%02x.%x/current_link_speed", bus, device, func);
-		fp = fopen(path, "r");
+		fp = fopen_sysfs(dev, "current_link_speed");
 		if (fp) {
 			char speed_str[32];
 			if (fscanf(fp, "%s", speed_str) == 1) {
@@ -1417,8 +1415,7 @@ int ami_dev_get_pci_link_speed(ami_device *dev, uint8_t *current, uint8_t *max)
 		}
 
 		/* Read max link speed from max_link_speed */
-		snprintf(path, sizeof(path), "/sys/bus/pci/devices/0000:%02x:%02x.%x/max_link_speed", bus, device, func);
-		fp = fopen(path, "r");
+		fp = fopen_sysfs(dev, "max_link_speed");
 		if (fp) {
 			char speed_str[32];
 			if (fscanf(fp, "%s", speed_str) == 1) {
@@ -1465,7 +1462,6 @@ int ami_dev_get_pci_link_width(ami_device *dev, uint8_t *current, uint8_t *max)
 	int ret = AMI_STATUS_ERROR;
 	char raw_buf_c[AMI_SYSFS_STR_MAX] = { 0 };
 	char raw_buf_m[AMI_SYSFS_STR_MAX] = { 0 };
-	char path[256];
 	FILE *fp;
 
 	if (!dev || !current || !max)
@@ -1473,13 +1469,8 @@ int ami_dev_get_pci_link_width(ami_device *dev, uint8_t *current, uint8_t *max)
 
 	/* For VFIO driver, read from standard PCI sysfs */
 	if (dev->use_userspace_gcq) {
-		uint8_t bus = (dev->bdf >> 8) & 0xFF;
-		uint8_t device = (dev->bdf >> 3) & 0x1F;
-		uint8_t func = dev->bdf & 0x7;
-
 		/* Read current link width */
-		snprintf(path, sizeof(path), "/sys/bus/pci/devices/0000:%02x:%02x.%x/current_link_width", bus, device, func);
-		fp = fopen(path, "r");
+		fp = fopen_sysfs(dev, "current_link_width");
 		if (fp && fscanf(fp, "%hhd", current) == 1) {
 			fclose(fp);
 		} else {
@@ -1488,8 +1479,7 @@ int ami_dev_get_pci_link_width(ami_device *dev, uint8_t *current, uint8_t *max)
 		}
 
 		/* Read max link width */
-		snprintf(path, sizeof(path), "/sys/bus/pci/devices/0000:%02x:%02x.%x/max_link_width", bus, device, func);
-		fp = fopen(path, "r");
+		fp = fopen_sysfs(dev, "max_link_width");
 		if (fp && fscanf(fp, "%hhd", max) == 1) {
 			fclose(fp);
 			ret = AMI_STATUS_OK;
@@ -1527,7 +1517,6 @@ int ami_dev_get_pci_vendor(ami_device *dev, uint16_t *vendor)
 {
 	int ret = AMI_STATUS_ERROR;
 	char raw_buf[AMI_SYSFS_STR_MAX] = { 0 };
-	char path[256];
 	FILE *fp;
 
 	if (!dev || !vendor)
@@ -1535,12 +1524,7 @@ int ami_dev_get_pci_vendor(ami_device *dev, uint16_t *vendor)
 
 	/* For VFIO driver, read from PCI sysfs directly */
 	if (dev->use_userspace_gcq) {
-		uint8_t bus = (dev->bdf >> 8) & 0xFF;
-		uint8_t device = (dev->bdf >> 3) & 0x1F;
-		uint8_t func = dev->bdf & 0x7;
-
-		snprintf(path, sizeof(path), "/sys/bus/pci/devices/0000:%02x:%02x.%x/vendor", bus, device, func);
-		fp = fopen(path, "r");
+		fp = fopen_sysfs(dev, SYSFS_PCI_VENDOR);
 		if (fp && fscanf(fp, "0x%hx", vendor) == 1) {
 			ret = AMI_STATUS_OK;
 		}
@@ -1569,7 +1553,6 @@ int ami_dev_get_pci_device(ami_device *dev, uint16_t *device)
 {
 	int ret = AMI_STATUS_ERROR;
 	char raw_buf[AMI_SYSFS_STR_MAX] = { 0 };
-	char path[256];
 	FILE *fp;
 
 	if (!dev || !device)
@@ -1577,12 +1560,7 @@ int ami_dev_get_pci_device(ami_device *dev, uint16_t *device)
 
 	/* For VFIO driver, read from PCI sysfs directly */
 	if (dev->use_userspace_gcq) {
-		uint8_t bus = (dev->bdf >> 8) & 0xFF;
-		uint8_t dev_num = (dev->bdf >> 3) & 0x1F;
-		uint8_t func = dev->bdf & 0x7;
-
-		snprintf(path, sizeof(path), "/sys/bus/pci/devices/0000:%02x:%02x.%x/device", bus, dev_num, func);
-		fp = fopen(path, "r");
+		fp = fopen_sysfs(dev, SYSFS_PCI_DEVICE);
 		if (fp && fscanf(fp, "0x%hx", device) == 1) {
 			ret = AMI_STATUS_OK;
 		}
@@ -1946,42 +1924,23 @@ int ami_dev_get_amc_version(ami_device *dev, struct amc_version *amc_version)
  */
 int ami_dev_get_pci_port(ami_device *dev, char buf[AMI_DEV_PCI_PORT_SIZE])
 {
-	int ret = AMI_STATUS_ERROR;
-	char dev_path[AMI_SYSFS_PATH_MAX] = { 0 };
-	char link_path[AMI_SYSFS_PATH_MAX] = { 0 };
+	struct ami_pci_addr addr = { 0 };
+	char port[AMI_PCI_NAME_MAX] = { 0 };
 
 	if (!dev || !buf)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	snprintf(
-		dev_path,
-		AMI_SYSFS_PATH_MAX,
-		PCI_DEV_DIR,
-		AMI_PCI_BUS(dev->bdf),
-		AMI_PCI_DEV(dev->bdf),
-		AMI_PCI_FUNC(dev->bdf)
-	);
+	addr = ami_dev_get_addr(dev);
 
-	errno = 0;
-	if (readlink(dev_path, link_path, AMI_SYSFS_PATH_MAX) == AMI_LINUX_STATUS_ERROR) {
-		ret = AMI_API_ERROR_M(
-				AMI_ERROR_ERET,
-				"errno %d (%s)",
-				errno,
-				strerror(errno)
-			);
-	} else {
-		strncpy(
-			buf,
-			basename(dirname(link_path)),
-			AMI_DEV_PCI_PORT_SIZE
-		);
-		buf[AMI_DEV_PCI_PORT_SIZE - 1] = '\0';
+	if (ami_pci_port(&addr, port) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
 
-		ret = AMI_STATUS_OK;
-	}
+	/* a cut name would be another port */
+	if (strlen(port) >= AMI_DEV_PCI_PORT_SIZE)
+		return AMI_API_ERROR(AMI_ERROR_EFMT);
 
-	return ret;
+	strcpy(buf, port);
+	return AMI_STATUS_OK;
 }
 
 /****************************** Device Getters ********************************/

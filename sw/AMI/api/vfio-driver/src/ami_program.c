@@ -360,18 +360,61 @@ cleanup:
 static int do_image_download(ami_device *dev, const char *path, uint8_t boot_device, uint32_t partition,
 	ami_event_handler progress_handler)
 {
+	int ret = AMI_STATUS_ERROR;
+
 	if (!dev || !path)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
+
+	/* No reset of any card while this one is written */
+	if (ami_pci_lock(false) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
 
 	/* VFIO: always reopen GCQ so a prior partial program or FPT probe cannot leave a bad session.
 	 * The reopened device gets a fresh gcq_ctx (per-context CID/pending state), so there is no
 	 * global session to reset here. */
 	ami_close_cdev(dev);
 
-	if (ami_open_cdev(dev) != AMI_STATUS_OK)
-		return AMI_STATUS_ERROR;  /* last error is set by ami_open_cdev */
+	/* last error is set by ami_open_cdev */
+	if (ami_open_cdev(dev) == AMI_STATUS_OK)
+		ret = do_image_download_gcq(dev, path, boot_device, partition, progress_handler);
 
-	return do_image_download_gcq(dev, path, boot_device, partition, progress_handler);
+	ami_pci_unlock();
+	return ret;
+}
+
+/**
+ * send_fpt_update() - Send a request that changes the FPT.
+ * @dev: Device handle.
+ * @req: Request, complete except for its CID.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR
+ */
+static int send_fpt_update(ami_device *dev, struct amc_proxy_cmd_request *req)
+{
+	int ret = AMI_STATUS_ERROR;
+	struct com_queue_entry resp;
+	uint16_t cid = 0;
+
+	/* No reset of any card while this one is written */
+	if (ami_pci_lock(false) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	cid = ami_gcq_allocate_cid(dev->gcq_ctx);
+	req->hdr.cid = cid;
+
+	if ((gcq_userspace_write(dev->gcq_ctx, (const uint8_t *)req, 512, 5000) != GCQ_ERRORS_NONE) ||
+	    (ami_gcq_wait_response(dev->gcq_ctx, cid, &resp, 10000) != 0)) {
+		ret = AMI_API_ERROR(AMI_ERROR_EIO);
+	} else if (resp.rcode != AMC_PROXY_RESULT_SUCCESS) {
+		fprintf(stderr, "[FPT_FLAGS_WR] ERROR: Firmware returned rcode=%u\n", resp.rcode);
+		ret = AMI_API_ERROR(AMI_ERROR_EIO);
+	} else {
+		ret = AMI_STATUS_OK;
+	}
+
+	ami_gcq_free_cid(dev->gcq_ctx, cid);
+	ami_pci_unlock();
+	return ret;
 }
 
 /*****************************************************************************/
@@ -850,86 +893,11 @@ static void pci_remove_all_pf(uint8_t bus, uint8_t dev_num)
 	closedir(pci_dir);
 }
 
-/*
- * Release any existing handle, reset GCQ session state, optionally wait for
- * AMC to quiesce after flash, then open with a full AMC-ready wait (not
- * quick_open).  Matches the device_boot refresh path used before BOOT_SEL.
- */
-int ami_prog_prepare_device_boot(struct ami_device **dev, uint16_t bdf,
-	unsigned int settle_ms)
-{
-	int ret;
-	int retry;
-	const int MAX_RETRIES = 3;
-
-	if (!dev)
-		return AMI_API_ERROR(AMI_ERROR_EINVAL);
-
-	if (*dev)
-		ami_dev_delete(dev);
-
-	/* No global GCQ session to reset — each ami_dev_open_bdf() below creates a
-	 * fresh gcq_ctx with its own CID/pending state. */
-
-	if (settle_ms > 0) {
-		fprintf(stderr,
-			"[DEVICE_BOOT] Waiting %u ms for AMC to settle after flash...\n",
-			settle_ms);
-		ami_msleep((long)settle_ms);
-	}
-
-	/* Retry device open with validation - after flash, AMC may need extra time */
-	for (retry = 0; retry < MAX_RETRIES; retry++) {
-		ret = ami_dev_open_bdf(dev, bdf, true);
-
-		if (ret != AMI_STATUS_OK) {
-			if (retry < MAX_RETRIES - 1) {
-				fprintf(stderr,
-					"[DEVICE_BOOT] GCQ open failed (attempt %d/%d), retrying...\n",
-					retry + 1, MAX_RETRIES);
-				ami_msleep(2000);
-				continue;
-			}
-			return ret;
-		}
-
-		/* Validate GCQ is truly ready by draining any stale completions */
-		if (*dev && (*dev)->gcq_ctx) {
-			ami_gcq_collect_replies((*dev)->gcq_ctx);
-			ami_msleep(200);  /* Brief settle after purge */
-
-			/* Verify GCQ is responsive with a lightweight health check */
-			uint8_t major = 0, minor = 0, patch = 0;
-
-			if (ami_gcq_send_identify((*dev)->gcq_ctx, &major, &minor, &patch) == 0) {
-				fprintf(stderr,
-					"[DEVICE_BOOT] GCQ validated - AMC v%u.%u.%u ready\n",
-					major, minor, patch);
-				return AMI_STATUS_OK;
-			}
-
-			/* IDENTIFY failed - AMC may still be processing flash */
-			fprintf(stderr,
-				"[DEVICE_BOOT] AMC not responsive (attempt %d/%d)\n",
-				retry + 1, MAX_RETRIES);
-			ami_dev_delete(dev);
-
-			if (retry < MAX_RETRIES - 1) {
-				ami_msleep(3000);  /* Longer wait between retries */
-			}
-		} else {
-			/* Device opened but no GCQ context - shouldn't happen */
-			return AMI_STATUS_OK;
-		}
-	}
-
-	return AMI_API_ERROR(AMI_ERROR_EIO);
-}
-
 int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
 {
 	int ret = AMI_STATUS_ERROR;
 	uint16_t saved_bdf = 0;
+	struct ami_pci_addr addr = { 0 };
 	char parent_rescan[PATH_MAX];
 	bool vfio_backend;
 
@@ -937,16 +905,16 @@ int ami_prog_device_boot(struct ami_device **dev, uint32_t partition)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	saved_bdf = (*dev)->bdf;
+	addr = ami_dev_get_addr(*dev);
 
 	/*
 	 * BOOT_SEL must run on a full GCQ session (not quick_open enumeration).
-	 * Callers should use ami_prog_prepare_device_boot() first; this guards
-	 * legacy paths that still pass a quick_open handle.
+	 * Handles from ami_dev_find() are quick_open.
 	 */
 	if ((*dev)->use_userspace_gcq &&
 	    (!(*dev)->gcq_ctx || (*dev)->quick_open)) {
 		ami_dev_delete(dev);
-		if (ami_dev_open_bdf(dev, saved_bdf, true) != AMI_STATUS_OK)
+		if (ami_dev_open_addr(dev, &addr, true) != AMI_STATUS_OK)
 			return AMI_STATUS_ERROR;
 	} else if (ami_open_cdev(*dev) != AMI_STATUS_OK) {
 		return AMI_STATUS_ERROR;
@@ -1078,8 +1046,13 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 		return AMI_API_ERROR(AMI_ERROR_EIO);
 	}
 
+	if (ami_pci_lock(false) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
 	ret = ami_gcq_partition_copy(dev->gcq_ctx, src_device, src_part, dest_device, dest_part,
 	                             src_partition_info.size);
+	ami_pci_unlock();
+
 	return (ret == 0) ? AMI_STATUS_OK : AMI_API_ERROR(AMI_ERROR_EIO);
 }
 
@@ -1131,14 +1104,10 @@ int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
 
 	struct amc_proxy_cmd_request req = {0};
-	struct com_queue_entry resp;
-	uint16_t cid = ami_gcq_allocate_cid(dev->gcq_ctx);
-	uint32_t result;
 
 	/* Build SET_FPT_PARTITION request */
 	req.hdr.opcode = AMC_PROXY_CMD_OPCODE_FPT_FLAGS;  /* 0x6 */
 	req.hdr.state = 1;
-	req.hdr.cid = cid;
 	req.hdr.count = sizeof(req.fpt_partition_payload);
 
 	/* Fill FPT partition payload */
@@ -1152,27 +1121,7 @@ int ami_prog_set_fpt_partition(ami_device *dev, uint8_t boot_device,
 	req.fpt_partition_payload.pdi_size = partition->pdi_size;
 	req.fpt_partition_payload.flags = partition->flags;
 
-	/* Send command */
-	result = gcq_userspace_write(dev->gcq_ctx, (const uint8_t *)&req, 512, 5000);
-	if (result != GCQ_ERRORS_NONE) {
-		ami_gcq_free_cid(dev->gcq_ctx, cid);
-		return AMI_API_ERROR(AMI_ERROR_EIO);
-	}
-
-	/* Wait for response */
-	if (ami_gcq_wait_response(dev->gcq_ctx, cid, &resp, 10000) != 0) {
-		ami_gcq_free_cid(dev->gcq_ctx, cid);
-		return AMI_API_ERROR(AMI_ERROR_EIO);
-	}
-
-	ami_gcq_free_cid(dev->gcq_ctx, cid);
-
-	if (resp.rcode == AMC_PROXY_RESULT_SUCCESS) {
-		return AMI_STATUS_OK;
-	} else {
-		fprintf(stderr, "[FPT_FLAGS_WR] ERROR: Firmware returned rcode=%u\n", resp.rcode);
-		return AMI_API_ERROR(AMI_ERROR_EIO);
-	}
+	return send_fpt_update(dev, &req);
 }
 
 /*
@@ -1188,9 +1137,6 @@ int ami_prog_set_fpt_flags(ami_device *dev, uint8_t boot_device,
 		return AMI_STATUS_ERROR; /* last error is set by ami_open_cdev */
 
 	struct amc_proxy_cmd_request req = {0};
-	struct com_queue_entry resp;
-	uint16_t cid = ami_gcq_allocate_cid(dev->gcq_ctx);
-	uint32_t result;
 
 	/* Build FPT FLAGS update request - minimal payload approach
 	 * Only populate the essential fields needed for a flags-only update.
@@ -1199,7 +1145,6 @@ int ami_prog_set_fpt_flags(ami_device *dev, uint8_t boot_device,
 	 */
 	req.hdr.opcode = AMC_PROXY_CMD_OPCODE_FPT_FLAGS;  /* 0x6 */
 	req.hdr.state = 1;
-	req.hdr.cid = cid;
 	req.hdr.count = sizeof(req.fpt_partition_payload);
 
 	/* Fill minimal FPT partition payload - flags update only */
@@ -1213,27 +1158,7 @@ int ami_prog_set_fpt_flags(ami_device *dev, uint8_t boot_device,
 	req.fpt_partition_payload.pdi_size = 0;   /* Zero - not updating PDI size */
 	req.fpt_partition_payload.flags = flags;  /* Only this field matters */
 
-	/* Send command */
-	result = gcq_userspace_write(dev->gcq_ctx, (const uint8_t *)&req, 512, 5000);
-	if (result != GCQ_ERRORS_NONE) {
-		ami_gcq_free_cid(dev->gcq_ctx, cid);
-		return AMI_API_ERROR(AMI_ERROR_EIO);
-	}
-
-	/* Wait for response */
-	if (ami_gcq_wait_response(dev->gcq_ctx, cid, &resp, 10000) != 0) {
-		ami_gcq_free_cid(dev->gcq_ctx, cid);
-		return AMI_API_ERROR(AMI_ERROR_EIO);
-	}
-
-	ami_gcq_free_cid(dev->gcq_ctx, cid);
-
-	if (resp.rcode == AMC_PROXY_RESULT_SUCCESS) {
-		return AMI_STATUS_OK;
-	} else {
-		fprintf(stderr, "[FPT_FLAGS_WR] ERROR: Firmware returned rcode=%u\n", resp.rcode);
-		return AMI_API_ERROR(AMI_ERROR_EIO);
-	}
+	return send_fpt_update(dev, &req);
 }
 
 /*

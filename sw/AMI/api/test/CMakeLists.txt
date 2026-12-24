@@ -125,6 +125,43 @@ add_test(NAME test_vfio_gcq
 	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
 )
 
+# test_vfio_reset
+
+add_executable(test_vfio_reset
+	test_vfio_reset.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../src/ami_pci.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../src/md5.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_device.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_program.c
+)
+
+target_compile_definitions(test_vfio_reset PRIVATE AMI_USERSPACE_DRIVER_ONLY)
+
+target_include_directories(test_vfio_reset PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/include
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src
+	${CMAKE_CURRENT_SOURCE_DIR}/../include
+	${CMAKE_CURRENT_SOURCE_DIR}/../src
+	${CMAKE_CURRENT_SOURCE_DIR}/../../ext/CMocka/include
+)
+
+target_link_libraries(test_vfio_reset
+	cmocka
+	-Wl,--wrap=open
+	-Wl,--wrap=opendir
+	-Wl,--wrap=mkdir
+	-Wl,--wrap=access
+	-Wl,--wrap=readlink
+	-Wl,--wrap=write
+	-Wl,--wrap=ami_msleep
+)
+
+add_test(NAME test_vfio_reset
+	COMMAND test_vfio_reset
+	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
+)
+
 # test_ami_mem_access.c test setup
 
 add_executable(test_ami_mem_access
@@ -271,6 +308,7 @@ if (COVERAGE_ENABLE)
 		test_ami_device.c
 		test_ami_reset.c
 		test_vfio_gcq.c
+		test_vfio_reset.c
 		test_ami_mem_access.c
 		test_ami_program.c
 		test_ami_sensor.c
@@ -284,6 +322,7 @@ if (COVERAGE_ENABLE)
 			test_ami_device
 			test_ami_reset
 			test_vfio_gcq
+			test_vfio_reset
 			test_ami_mem_access
 			test_ami_program
 			test_ami_sensor

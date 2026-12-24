@@ -1,0 +1,820 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * test_vfio_reset.c - This file contains tests for reload, hot reset and boot
+ * partition changes of cards bound to vfio-pci.
+ *
+ * The PCI tree is a directory with fake sysfs files, the card a few stubs.
+ *
+ * Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <errno.h>
+#include <limits.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <ftw.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+
+#include "cmocka.h"
+
+#include "ami_internal.h"
+#include "ami_device.h"
+#include "ami_device_internal.h"
+#include "ami_sensor_internal.h"
+#include "ami_gcq_common.h"
+#include "ami_mfg_info.h"
+#include "ami_sdr.h"
+#include "metal_compat.h"
+
+/*****************************************************************************/
+/* Fake PCI tree                                                             */
+/*****************************************************************************/
+
+#define PORT	"0000:c0:01.0"
+#define AMI_PF	"0000:c1:00.0"
+#define QDMA_PF	"0000:c1:00.1"
+#define VFIO	"vfio-pci"
+
+/**
+ * struct fake_func - one PCI function
+ * @name: sysfs name
+ * @driver: driver it is bound to (or NULL)
+ * @probes: driver that takes it after a rescan (or NULL)
+ * @override: is its driver_override vfio-pci?
+ * @present: is it in the PCI tree?
+ * @lost: a rescan does not bring it back
+ */
+struct fake_func {
+	const char *name;
+	const char *driver;
+	const char *probes;
+	bool        override;
+	bool        present;
+	bool        lost;
+};
+
+/* The context of the fake GCQ */
+struct gcq_metal_ctx_internal {
+	char name[32];
+	bool open;
+	bool wait;
+};
+
+static struct fake_func funcs[4];
+static int n_funcs;
+static char root[PATH_MAX];
+static char events[2048];      /* what was written to the tree and the card */
+static const char *fail_write; /* writes to paths with this fail */
+static int n_open;             /* open contexts */
+static int n_init;             /* references to the GCQ driver */
+static bool dead;              /* the AMC does not answer */
+static bool dies;              /* the AMC does not survive a reset */
+static bool fail_sensors;
+static long slept;
+
+static void event(const char *what, const char *name)
+{
+	strcat(strcat(strcat(events, events[0] ? " " : ""), what), name);
+}
+
+static void make_path(char *path, const char *fmt, ...)
+{
+	va_list args;
+	int n = snprintf(path, PATH_MAX, "%s", root);
+
+	va_start(args, fmt);
+	vsnprintf(path + n, PATH_MAX - n, fmt, args);
+	va_end(args);
+}
+
+static void make_file(const char *dir, const char *name, size_t size)
+{
+	char path[PATH_MAX] = { 0 };
+	FILE *f = NULL;
+
+	make_path(path, "%s/%s", dir, name);
+	f = fopen(path, "w");
+	assert_non_null(f);
+	assert_int_equal(ftruncate(fileno(f), size), 0);
+	fclose(f);
+}
+
+static void make_dir(const char *dir)
+{
+	char path[PATH_MAX] = { 0 };
+
+	make_path(path, "%s", dir);
+	for (char *c = path + strlen(root) + 1; *c; c++) {
+		if (*c != '/')
+			continue;
+		*c = '\0';
+		mkdir(path, 0755);
+		*c = '/';
+	}
+	mkdir(path, 0755);
+}
+
+static struct fake_func *get_func(const char *name)
+{
+	for (int i = 0; i < n_funcs; i++)
+		if (!strcmp(funcs[i].name, name))
+			return &funcs[i];
+	fail_msg("no function %s", name);
+	return NULL;
+}
+
+static void set_link(bool exists, const char *target, const char *path)
+{
+	unlink(path);
+	if (exists)
+		assert_int_equal(symlink(target, path), 0);
+}
+
+static void update_tree(void)
+{
+	static const char *const drivers[] = { VFIO, "qdma" };
+	char path[PATH_MAX] = { 0 };
+	char target[256] = { 0 };
+
+	for (int i = 0; i < n_funcs; i++) {
+		struct fake_func *f = &funcs[i];
+
+		make_path(path, "/sys/bus/pci/devices/%s", f->name);
+		snprintf(target, sizeof(target), "../../../devices/" PORT "/%s", f->name);
+		set_link(f->present, target, path);
+
+		make_path(path, "/sys/devices/" PORT "/%s/driver", f->name);
+		snprintf(target, sizeof(target), "../../../bus/pci/drivers/%s",
+			f->driver ? f->driver : "");
+		set_link(f->present && f->driver, target, path);
+
+		for (int d = 0; d < 2; d++) {
+			make_path(path, "/sys/bus/pci/drivers/%s/%s", drivers[d], f->name);
+			snprintf(target, sizeof(target), "../../../../devices/" PORT "/%s", f->name);
+			set_link(f->present && f->driver && !strcmp(f->driver, drivers[d]),
+				target, path);
+		}
+	}
+}
+
+static void add_func(const char *name, const char *driver)
+{
+	char dir[256] = { 0 };
+
+	snprintf(dir, sizeof(dir), "/sys/devices/" PORT "/%s", name);
+	make_dir(dir);
+	make_file(dir, "remove", 0);
+	make_file(dir, "driver_override", 0);
+
+	funcs[n_funcs++] = (struct fake_func) { .name = name, .driver = driver, .present = true };
+	update_tree();
+}
+
+static int setup(void **state)
+{
+	char dir[] = "test_vfio_reset.XXXXXX";
+	char path[PATH_MAX] = { 0 };
+
+	assert_non_null(mkdtemp(dir));
+	assert_non_null(realpath(dir, root));
+	n_funcs = 0;
+	events[0] = '\0';
+	fail_write = NULL;
+	n_open = 0;
+	n_init = 0;
+	dead = false;
+	dies = false;
+	fail_sensors = false;
+	slept = 0;
+
+	make_dir("/run");
+	make_dir("/sys/bus/pci/devices");
+	make_dir("/sys/bus/pci/drivers/" VFIO);
+	make_dir("/sys/bus/pci/drivers/qdma");
+	make_dir("/sys/devices/" PORT);
+	make_file("/sys/bus/pci", "rescan", 0);
+	make_file("/sys/bus/pci/drivers/" VFIO, "bind", 0);
+	make_file("/sys/bus/pci/drivers/" VFIO, "unbind", 0);
+	make_file("/sys/bus/pci/drivers/qdma", "unbind", 0);
+	make_file("/sys/devices/" PORT, "config", 256);
+	make_path(path, "/sys/bus/pci/devices/" PORT);
+	set_link(true, "../../../devices/" PORT, path);
+
+	add_func(AMI_PF, VFIO);
+	add_func(QDMA_PF, VFIO);
+	return 0;
+}
+
+static int remove_entry(const char *path, const struct stat *st, int type, struct FTW *ftw)
+{
+	(void)st;
+	(void)type;
+	(void)ftw;
+	return remove(path);
+}
+
+static int teardown(void **state)
+{
+	(void)state;
+	/* every way out closes what it opened */
+	assert_int_equal(n_open, 0);
+	assert_int_equal(n_init, 0);
+	return nftw(root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+}
+
+/*****************************************************************************/
+/* Wrappers                                                                  */
+/*****************************************************************************/
+
+static const char *redirect(const char *path, char buf[PATH_MAX])
+{
+	if (strncmp(path, "/sys/", 5) && strncmp(path, "/run/", 5))
+		return path;
+
+	make_path(buf, "%s", path);
+	return buf;
+}
+
+extern int __real_open(const char *path, int flags, ...);
+
+int __wrap_open(const char *path, int flags, ...)
+{
+	char buf[PATH_MAX] = { 0 };
+	int mode = 0;
+
+	if (flags & O_CREAT) {
+		va_list args;
+
+		va_start(args, flags);
+		mode = va_arg(args, int);
+		va_end(args);
+	}
+
+	return __real_open(redirect(path, buf), flags, mode);
+}
+
+extern DIR *__real_opendir(const char *path);
+
+DIR *__wrap_opendir(const char *path)
+{
+	char buf[PATH_MAX] = { 0 };
+
+	return __real_opendir(redirect(path, buf));
+}
+
+extern int __real_access(const char *path, int mode);
+
+int __wrap_access(const char *path, int mode)
+{
+	char buf[PATH_MAX] = { 0 };
+
+	return __real_access(redirect(path, buf), mode);
+}
+
+extern ssize_t __real_readlink(const char *path, char *out, size_t size);
+
+ssize_t __wrap_readlink(const char *path, char *out, size_t size)
+{
+	char buf[PATH_MAX] = { 0 };
+
+	return __real_readlink(redirect(path, buf), out, size);
+}
+
+extern int __real_mkdir(const char *path, mode_t mode);
+
+int __wrap_mkdir(const char *path, mode_t mode)
+{
+	char buf[PATH_MAX] = { 0 };
+
+	return __real_mkdir(redirect(path, buf), mode);
+}
+
+/* Would another process get the lock? */
+static bool is_locked(int op)
+{
+	char path[PATH_MAX] = { 0 };
+	bool locked = false;
+	int fd = -1;
+
+	make_path(path, "/run/ami/pci.lock");
+	fd = __real_open(path, O_RDWR);
+	if (fd < 0)
+		return false;
+
+	locked = flock(fd, op | LOCK_NB) != 0;
+	close(fd);
+	return locked;
+}
+
+extern ssize_t __real_write(int fd, const void *buf, size_t size);
+
+ssize_t __wrap_write(int fd, const void *buf, size_t size)
+{
+	char link[64] = { 0 };
+	char path[PATH_MAX] = { 0 };
+	char text[32] = { 0 };
+	char *file = NULL;
+
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+	if (__real_readlink(link, path, sizeof(path) - 1) <= 0 ||
+	    strncmp(path, root, strlen(root)))
+		return __real_write(fd, buf, size);
+
+	if (fail_write && strstr(path, fail_write)) {
+		errno = EIO;
+		return -1;
+	}
+
+	/* nobody else may touch the tree meanwhile */
+	assert_true(is_locked(LOCK_SH));
+
+	memcpy(text, buf, size < sizeof(text) ? size : sizeof(text) - 1);
+	file = strrchr(path, '/');
+	*file++ = '\0';
+
+	if (!strcmp(file, "remove")) {
+		struct fake_func *f = get_func(strrchr(path, '/') + 1);
+
+		/* the kernel would wait for the user of the device */
+		assert_true(strcmp(f->name, AMI_PF) || n_open == 0);
+		event("-", f->name + 11);
+		f->present = false;
+		f->driver = NULL;
+		f->override = false;
+	} else if (!strcmp(file, "rescan")) {
+		event("rescan", "");
+		for (int i = 0; i < n_funcs; i++) {
+			if (funcs[i].present || funcs[i].lost)
+				continue;
+			funcs[i].present = true;
+			funcs[i].driver = funcs[i].probes;
+		}
+	} else if (!strcmp(file, "driver_override")) {
+		get_func(strrchr(path, '/') + 1)->override = !strcmp(text, VFIO);
+	} else if (!strcmp(file, "unbind")) {
+		event("unbind", text + 11);
+		get_func(text)->driver = NULL;
+	} else if (!strcmp(file, "bind")) {
+		struct fake_func *f = get_func(text);
+
+		if (!f->present || f->driver || !f->override) {
+			errno = ENODEV;
+			return -1;
+		}
+		/* without a name: they come in the order of the directory */
+		event("bind", "");
+		f->driver = VFIO;
+	} else if (!strcmp(file, "config")) {
+		event((*(const uint16_t*)buf & 0x40) ? "reset" : "release", "");
+		dead = dies;
+		return __real_write(fd, buf, size);
+	}
+
+	update_tree();
+	return size;
+}
+
+int __wrap_ami_msleep(long msec)
+{
+	slept += msec;
+	return AMI_STATUS_OK;
+}
+
+/*****************************************************************************/
+/* The card                                                                  */
+/*****************************************************************************/
+
+bool metal_vfio_is_supported(const char *bdf)
+{
+	return !!strcmp(bdf, "0000:01:00.0");
+}
+
+uint32_t gcq_userspace_init(void)
+{
+	n_init++;
+	return GCQ_ERRORS_NONE;
+}
+
+uint32_t gcq_userspace_deinit(void)
+{
+	n_init--;
+	return GCQ_ERRORS_NONE;
+}
+
+uint32_t gcq_userspace_create_context(gcq_metal_ctx **ctx, int dev_num, bool use_metal)
+{
+	(void)dev_num;
+	(void)use_metal;
+	*ctx = calloc(1, sizeof(**ctx));
+	(*ctx)->wait = true;
+	return GCQ_ERRORS_NONE;
+}
+
+uint32_t gcq_userspace_destroy_context(gcq_metal_ctx *ctx)
+{
+	assert_false(ctx->open);
+	free(ctx);
+	return GCQ_ERRORS_NONE;
+}
+
+uint32_t gcq_userspace_set_bdf(gcq_metal_ctx *ctx, const char *bdf)
+{
+	snprintf(ctx->name, sizeof(ctx->name), "%s", bdf);
+	return GCQ_ERRORS_NONE;
+}
+
+uint32_t gcq_userspace_set_amc_timeout(gcq_metal_ctx *ctx, uint32_t seconds)
+{
+	ctx->wait = seconds != 0;
+	return GCQ_ERRORS_NONE;
+}
+
+uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
+{
+	(void)cfg;
+
+	/* VFIO opens a device only if its whole IOMMU group is free */
+	for (int i = 0; i < n_funcs; i++) {
+		if (!strncmp(funcs[i].name, ctx->name, 11) && funcs[i].present &&
+		    funcs[i].driver && strcmp(funcs[i].driver, VFIO))
+			return GCQ_ERRORS_INVALID_ARG;
+	}
+
+	ctx->open = true;
+	n_open++;
+	return GCQ_ERRORS_NONE;
+}
+
+uint32_t gcq_userspace_close(gcq_metal_ctx *ctx)
+{
+	ctx->open = false;
+	n_open--;
+	return GCQ_ERRORS_NONE;
+}
+
+uint32_t gcq_userspace_write(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t len, uint32_t timeout)
+{
+	(void)ctx;
+	(void)data;
+	(void)len;
+	(void)timeout;
+	/* no removal of any card now, but other cards may be written */
+	event("flash", (is_locked(LOCK_EX) && !is_locked(LOCK_SH)) ? "" : "-unlocked");
+	return GCQ_ERRORS_NONE;
+}
+
+void *gcq_userspace_bar0_at(gcq_metal_ctx *ctx, uint64_t offset, uint64_t len)
+{
+	(void)ctx;
+	(void)offset;
+	(void)len;
+	return NULL;
+}
+
+uint32_t gcq_userspace_start_heartbeat(gcq_metal_ctx *ctx)
+{
+	(void)ctx;
+	return GCQ_ERRORS_NONE;
+}
+
+uint32_t gcq_userspace_pause_heartbeat(gcq_metal_ctx *ctx, bool pause)
+{
+	(void)ctx;
+	(void)pause;
+	return GCQ_ERRORS_NONE;
+}
+
+void gcq_userspace_clear_log_index_for_bdf(const char *bdf)
+{
+	(void)bdf;
+}
+
+uint16_t ami_gcq_allocate_cid(gcq_metal_ctx *ctx)
+{
+	(void)ctx;
+	return 1;
+}
+
+void ami_gcq_free_cid(gcq_metal_ctx *ctx, uint16_t cid)
+{
+	(void)ctx;
+	(void)cid;
+}
+
+int ami_gcq_wait_response(gcq_metal_ctx *ctx, uint16_t cid, struct com_queue_entry *resp, uint32_t timeout)
+{
+	(void)ctx;
+	(void)cid;
+	(void)timeout;
+	memset(resp, 0, sizeof(*resp));
+	return 0;
+}
+
+void ami_gcq_collect_replies(gcq_metal_ctx *ctx)
+{
+	(void)ctx;
+}
+
+int ami_gcq_send_identify(gcq_metal_ctx *ctx, uint8_t *major, uint8_t *minor, uint8_t *patch)
+{
+	assert_true(ctx->open);
+
+	if (dead)
+		return -1;
+
+	*major = 3;
+	*minor = 1;
+	*patch = 0;
+	return 0;
+}
+
+int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t type, struct sdr_repo *repo)
+{
+	(void)ctx;
+	(void)type;
+	(void)repo;
+	return -1;
+}
+
+void ami_free_sdr_repo(struct sdr_repo *repo)
+{
+	(void)repo;
+}
+
+int ami_gcq_device_boot(gcq_metal_ctx *ctx, uint32_t partition)
+{
+	(void)ctx;
+	(void)partition;
+	return 0;
+}
+
+int ami_gcq_partition_copy(gcq_metal_ctx *ctx, uint32_t src_device, uint32_t src_part,
+	uint32_t dest_device, uint32_t dest_part, uint32_t size)
+{
+	(void)src_device;
+	(void)src_part;
+	(void)dest_device;
+	(void)dest_part;
+	(void)size;
+	return gcq_userspace_write(ctx, NULL, 0, 0);
+}
+
+int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t len,
+	uint32_t num, uint32_t size_kb, bool last, uint32_t boot_device, uint32_t partition,
+	const uint8_t *md5, uint32_t total, ami_event_handler progress, void *cb_data)
+{
+	return gcq_userspace_write(ctx, data, len, 0);
+}
+
+int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t len,
+	uint32_t num, uint32_t size_kb, bool last, uint32_t boot_device, uint32_t partition,
+	const uint8_t *md5, uint32_t total, ami_event_handler progress, void *cb_data)
+{
+	return gcq_userspace_write(ctx, data, len, 0);
+}
+
+int ami_mfg_get_info(ami_device *dev, enum ami_mfg_field field, char buf[AMI_MFG_INFO_MAX_STR])
+{
+	(void)dev;
+	(void)field;
+	strcpy(buf, "ALVEO V80");
+	return AMI_STATUS_OK;
+}
+
+int ami_sensor_discover(ami_device *dev)
+{
+	if (fail_sensors)
+		return AMI_API_ERROR(AMI_ERROR_ERET);
+
+	dev->sensors = calloc(1, sizeof(struct ami_sensor));
+	dev->sensors->sensor_data = calloc(1, sizeof(struct ami_sensor_internal));
+	return AMI_STATUS_OK;
+}
+
+/*****************************************************************************/
+/* Tests                                                                     */
+/*****************************************************************************/
+
+static ami_device *find(void)
+{
+	ami_device *dev = NULL;
+
+	assert_int_equal(ami_dev_find("c1:00.0", &dev), AMI_STATUS_OK);
+	assert_non_null(dev);
+	return dev;
+}
+
+static void test_find(void **state)
+{
+	ami_device *dev = NULL;
+	ami_device *next = NULL;
+	uint16_t num = 0;
+
+	/* another card at the same address, and one that is not ours */
+	add_func("0001:c1:00.0", VFIO);
+	add_func("0000:01:00.0", VFIO);
+
+	assert_int_equal(ami_dev_get_num_devices(&num), AMI_STATUS_OK);
+	assert_int_equal(num, 2);
+
+	assert_int_equal(ami_dev_find("c1:00.0", &dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	assert_null(dev);
+	assert_int_equal(ami_dev_find("01:00.0", &dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ENODEV);
+	assert_int_equal(ami_dev_find("c1:00", &dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+
+	assert_int_equal(ami_dev_find("0001:c1:00.0", &dev), AMI_STATUS_OK);
+	assert_int_equal(dev->domain, 1);
+	assert_string_equal(dev->gcq_ctx->name, "0001:c1:00.0");
+	ami_dev_delete(&dev);
+
+	/* one after the other */
+	assert_int_equal(ami_dev_find_next(&dev, AMI_ANY_DEV, AMI_ANY_DEV, AMI_ANY_DEV, NULL),
+		AMI_STATUS_OK);
+	assert_int_equal(ami_dev_find_next(&next, AMI_ANY_DEV, AMI_ANY_DEV, AMI_ANY_DEV, dev),
+		AMI_STATUS_OK);
+	assert_int_not_equal(dev->domain, next->domain);
+	ami_dev_delete(&dev);
+	assert_int_equal(ami_dev_find_next(&dev, AMI_ANY_DEV, AMI_ANY_DEV, AMI_ANY_DEV, next),
+		AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ENODEV);
+	ami_dev_delete(&next);
+}
+
+static void test_hot_reset(void **state)
+{
+	ami_device *dev = find();
+
+	/* a card in another domain is left alone */
+	add_func("0001:c1:00.0", VFIO);
+
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_string_equal(events, "-1 -0 reset release rescan bind bind");
+	assert_string_equal(get_func(AMI_PF)->driver, VFIO);
+	assert_string_equal(get_func(QDMA_PF)->driver, VFIO);
+	assert_non_null(dev);
+	assert_null(dev->sensors);
+	assert_false(is_locked(LOCK_EX));
+	ami_dev_delete(&dev);
+}
+
+/* The driver that had a function before gets it back, no matter who is faster */
+static void test_rebind(void **state)
+{
+	ami_device *dev = find();
+
+	get_func(AMI_PF)->probes = "qdma";
+	get_func(QDMA_PF)->probes = VFIO;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_string_equal(events, "-1 -0 reset release rescan unbind0 bind");
+	ami_dev_delete(&dev);
+
+	/* one that had no driver stays without */
+	events[0] = '\0';
+	get_func(QDMA_PF)->driver = NULL;
+	get_func(AMI_PF)->probes = NULL;
+	get_func(QDMA_PF)->probes = NULL;
+	update_tree();
+	dev = find();
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_string_equal(events, "-1 -0 reset release rescan bind");
+	ami_dev_delete(&dev);
+}
+
+static void test_hot_reset_keeps_sensors(void **state)
+{
+	ami_device *dev = NULL;
+
+	assert_int_equal(ami_dev_bringup("0000:c1:00.0", &dev), AMI_STATUS_OK);
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_non_null(dev->sensors);
+
+	fail_sensors = true;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ERET);
+	assert_null(dev);
+
+	assert_int_equal(ami_dev_bringup("0000:c1:00.0", &dev), AMI_STATUS_ERROR);
+	assert_null(dev);
+}
+
+static void test_hot_reset_fails(void **state)
+{
+	ami_device *dev = find();
+
+	/* a function that cannot be removed: the others come back, no reset */
+	fail_write = AMI_PF "/remove";
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "-1 rescan bind");
+	assert_non_null(dev);
+
+	/* nothing removed: the handle is still the old one */
+	events[0] = '\0';
+	fail_write = QDMA_PF "/remove";
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_string_equal(events, "");
+	assert_non_null(dev);
+
+	/* the reset fails: the card comes back, but this is still an error */
+	fail_write = "/config";
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "-1 -0 rescan bind bind");
+	assert_non_null(dev);
+
+	/* it does not come back to the driver */
+	fail_write = VFIO "/bind";
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_null(dev);
+}
+
+static void test_hot_reset_state(void **state)
+{
+	ami_device *dev = find();
+
+	/* it was READY and is not any more */
+	dies = true;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_ERET);
+	assert_null(dev);
+
+	/* one that is not READY may stay so */
+	dev = find();
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_non_null(dev);
+	ami_dev_delete(&dev);
+}
+
+static void test_reload(void **state)
+{
+	ami_device *dev = find();
+
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_OK);
+	assert_string_equal(events, "-1 -0 rescan bind bind");
+	assert_non_null(dev);
+	ami_dev_delete(&dev);
+
+	/* by address, also if an earlier reset lost it */
+	events[0] = '\0';
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+	assert_string_equal(events, "-1 -0 rescan bind bind");
+
+	events[0] = '\0';
+	get_func(AMI_PF)->present = false;
+	get_func(QDMA_PF)->present = false;
+	update_tree();
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_OK);
+	assert_string_equal(events, "rescan -1 -0 rescan");
+
+	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00"), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+}
+
+static void test_card_lost(void **state)
+{
+	ami_device *dev = find();
+
+	get_func(AMI_PF)->lost = true;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_null(dev);
+	assert_true(slept >= 60000);
+	assert_false(is_locked(LOCK_EX));
+	/* the other function is not left without its driver */
+	assert_string_equal(get_func(QDMA_PF)->driver, VFIO);
+}
+
+/*****************************************************************************/
+
+int main(void)
+{
+	const struct CMUnitTest tests[] = {
+		cmocka_unit_test_setup_teardown(test_find, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_hot_reset, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_rebind, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_hot_reset_keeps_sensors, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_hot_reset_fails, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_hot_reset_state, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_reload, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_card_lost, setup, teardown),
+	};
+
+	return cmocka_run_group_tests(tests, NULL, NULL);
+}

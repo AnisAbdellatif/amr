@@ -520,9 +520,18 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 	    request == AMI_IOC_SET_FPT_PARTITION)
 		event("flash", (is_locked(LOCK_EX) && !is_locked(LOCK_SH)) ? "" : "-unlocked");
 
-	if (request == AMI_IOC_DOWNLOAD_PDI &&
-	    ((struct ami_ioc_data_payload*)arg)->efd != AMI_INVALID_FD)
-		send_progress(arg);
+	if (request == AMI_IOC_DOWNLOAD_PDI) {
+		const struct ami_ioc_data_payload *payload = arg;
+		const uint8_t no_md5[sizeof(payload->pdi_md5)] = { 0 };
+		const char *base = get_func("0000:c1:00.0")->base;
+
+		/* only an AMR card gets the checksum */
+		assert_int_equal(!memcmp(payload->pdi_md5, no_md5, sizeof(no_md5)),
+			base && !strcmp(base, "aved\n"));
+
+		if (payload->efd != AMI_INVALID_FD)
+			send_progress(payload);
+	}
 
 	return 0;
 }

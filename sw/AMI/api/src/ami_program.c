@@ -176,7 +176,10 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 		return AMI_STATUS_ERROR;
 
 	if (read_file(path, &img_data, &img_size) == AMI_STATUS_OK) {
-		calculate_md5(img_data, img_size, payload.pdi_md5);
+		/* an AVED card has no use for it, the driver drops it */
+		if (dev->base != AMI_BASE_AVED)
+			calculate_md5(img_data, img_size, payload.pdi_md5);
+
 		payload.size = img_size;
 		payload.addr = (unsigned long)(&img_data[0]);
 		payload.pdi_size = img_size;

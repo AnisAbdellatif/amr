@@ -342,20 +342,16 @@ static inline bool gcq_can_consume(const GCQInstance *pxGCQInstance,
 	if ((NULL != pxGCQInstance) &&
 		(NULL != pxRing))
 	{
-		/* Check for errors */
-		uint32_t ulSqTailPointer = ioread32((void __iomem *)
-			pxGCQInstance->ullBaseAddr + GCQ_PRODUCER_SQ_TAIL_POINTER);
+		uint32_t ulTailPointer = ioread32((void __iomem *)pxRing->ullRingProducedAddr);
 
-		uint32_t ulCqTailPointer = ioread32((void __iomem *)
-			pxGCQInstance->ullBaseAddr + GCQ_PRODUCER_CQ_TAIL_POINTER);
-
-		if (unlikely(((uint32_t)-1 == ulSqTailPointer) &&
-			((uint32_t)-1 == ulCqTailPointer))) {
+		/* Check for errors: only a card which is gone has all ones in both tails */
+		if (unlikely(((uint32_t)-1 == ulTailPointer) &&
+			((uint32_t)-1 == ioread32((void __iomem *)
+				pxGCQInstance->ullBaseAddr + GCQ_PRODUCER_SQ_TAIL_POINTER)))) {
 			ulStatus = false;
-		} else if (false == likely(gcq_is_ring_empty(pxRing))) {
-			ulStatus = true;
 		} else {
-			pxRing->ulRingProduced = ioread32((void __iomem *)pxRing->ullRingProducedAddr);
+			if (true == gcq_is_ring_empty(pxRing))
+				pxRing->ulRingProduced = ulTailPointer;
 			ulStatus = (false == gcq_is_ring_empty(pxRing));
 		}
 	}

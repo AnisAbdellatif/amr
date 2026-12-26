@@ -9,6 +9,8 @@
 #include <linux/kthread.h>
 #include <linux/delay.h>
 #include <linux/slab.h>
+#include <linux/version.h>
+#include <linux/wait.h>
 
 
 #include "amc_proxy.h"
@@ -447,6 +449,7 @@ struct amc_proxy_cmd_response {
  * @response_thread: thread to poll and handle responses
  * @response_thread_created: flag used to determine if thread has been created
  * @submitted_cmds: internal list of submitted commands
+ * @submit_wq: where the response thread waits while `submitted_cmds` is empty
  * @initialised: flag to indicate layer has been init
  */
 struct amc_proxy_instance {
@@ -458,6 +461,7 @@ struct amc_proxy_instance {
 	struct task_struct          *response_thread;
 	bool                        response_thread_created;
 	struct list_head            submitted_cmds;
+	wait_queue_head_t            submit_wq;
 	bool                        initialised;
 };
 
@@ -629,6 +633,9 @@ static int submit_cmd(struct amc_proxy_instance *inst,
 	}
 	mutex_unlock(&inst->lock);
 
+	if (!ret)
+		wake_up(&inst->submit_wq);
+
 	return ret;
 }
 
@@ -727,7 +734,9 @@ static void submitted_cmd_check_timeout(struct amc_proxy_instance *inst)
  *
  * Thread to check if response queue has new command to consume.
  * If there is one, completed it by reading entry, performing
- * callback and notifying peer
+ * callback and notifying peer. It only polls while there are submitted
+ * commands, which includes those that nobody waits for any more. Both sleeps
+ * are idle ones, so that the thread does not count as load.
  *
  * Return: the errno return code
  */
@@ -767,7 +776,18 @@ static int complete_response_thread(void *data)
 		if (kthread_should_stop()) {
 			break;
 		}
+
+		/* kthread_stop() ends this as well */
+		if (response_failed == false)
+			wait_event_idle(amc_proxy_inst->submit_wq,
+					!list_empty(&amc_proxy_inst->submitted_cmds) ||
+					kthread_should_stop());
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+		usleep_range_state(1000, 2000, TASK_IDLE);
+#else
 		usleep_range(1000, 2000);
+#endif
 	}
 
 	/* Return will be passed to kthread_stop() */
@@ -847,6 +867,7 @@ int amc_proxy_init(uint8_t proxy_id, GCQCfg *gcq_handle, const struct ami_base *
 		mutex_init(&amc_proxy_entry->inst.lock);
 		INIT_LIST_HEAD(&amc_proxy_entry->list);
 		INIT_LIST_HEAD(&amc_proxy_entry->inst.submitted_cmds);
+		init_waitqueue_head(&amc_proxy_entry->inst.submit_wq);
 
 		PR_DBG("proxy entry created\n");
 		/* Create thread to handle command responses */

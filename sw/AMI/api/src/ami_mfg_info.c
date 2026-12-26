@@ -84,7 +84,7 @@ int ami_mfg_get_info(ami_device *dev, enum ami_mfg_field field,
 		/* Strip newline */
 		raw_buf[strcspn(raw_buf, "\r\n")] = 0;
 		memset(buf, 0x00, AMI_MFG_INFO_MAX_STR);
-		strncpy(buf, raw_buf, AMI_MFG_INFO_MAX_STR - 1);
+		memcpy(buf, raw_buf, strnlen(raw_buf, AMI_MFG_INFO_MAX_STR - 1));
 		ret = AMI_STATUS_OK;
 	}
 

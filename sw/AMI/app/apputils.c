@@ -699,7 +699,8 @@ bool confirm_action(const char *prompt, char yes, int attempts)
 
 		/* Poll stdin before reading */
 		if (poll(&mypoll, 1, USER_PROMPT_TIMEOUT_MS)) {
-			scanf(" %c", &response);
+			if (scanf(" %c", &response) != 1)
+				response = 0;
 			fflush(stdin);
 			num_attempts++;
 		} else {

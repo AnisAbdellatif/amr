@@ -20,7 +20,8 @@ else ifeq ($(DRIVER_PROFILE),kernel)
     # Kernel driver (default)
     SRC_DIRS  := ./src
     INC_DIRS  := ./include ./src
-    CFLAGS_DRIVER :=
+    # not for vfio-driver, where -O2 still finds strncpy truncations
+    CFLAGS_DRIVER := -O2
     $(info Building kernel driver)
 else
     $(error Invalid DRIVER_PROFILE=$(DRIVER_PROFILE). Must be: kernel or userspace)

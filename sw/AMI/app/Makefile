@@ -24,7 +24,7 @@ LIB_DIRS  := ../api/build /usr/local/lib/libami
 LIB_FLAGS := $(addprefix -L,$(LIB_DIRS))
 AMI_LIB   := ami
 
-CFLAGS    := $(INC_FLAGS) -Wall -Werror
+CFLAGS    := -O2 $(INC_FLAGS) -Wall -Werror
 LDFLAGS   := $(LIB_FLAGS) -l$(AMI_LIB) -lm -lpthread
 
 #

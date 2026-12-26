@@ -787,14 +787,14 @@ uint32_t gcq_open(void *pvFWIf)
 		 * Sometimes (very rarely) the consumer is not yet ready when we reach this point.
 		 * This can happen if a hot reset was performed and not enough time was given
 		 * on the host before attempting to perform sGCQ setup. To mitigate this
-		 * we need a retry mechanism here. The magic number is written last, so
-		 * any other error in the header does not go away.
+		 * we need a retry mechanism here. This is for all errors in the header,
+		 * as it can still be the one from before the reset.
 		 */
 		while (1) {
 			xRet = gcq_attach_consumer(pxGCQInstance);
 			iAttempts++;
 			if ((GCQ_ATTACH_MAX_ATTEMPTS <= iAttempts) ||
-				(GCQ_ERRORS_CONSUMER_NOT_AVAILABLE != xRet)) {
+				(GCQ_ERRORS_NONE == xRet)) {
 				break;
 			}
 			msleep(GCQ_ATTACH_RETRY_TIMEOUT_MS);

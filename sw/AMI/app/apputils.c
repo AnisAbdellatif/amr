@@ -179,14 +179,20 @@ int find_parent_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE])
 		return EXIT_FAILURE;
 	}
 
-	boot_hdr = (PdiBootHeader*)malloc(sizeof(PdiBootHeader));
+	boot_hdr = (PdiBootHeader*)calloc(1, sizeof(PdiBootHeader));
 	if (!boot_hdr) {
 		ret = EXIT_FAILURE;
 		goto exit;
 	}
 
-	/* Boot Header Table Extraction */
-	ret = fread(boot_hdr, 1, sizeof(PdiBootHeader), fp);
+	/* Boot Header Table Extraction (a small PDI can end before the padding does) */
+	if (fread(boot_hdr, 1, sizeof(PdiBootHeader), fp) == 0)
+	{
+		printf("Cannot read file %s", pdi);
+		ret = EXIT_FAILURE;
+		goto exit;
+	}
+
 	if ((boot_hdr->smapWords[0] == 0xDD000000) ||
 		(boot_hdr->smapWords[0] == 0x00DD0000) ||
 		(boot_hdr->smapWords[0] == 0x000000DD))
@@ -214,7 +220,14 @@ int find_parent_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE])
 			goto exit;
 		}
 
-		ret = fread(img_hdr_table, 1, sizeof(PdiImageHeaderTable), fp);
+		if (fread(img_hdr_table, 1, sizeof(PdiImageHeaderTable), fp) !=
+			sizeof(PdiImageHeaderTable))
+		{
+			printf("Error parsing %s Image Header Table", pdi);
+			ret = EXIT_FAILURE;
+			goto exit;
+		}
+
 		if ((img_hdr_table->version != VERSION_v1_00) &&
 			(img_hdr_table->version != VERSION_v2_00) &&
 			(img_hdr_table->version != VERSION_v3_00) &&
@@ -226,12 +239,6 @@ int find_parent_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE])
 			goto exit;
 		}
 
-		if (ret != sizeof(PdiImageHeaderTable))
-		{
-			printf("Error parsing %s Image Header Table", pdi);
-			ret = EXIT_FAILURE;
-			goto exit;
-		}
 
 		if (!((img_hdr_table->partitionTotalCount > 0) &&
 			(img_hdr_table->partitionTotalCount < 0xFF)))
@@ -251,7 +258,7 @@ int find_parent_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE])
 	/* Image Header Extraction */
 	if (img_hdr_table->metaHdrKeySource == 0)
 	{
-		offset = img_hdr_table->firstImageHeaderWordOffset * 4;
+		offset = (uint64_t)img_hdr_table->firstImageHeaderWordOffset * 4;
 		img_hdr = (PdiImageHeader*)malloc(sizeof(PdiImageHeader));
 		if (!img_hdr) {
 			ret = EXIT_FAILURE;

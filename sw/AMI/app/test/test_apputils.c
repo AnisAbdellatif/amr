@@ -214,6 +214,47 @@ static void test_find_logic_uuid(void **state)
 	assert_int_equal(uuid_from_json(UUID_JSON("12"), uuid), EXIT_FAILURE);
 }
 
+/* Look for the parent UUID in the first `size` bytes of a small PDI. */
+static int parent_from_pdi(uint32_t *words, size_t size, char uuid[AMI_LOGIC_UUID_SIZE])
+{
+	char path[] = "/tmp/test_apputils_XXXXXX";
+	int fd = mkstemp(path);
+	int ret = EXIT_FAILURE;
+
+	assert_true(fd >= 0);
+	assert_int_equal(write(fd, words, size), (ssize_t)size);
+	close(fd);
+	ret = find_parent_uuid(path, uuid);
+	unlink(path);
+	return ret;
+}
+
+static void test_find_parent_uuid(void **state)
+{
+	char uuid[AMI_LOGIC_UUID_SIZE] = { 0 };
+	uint32_t words[0x70] = {
+		[0x04] = 0xAA995566,        /* boot header: ID, offset of the table */
+		[0x31] = 0x100,
+		[0x40] = 0x00040000,        /* table: version, offset of the image header */
+		[0x42] = 0x180 / 4,
+		[0x43] = 1,                 /* one partition */
+		[0x6a] = 0x59b68233,        /* image header: parent */
+	};
+
+	assert_int_equal(parent_from_pdi(words, sizeof(words), uuid), EXIT_SUCCESS);
+	assert_string_equal(uuid, "00000000000000000000000059b68233");
+
+	/* cut off in each of the headers */
+	assert_int_equal(parent_from_pdi(words, 0, uuid), EXIT_FAILURE);
+	assert_int_equal(parent_from_pdi(words, 0x20, uuid), EXIT_FAILURE);
+	assert_int_equal(parent_from_pdi(words, 0x110, uuid), EXIT_FAILURE);
+	assert_int_equal(parent_from_pdi(words, 0x1b0, uuid), EXIT_FAILURE);
+
+	/* an offset of more than 32 bits is not the one it wraps to */
+	words[0x42] += 0x40000000;
+	assert_int_equal(parent_from_pdi(words, sizeof(words), uuid), EXIT_FAILURE);
+}
+
 static void test_format_mfg_date(void **state)
 {
 	char str[64] = { 0 };
@@ -240,6 +281,7 @@ int main(void)
 		cmocka_unit_test(test_snapshot_file),
 		cmocka_unit_test(test_read_file_too_large),
 		cmocka_unit_test(test_find_logic_uuid),
+		cmocka_unit_test(test_find_parent_uuid),
 		cmocka_unit_test(test_format_mfg_date),
 	};
 

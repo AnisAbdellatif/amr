@@ -25,8 +25,7 @@
 
 #define APC_NAME "APC"
 
-#define APC_TASK_SLEEP_MS (100)
-#define APC_POR_DELAY_MS  (500)
+#define APC_POR_DELAY_MS (500)
 
 #define APC_MBOX_SIZE (10)
 
@@ -1443,8 +1442,7 @@ static void vProxyDriverTask(void* pArg)
 				break;
 			}
 		}
-		pxThis->pulStats[APC_PROXY_STATS_TASK_TIME_MS] =
-			UTIL_ELAPSED_TIME_MS(ulStartMs) iOSAL_Task_SleepMs(APC_TASK_SLEEP_MS);
+		pxThis->pulStats[APC_PROXY_STATS_TASK_TIME_MS] = UTIL_ELAPSED_TIME_MS(ulStartMs)
 	}
 }
 
@@ -1855,40 +1853,21 @@ static int iCopyImage(APCMboxCopyImage* pxCopyData)
 							0)) &&
 					(xImageData.ulImageSize <= ulMaxPacketSize) && (0 < xImageData.ulImageSize)) {
 					if (0 != xImageData.usPacketNum) {
-						xImageData.xBootDevice = xSrcBootDevice;
-						xImageData.iPartition  = iSrcPartition;
-
-						PLL_DBG(APC_NAME,
-							"===== Verifying packet %d =====\r\n",
-							xImageData.usPacketNum);
-						if (OK == iVerifyDownload(&xImageData)) {
+						xImageData.xBootDevice = xDestBootDevice;
+						xImageData.iPartition  = iDestPartition;
+						if (OK == iDownloadImage(&xImageData)) {
 							PLL_DBG(APC_NAME,
-								"Packet %d of partition %d successfully copied to RAM\r\n",
+								"Packet %d of RAM contents successfully copied to partition "
+								"%d\r\n",
 								xImageData.usPacketNum,
-								iSrcPartition);
-
-							xImageData.xBootDevice = xDestBootDevice;
-							xImageData.iPartition  = iDestPartition;
-							if (OK == iDownloadImage(&xImageData)) {
-								PLL_DBG(APC_NAME,
-									"Packet %d of RAM contents successfully copied to partition "
-									"%d\r\n",
-									xImageData.usPacketNum,
-									iDestPartition);
-								ulTotalBytesWritten += xImageData.ulImageSize;
-							} else {
-								INC_ERROR_COUNTER_WITH_STATE(APC_PROXY_ERRORS_FW_IF_WRITE_FAILED)
-								PLL_ERR(APC_NAME,
-									"ERROR copying packet %d of RAM contents to partition %d\r\n",
-									xImageData.usPacketNum,
-									iDestPartition);
-								break;
-							}
+								iDestPartition);
+							ulTotalBytesWritten += xImageData.ulImageSize;
 						} else {
-							INC_ERROR_COUNTER_WITH_STATE(APC_PROXY_ERRORS_FW_IF_READ_FAILED)
+							INC_ERROR_COUNTER_WITH_STATE(APC_PROXY_ERRORS_FW_IF_WRITE_FAILED)
 							PLL_ERR(APC_NAME,
-								"ERROR copying partition %d to RAM\r\n",
-								iSrcPartition);
+								"ERROR copying packet %d of RAM contents to partition %d\r\n",
+								xImageData.usPacketNum,
+								iDestPartition);
 							break;
 						}
 					} else {
@@ -2170,6 +2149,8 @@ static int iVerifyDownload(APCMboxDownloadImage* pxImageData)
 					ulVerLen,
 					ulRemLen);
 				INC_ERROR_COUNTER_WITH_STATE(APC_PROXY_ERRORS_FW_IF_READ_FAILED)
+				iStatus = ERROR;
+				break;
 			}
 		}
 

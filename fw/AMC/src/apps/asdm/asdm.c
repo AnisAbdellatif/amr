@@ -3484,7 +3484,22 @@ static int iPopulateAsdmGetSdrResponse(ASDM_REPOSITORY_TYPE xRepo,
 
 				case AMC_ASDM_SUPPORTED_REPO_FPT:
 					if (0 < pxThis->pxSensorList[xAsdmRepo].ucNumFound) {
-						int i = 0;
+						ASDMFptRecord* pxFpt = &pxThis->pxAsdmSdrInfo[xAsdmRepo].xFptRecord;
+						int iNumEntries      = pxFpt->xFptHdrPrimary.ucNumEntries +
+							pxFpt->xFptHdrSecondary.ucNumEntries;
+						uint32_t ulRespSize  = usByteCount + (2 * sizeof(ASDMFptHeader)) +
+							(iNumEntries * sizeof(ASDMFptEntry)) + ASDM_EOR_BYTES;
+						int i                = 0;
+
+						if (*pusRespSizeBytes < ulRespSize) {
+							PLL_ERR(ASDM_NAME,
+								"FPT response of %d bytes exceeds the buffer of %d bytes\r\n",
+								ulRespSize,
+								*pusRespSizeBytes);
+							iStatus = ERROR;
+							break;
+						}
+
 						/* FPT primary header */
 						pvOSAL_MemCpy(&pucRespBuff[usByteCount],
 							&pxThis->pxAsdmSdrInfo[xAsdmRepo].xFptRecord.xFptHdrPrimary,

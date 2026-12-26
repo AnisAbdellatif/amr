@@ -39,7 +39,8 @@
 #define IN_BAND_NAME "AMC_IN_BAND"
 
 #define SENSOR_RESPONSE_VALUES  (0x3)
-#define SENSOR_RESP_BUFFER_SIZE (512)
+#define SENSOR_RESP_BUFFER_SIZE (4096)
+#define SENSOR_REQ_MIN_LENGTH   (512)
 #define INVALID_SENSOR_ID       (0xFF)
 
 /* Stat & Error definitions */
@@ -293,20 +294,23 @@ static int iAmiCallback(EVLSignal* pxSignal)
 
 			iStatus = iAMI_GetSensorRequest(pxSignal, &xSensorRequest);
 			if (OK == iStatus) {
-				ASDM_REPOSITORY_TYPE xRepo                    = 0;
-				AMI_PROXY_RESULT xResult                      = AMI_PROXY_RESULT_INVALID_VALUE;
-				uint16_t usResponseSize                       = 0;
-				uint8_t ucRespBuffer[SENSOR_RESP_BUFFER_SIZE] = { 0 };
+				/* Too big for the stack of the AMI task, the only task which gets here */
+				static uint8_t ucRespBuffer[SENSOR_RESP_BUFFER_SIZE];
+				ASDM_REPOSITORY_TYPE xRepo = 0;
+				AMI_PROXY_RESULT xResult   = AMI_PROXY_RESULT_INVALID_VALUE;
+				uint16_t usResponseSize    = sizeof(ucRespBuffer);
 				uintptr_t ullDestAddr = (pxThis->ullSharedMemBaseAddr + xSensorRequest.ullAddress);
 				uint8_t* pucDestAdd   = (uint8_t*)(ullDestAddr);
 
 				/* Reset iStatus */
 				iStatus = ERROR;
 
-				if (SENSOR_RESP_BUFFER_SIZE > xSensorRequest.ulLength) {
+				pvOSAL_MemSet(ucRespBuffer, 0, sizeof(ucRespBuffer));
+
+				if (SENSOR_REQ_MIN_LENGTH > xSensorRequest.ulLength) {
 					PLL_DBG(IN_BAND_NAME,
 						"Response size 0x%x exceeding request size 0x%x",
-						SENSOR_RESP_BUFFER_SIZE,
+						SENSOR_REQ_MIN_LENGTH,
 						xSensorRequest.ulLength);
 					INC_ERROR_COUNTER(IN_BAND_ERRORS_AMI_SENSOR_RESP_SIZE_TOO_SMALL)
 				} else {

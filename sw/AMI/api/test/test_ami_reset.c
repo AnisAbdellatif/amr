@@ -86,7 +86,7 @@ static bool             fail_sensors;
 static unsigned long    fail_ioctl;          /* this request fails */
 static int              n_cdev;              /* device files open */
 static bool             list_domains;        /* the driver lists domains other than 0 */
-static bool             interrupt;           /* the user wants to stop the first removal */
+static bool             interrupt;           /* the user wants to stop the first removal or pause */
 static uint32_t         skip_events;         /* progress events not sent */
 static uint64_t         progress_total;      /* bytes reported to the caller */
 static bool             port_awake;          /* the library keeps the port awake */
@@ -382,6 +382,16 @@ static bool is_locked(int op)
 	return fd < 0;
 }
 
+static void send_signals(void)
+{
+	if (interrupt) {
+		interrupt = false;
+		raise(SIGINT);
+		raise(SIGTERM);
+		raise(SIGHUP);
+	}
+}
+
 extern ssize_t __real_write(int fd, const void *buf, size_t size);
 
 ssize_t __wrap_write(int fd, const void *buf, size_t size)
@@ -409,12 +419,7 @@ ssize_t __wrap_write(int fd, const void *buf, size_t size)
 	if (!strcmp(file, "remove")) {
 		struct fake_func *f = get_func(strrchr(path, '/') + 1);
 
-		if (interrupt) {
-			interrupt = false;
-			raise(SIGINT);
-			raise(SIGTERM);
-			raise(SIGHUP);
-		}
+		send_signals();
 		event("-", f->name);
 		f->present = false;
 	} else if (!strcmp(file, "rescan")) {
@@ -521,8 +526,10 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 int __wrap_ami_msleep(long msec)
 {
 	slept += msec;
-	if (msec == 10000)
+	if (msec == 10000) {
+		send_signals();
 		event("settle", is_locked(LOCK_EX) ? "" : "-unlocked");
+	}
 	if (other_lock >= 0 && slept >= other_lock_ms) {
 		__real_close(other_lock);
 		other_lock = -1;
@@ -1564,7 +1571,7 @@ static void on_signal(int sig)
 	event("signal", "");
 }
 
-/* A signal has to wait until the card is back. */
+/* A signal has to wait until the card is back, or done with its flash. */
 void test_signals(void **state)
 {
 	static const int signals[] = { SIGINT, SIGTERM, SIGHUP };
@@ -1577,6 +1584,17 @@ void test_signals(void **state)
 		sigaction(signals[i], &action, &old[i]);
 	pthread_sigmask(SIG_SETMASK, NULL, &before);
 
+	set_base("aved\n");
+	ami_dev_delete(&dev);
+	dev = find("c1:00.0");
+	interrupt = true;
+	assert_int_equal(ami_prog_copy_partition(dev, 0, 1, 0, 2, NULL), AMI_STATUS_OK);
+	assert_string_equal(events, "flash settle signal signal signal");
+	set_base(NULL);
+	ami_dev_delete(&dev);
+	dev = find("c1:00.0");
+
+	events[0] = '\0';
 	interrupt = true;
 	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
 	assert_string_equal(events, REMOVED " reset release rescan signal signal signal");

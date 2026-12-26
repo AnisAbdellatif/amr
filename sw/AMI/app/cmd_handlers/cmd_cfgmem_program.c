@@ -341,6 +341,8 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 
 	if ((NULL != find_app_option('y', options)) || confirm_action(APP_CONFIRM_PROMPT, 'Y', 3)) {
 		printf("\r\nUpdating base flash image...\r\n");
+		if (is_aved_card(dev))
+			printf(APP_AVED_SETTLE);
 
 		if (ami_prog_download_pdi(dev,
 					  snapshot,

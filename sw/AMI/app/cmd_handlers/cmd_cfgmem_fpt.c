@@ -221,6 +221,8 @@ static int do_cmd_cfgmem_fpt(struct app_option *options, int num_args, char **ar
 
 	if ((NULL != find_app_option('y', options)) || confirm_action(APP_CONFIRM_PROMPT, 'Y', 3)) {
 		printf("\r\nUpdating FPT...\r\n");
+		if (is_aved_card(dev))
+			printf(APP_AVED_SETTLE);
 
 		if (ami_prog_update_fpt(dev, image->arg, selected_boot_device, progress_handler) == AMI_STATUS_OK) {
 			printf(

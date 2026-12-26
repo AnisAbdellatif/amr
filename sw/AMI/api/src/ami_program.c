@@ -32,10 +32,7 @@
 #define PDI_EVENT_BYTES_AMR	(6144 * 1024)
 #define PDI_EVENT_BYTES_AVED	(32 * 1024)
 
-/*
- * A hot reset right after the last write has left an AVED card without an
- * image it could boot, so give the AMC time to finish.
- */
+/* How long the AMC of an AVED card may need to finish after the last write */
 #define FLASH_SETTLE_MS		(10000)
 
 /*****************************************************************************/
@@ -117,6 +114,27 @@ close:
 }
 
 /**
+ * unlock_flash() - Release the lock after writing the flash.
+ * @dev: Device handle.
+ * @ret: Result of the write.
+ *
+ * A reset right after the last write has left an AVED card without an image it
+ * could boot. So keep the lock until the AMC is done, whatever signal comes.
+ */
+static void unlock_flash(ami_device *dev, int ret)
+{
+	sigset_t old;
+
+	ami_block_signals(&old);
+
+	if ((ret == AMI_STATUS_OK) && (dev->base == AMI_BASE_AVED))
+		ami_msleep(FLASH_SETTLE_MS);
+
+	ami_pci_unlock();
+	pthread_sigmask(SIG_SETMASK, &old, NULL);
+}
+
+/**
  * do_image_download() - Perform an image download operation.
  * @dev: Device handle.
  * @path: Path to image file.
@@ -193,11 +211,7 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 			ami_stop_watching_events(&evt_data);
 	}
 
-	/* with the lock held, so that nobody else resets the card either */
-	if ((ret == AMI_STATUS_OK) && (dev->base == AMI_BASE_AVED))
-		ami_msleep(FLASH_SETTLE_MS);
-
-	ami_pci_unlock();
+	unlock_flash(dev, ret);
 
 	return ret;
 }
@@ -449,10 +463,7 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 	if (progress_handler && (evt_data.efd != AMI_INVALID_FD))
 		ami_stop_watching_events(&evt_data);
 
-	if ((ret == AMI_STATUS_OK) && (dev->base == AMI_BASE_AVED))
-		ami_msleep(FLASH_SETTLE_MS);
-
-	ami_pci_unlock();
+	unlock_flash(dev, ret);
 
 	return ret;
 }

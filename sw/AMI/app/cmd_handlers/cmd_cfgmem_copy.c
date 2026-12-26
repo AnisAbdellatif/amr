@@ -246,6 +246,8 @@ static int do_cmd_cfgmem_copy(struct app_option *options, int num_args, char **a
 
 	printf("Estimated time to copy partition: %d (seconds)\r\n",
 			est_dur_seconds);
+	if (is_aved_card(dev))
+		printf(APP_AVED_SETTLE);
 
 	ret = ami_prog_copy_partition(
 			dev,

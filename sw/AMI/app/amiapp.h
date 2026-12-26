@@ -31,6 +31,9 @@
 /* After a reset that failed */
 #define APP_COLD_REBOOT	"if the card is missing or not READY now, cold reboot the machine"
 
+/* Before writing the flash of an AVED card: the API pauses at the end */
+#define APP_AVED_SETTLE	"The card gets 10 s to finish after the last write, Ctrl-C has to wait then.\r\n"
+
 #define PROFILE_DEFAULT     (0xFFFF)
 #define PROFILE_V80         (1 << 0)
 #define PROFILE_RAVE        (1 << 1)

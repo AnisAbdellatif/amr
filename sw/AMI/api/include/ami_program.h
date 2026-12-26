@@ -136,6 +136,7 @@ struct ami_pdi_progress {
  * An AVED card can only be flashed. Programming a PDI without flashing it is an
  * error there, reported before anything is sent to the card. After the last
  * byte, this waits 10 s before it returns, so that the card can be reset then.
+ * During that, SIGINT, SIGTERM and SIGHUP are blocked for the calling thread.
  *
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
  */

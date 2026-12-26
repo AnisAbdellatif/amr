@@ -9,6 +9,7 @@
 #define AMI_PCI_H
 
 /* Standard includes */
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -120,6 +121,23 @@ int ami_pci_find_card(struct ami_pci_addr *addr,
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
  */
 int ami_pci_port(const struct ami_pci_addr *addr, char port[AMI_PCI_NAME_MAX]);
+
+/**
+ * ami_block_signals() - Hold back SIGINT, SIGTERM and SIGHUP.
+ * @old: Returns the mask to restore with pthread_sigmask().
+ *
+ * This is for the calling thread and for those it creates meanwhile.
+ */
+static inline void ami_block_signals(sigset_t *old)
+{
+	sigset_t set;
+
+	sigemptyset(&set);
+	sigaddset(&set, SIGINT);
+	sigaddset(&set, SIGTERM);
+	sigaddset(&set, SIGHUP);
+	pthread_sigmask(SIG_BLOCK, &set, old);
+}
 
 /**
  * ami_pci_lock() - Take the host-wide lock for resets and flashing.

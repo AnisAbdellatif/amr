@@ -339,15 +339,8 @@ int ami_pci_lock(bool exclusive)
 	lock.depth = 1;
 	lock.exclusive = exclusive;
 
-	if (exclusive) {
-		sigset_t set;
-
-		sigemptyset(&set);
-		sigaddset(&set, SIGINT);
-		sigaddset(&set, SIGTERM);
-		sigaddset(&set, SIGHUP);
-		pthread_sigmask(SIG_BLOCK, &set, &lock.signals);
-	}
+	if (exclusive)
+		ami_block_signals(&lock.signals);
 
 	return AMI_STATUS_OK;
 }

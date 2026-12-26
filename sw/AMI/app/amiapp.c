@@ -444,5 +444,6 @@ cleanup:
 		}
 	}
 
-	return ret;
+	/* commands also return -1 or the status of system(), of which 256 would become 0 */
+	return (ret == EXIT_SUCCESS) ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -227,7 +227,6 @@ static int do_cmd_reload(struct app_option *options, int num_args, char **args)
 
 			if ((ret = ami_dev_hot_reset(&dev)) == AMI_STATUS_OK) {
 				printf("Done.\r\n");
-				ami_dev_delete(&dev);
 			} else {
 				APP_API_ERROR("could not perform reset");
 			}
@@ -238,5 +237,6 @@ static int do_cmd_reload(struct app_option *options, int num_args, char **args)
 			break;
 	}
 
+	ami_dev_delete(&dev);
 	return ret;
 }

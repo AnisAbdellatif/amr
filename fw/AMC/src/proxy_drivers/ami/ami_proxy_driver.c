@@ -1995,23 +1995,25 @@ static void vProxyDriverTask(void* pvArgs)
 						FW_IF_TIMEOUT_NO_WAIT);
 				}
 
-				if (FW_IF_ERRORS_NONE == iStatus) {
-					if (OSAL_ERRORS_NONE ==
-						iOSAL_Mutex_Take(pxThis->pvOsalMutexHdl, OSAL_TIMEOUT_WAIT_FOREVER)) {
-						INC_STAT_COUNTER(AMI_PROXY_STATS_TAKE_MUTEX)
-
-						pxThis->xRxData[ucIndex].ucInUse = FALSE;
-						if (OSAL_ERRORS_NONE != iOSAL_Mutex_Release(pxThis->pvOsalMutexHdl)) {
-							INC_ERROR_COUNTER_WITH_STATE(AMI_PROXY_ERRORS_MUTEX_RELEASE_FAILED)
-						} else {
-							INC_STAT_COUNTER(AMI_PROXY_STATS_RELEASE_MUTEX)
-						}
-					} else {
-						INC_ERROR_COUNTER_WITH_STATE(AMI_PROXY_ERRORS_MUTEX_TAKE_FAILED)
-					}
-				} else {
+				if (FW_IF_ERRORS_NONE != iStatus) {
 					PLL_ERR(AMI_NAME, "Error FW_IF write failed 0x%x\r\n", iStatus);
 					INC_ERROR_COUNTER_WITH_STATE(AMI_PROXY_FW_IF_WRITE_FAILED)
+				}
+
+				/* Also without a reply: a lost slot is only free again after a reset */
+				if (OSAL_ERRORS_NONE ==
+					iOSAL_Mutex_Take(pxThis->pvOsalMutexHdl, OSAL_TIMEOUT_WAIT_FOREVER)) {
+					INC_STAT_COUNTER(AMI_PROXY_STATS_TAKE_MUTEX)
+
+					/* Free the data in our array */
+					pxThis->xRxData[ucIndex].ucInUse = FALSE;
+					if (OSAL_ERRORS_NONE != iOSAL_Mutex_Release(pxThis->pvOsalMutexHdl)) {
+						INC_ERROR_COUNTER_WITH_STATE(AMI_PROXY_ERRORS_MUTEX_RELEASE_FAILED)
+					} else {
+						INC_STAT_COUNTER(AMI_PROXY_STATS_RELEASE_MUTEX)
+					}
+				} else {
+					INC_ERROR_COUNTER_WITH_STATE(AMI_PROXY_ERRORS_MUTEX_TAKE_FAILED)
 				}
 			}
 		}

@@ -1022,6 +1022,9 @@ static int iPopulateAsdmFpt(uint16_t* pusByteCount)
 			iStatus = OK;
 		} else {
 			vOSAL_MemFree((void**)&pxThis->pxAsdmSdrInfo[iRepoIndex].xFptRecord.pxFptEntryPrimary);
+			/* The readers of the record rely on the number of entries */
+			pxThis->pxAsdmSdrInfo[iRepoIndex].xFptRecord.xFptHdrPrimary.ucNumEntries   = 0;
+			pxThis->pxAsdmSdrInfo[iRepoIndex].xFptRecord.xFptHdrSecondary.ucNumEntries = 0;
 			INC_ERROR_COUNTER(ASDM_ERRORS_MALLOC_FAILED)
 		}
 
@@ -1066,6 +1069,7 @@ static int iPopulateAsdmFpt(uint16_t* pusByteCount)
 			} else {
 				vOSAL_MemFree(
 					(void**)&pxThis->pxAsdmSdrInfo[iRepoIndex].xFptRecord.pxFptEntrySecondary);
+				pxThis->pxAsdmSdrInfo[iRepoIndex].xFptRecord.xFptHdrSecondary.ucNumEntries = 0;
 				INC_ERROR_COUNTER(ASDM_ERRORS_MALLOC_FAILED)
 
 				/* return OK, as secondary FPT is optional */
@@ -3299,6 +3303,28 @@ static int iPopulateAsdmGetSdrResponse(ASDM_REPOSITORY_TYPE xRepo,
 							uint8_t ucBaseUnitValueLen = 0;
 							uint8_t ucType             = 0;
 							uint8_t ucTypeLenField     = 0;
+							ASDMSdrRecord* pxRecord =
+								&pxThis->pxAsdmSdrInfo[xAsdmRepo].pxSensorRecord[i];
+
+							/*
+							 * The largest size of this record: 7 single bytes, the name, the unit and
+							 * the value with its 6 limits, average and maximum.
+							 */
+							if (*pusRespSizeBytes <
+								(usByteCount + 7 +
+									(pxRecord->xSensorName.ucLength & ASDM_RECORD_FIELD_LENGTH_MASK) +
+									(pxRecord->xSensorBaseUnit.ucLength &
+										ASDM_RECORD_FIELD_LENGTH_MASK) +
+									(9 *
+										(pxRecord->xSensorValue.ucLength &
+											ASDM_RECORD_FIELD_LENGTH_MASK)) +
+									ASDM_EOR_BYTES)) {
+								PLL_ERR(ASDM_NAME,
+									"SDR response exceeds the buffer of %d bytes\r\n",
+									*pusRespSizeBytes);
+								iStatus = ERROR;
+								break;
+							}
 
 							/* Id */
 							pucRespBuff[usByteCount++] =

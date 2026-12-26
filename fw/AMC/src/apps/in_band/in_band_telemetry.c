@@ -382,6 +382,7 @@ static int iAmiCallback(EVLSignal* pxSignal)
 					/* Single byte response for failure */
 					pucDestAdd[ASDM_SDR_RESP_BYTE_CC]   = ASDM_SDR_COMPLETION_CODE_OPERATION_FAILED;
 					pucDestAdd[ASDM_SDR_RESP_BYTE_SIZE] = 1;
+					HAL_FLUSH_CACHE_DATA(ullDestAddr, ASDM_SDR_RESP_BYTE_SIZE + 1);
 					INC_ERROR_COUNTER(IN_BAND_ERRORS_AMI_SENSOR_REQUEST_FAILED)
 				}
 				iStatus = iAMI_SetSensorCompleteResponse(pxSignal, xResult);

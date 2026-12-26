@@ -9,6 +9,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "xospipsv.h" /* OSPIPSV device driver */
 #include "xipipsu.h"
@@ -878,6 +879,32 @@ int iOSPI_FlashRead(uint32_t ulAddr, uint8_t* pucReadBuffer, uint32_t* pulLength
 }
 
 /**
+ * @brief   Find the page to write last: the header, so that these pages are only bootable once all are written
+ *
+ * @param   pucData       The data to write
+ * @param   ulPageCount   Number of pages
+ * @param   ulPageSize    Size of a page
+ *
+ * @return  The page with the header of a bootable image, or the last page if there is none
+ */
+static uint32_t ulFindLastPageToWrite(const uint8_t* pucData,
+	uint32_t ulPageCount,
+	uint32_t ulPageSize)
+{
+	/* Bus width detection word and the boot tag "XLNX", 16 bytes into the image */
+	static const uint8_t pucHeader[] = { 0x66, 0x55, 0x99, 0xAA, 0x58, 0x4E, 0x4C, 0x58 };
+	uint32_t ulPage                  = 0;
+
+	for (ulPage = 0; (ulPage + 1) < ulPageCount; ulPage++) {
+		if (0 == memcmp(&pucData[(ulPage * ulPageSize) + 16], pucHeader, sizeof(pucHeader))) {
+			break;
+		}
+	}
+
+	return ulPage;
+}
+
+/**
  * @brief   Function to write a number of bytes from the flash device.
  */
 int iOSPI_FlashWrite(uint32_t ulAddr, uint8_t* pucWriteBuffer, uint32_t ulLength)
@@ -938,13 +965,24 @@ int iOSPI_FlashWrite(uint32_t ulAddr, uint8_t* pucWriteBuffer, uint32_t ulLength
 				}
 			} else {
 				uint8_t ucOspiPrevFlashPercentage = 0xff;
+				uint32_t ulLastPage               = ulFindLastPageToWrite(pucWriteBuffer,
+					ulPageCount,
+					pxFlashConfigTable[pxThis->ucFctIndex].ulPageSize);
 
 				PLL_DBG(OSPI_NAME,
 					"WriteCmd: 0x%x \r\n",
 					(uint8_t)pxFlashConfigTable[pxThis->ucFctIndex].ulWriteCmd);
 				for (iPage = 0; iPage < ulPageCount; iPage++) {
-					uint32_t ulWriteOffset =
-						iPage * pxFlashConfigTable[pxThis->ucFctIndex].ulPageSize;
+					uint32_t ulPage = iPage;
+					uint32_t ulWriteOffset;
+
+					/* All other pages in order, then ulLastPage */
+					if ((ulPageCount - 1) == ulPage) {
+						ulPage = ulLastPage;
+					} else if (ulLastPage <= ulPage) {
+						ulPage++;
+					}
+					ulWriteOffset = ulPage * pxFlashConfigTable[pxThis->ucFctIndex].ulPageSize;
 
 					pxThis->ucOspiFlashPercentage = (iPage * 100) / ulPageCount;
 					/* Only display when its been updated */
@@ -963,9 +1001,9 @@ int iOSPI_FlashWrite(uint32_t ulAddr, uint8_t* pucWriteBuffer, uint32_t ulLength
 						PLL_ERR(OSPI_NAME, "Error: write failed: %d\r\n", iOspiStatus);
 						INC_ERROR_COUNTER(OSPI_ERRORS_FLASH_WRITE_FAILED)
 						iStatus = ERROR;
-					} else {
-						iStatus = OK;
+						break;
 					}
+					iStatus = OK;
 				}
 			}
 

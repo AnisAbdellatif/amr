@@ -6,12 +6,16 @@
  */
 
 #include <linux/device.h>
+#include <linux/sched/signal.h>
 
 #include "ami_top.h"
 #include "ami_pcie.h"
 #include "ami.h"
 #include "ami_pci_dbg.h"
 
+
+/* Words of a BAR transaction between two checks for a signal */
+#define BAR_WORDS_PER_CHECK	1024
 
 /* List of supported PCI devices */
 static enum AMI_PCIE_DEVICE_ID SUPPORTED_PCIE_DEVICE_ID[] = {
@@ -687,6 +691,15 @@ static int do_bar_transaction(struct pci_dev	*dev,
 	}
 
 	for (i = 0; i < num; i++) {
+		/* A whole BAR takes many seconds */
+		if (i % BAR_WORDS_PER_CHECK == 0) {
+			cond_resched();
+			if (fatal_signal_pending(current)) {
+				ret = -EINTR;
+				break;
+			}
+		}
+
 		if (write)
 			iowrite32(val[i], virt_addr + (sizeof(uint32_t) * i));
 		else

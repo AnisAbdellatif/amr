@@ -357,10 +357,10 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		}
 
 		/*
-		 * Using kvzalloc because the PDI buffer will be too large
-		 * for kzalloc (around 4-6MB)
+		 * Using kvmalloc because the PDI buffer will be too large
+		 * for kmalloc (around 4-6MB)
 		 */
-		buf = kvzalloc(data.size, GFP_KERNEL);
+		buf = kvmalloc(data.size, GFP_KERNEL);
 
 		if (!buf) {
 			ret = -ENOMEM;
@@ -517,7 +517,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 
 		/* Allocate memory for payload buffer. */
-		buf = kvzalloc(data.num * sizeof(uint32_t), GFP_KERNEL);
+		buf = kvmalloc(data.num * sizeof(uint32_t), GFP_KERNEL);
 
 		if (!buf) {
 			ret = -ENOMEM;

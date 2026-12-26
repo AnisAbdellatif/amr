@@ -463,9 +463,10 @@ static void test_boot_tag(void **state)
 	check_boot_tag(aved(), sizeof(image), 0, 0x14);
 	check_boot_tag(amr(), sizeof(image), 0, 0x14);
 
-	/* Only the boot tag, or not at a position where the PMC looks */
+	/* Only one of the two words, or not at a position where the PMC looks */
 	memset(image, 0, sizeof(image));
 	memcpy(&image[0x8014], "XNLX", 4);
+	memcpy(&image[0x10010], "\x66\x55\x99\xAA", 4);
 	put_pdi(0x4000);
 	check_boot_tag(aved(), sizeof(image), 0, 0x14);
 }

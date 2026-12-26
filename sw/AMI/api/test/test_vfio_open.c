@@ -193,12 +193,38 @@ static void test_random_first_cid(void **state)
 	assert_int_equal(gcq_userspace_deinit(), GCQ_ERRORS_NONE);
 }
 
+static sigset_t thread_mask;
+
+static void *get_mask(void *arg)
+{
+	pthread_sigmask(SIG_SETMASK, NULL, &thread_mask);
+	return arg;
+}
+
+/* A reset holds back signals in its own thread, the others must not take them. */
+static void test_thread_signals(void **state)
+{
+	pthread_t thread;
+	sigset_t mask;
+
+	(void)state;
+	assert_int_equal(start_thread(&thread, get_mask, NULL), 0);
+	assert_int_equal(pthread_join(thread, NULL), 0);
+	assert_true(sigismember(&thread_mask, SIGINT));
+	assert_true(sigismember(&thread_mask, SIGTERM));
+	assert_true(sigismember(&thread_mask, SIGHUP));
+
+	pthread_sigmask(SIG_SETMASK, NULL, &mask);
+	assert_false(sigismember(&mask, SIGTERM));
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_bar0_size),
 		cmocka_unit_test(test_card_off_the_bus),
 		cmocka_unit_test(test_random_first_cid),
+		cmocka_unit_test(test_thread_signals),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

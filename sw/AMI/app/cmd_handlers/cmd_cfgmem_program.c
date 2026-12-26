@@ -155,6 +155,11 @@ static int boot_image(ami_device **dev, uint32_t partition, const char *uuid)
 		return EXIT_FAILURE;
 	}
 
+	if (!is_aved_card(*dev)) {
+		APP_WARN("an AMR card reports only a part of its UUID, cannot check what it runs");
+		return EXIT_SUCCESS;
+	}
+
 	if (!uuid) {
 		APP_WARN("no UUID in a version.json next to the image, cannot check what the card runs");
 		return EXIT_SUCCESS;

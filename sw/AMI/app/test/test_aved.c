@@ -215,6 +215,7 @@ static void test_program_checks_image(void **state)
 
 	options[0].arg = pdi;
 	options[3].arg = "0";
+	card_base = "aved";
 
 	/* it is not known what the image should show */
 	assert_int_equal(program(OLD_UUID), EXIT_SUCCESS);
@@ -225,9 +226,17 @@ static void test_program_checks_image(void **state)
 	fclose(fp);
 
 	assert_int_equal(program(NEW_UUID), EXIT_SUCCESS);
+	assert_int_equal(program("9CAB19BD8C009BEF79B1E825F9AA2D7F"), EXIT_SUCCESS);
 	assert_int_equal(program(OLD_UUID), EXIT_FAILURE);
 	assert_int_equal(program(NULL), EXIT_FAILURE);
 
+	fail_boot = true;
+	assert_int_equal(program(NEW_UUID), EXIT_FAILURE);
+	fail_boot = false;
+
+	/* an AMR card does not know the whole UUID */
+	card_base = "amr";
+	assert_int_equal(program("00000000000000000000000059b68233"), EXIT_SUCCESS);
 	fail_boot = true;
 	assert_int_equal(program(NEW_UUID), EXIT_FAILURE);
 	fail_boot = false;

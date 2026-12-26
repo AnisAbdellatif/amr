@@ -97,6 +97,7 @@ static uint32_t pdi_pos;       /* position of the PDI in the image */
 static int n_commands;         /* sent to the AMC, without IDENTIFY */
 static long slept;
 static bool port_awake;        /* the library keeps the port awake */
+static bool port_may_sleep;    /* it did not during a removal or a rescan */
 
 static void event(const char *what, const char *name)
 {
@@ -220,6 +221,7 @@ static int setup(void **state)
 	n_commands = 0;
 	slept = 0;
 	port_awake = false;
+	port_may_sleep = false;
 
 	make_dir("/run");
 	make_dir("/sys/bus/pci/devices");
@@ -376,11 +378,13 @@ ssize_t __wrap_write(int fd, const void *buf, size_t size)
 		/* the kernel would wait for the user of the device */
 		assert_true(strcmp(f->name, AMI_PF) || n_open == 0);
 		event("-", f->name + 11);
+		port_may_sleep |= !port_awake;
 		f->present = false;
 		f->driver = NULL;
 		f->override = false;
 	} else if (!strcmp(file, "rescan")) {
 		event("rescan", "");
+		port_may_sleep |= !port_awake;
 		for (int i = 0; i < n_funcs; i++) {
 			if (funcs[i].present || funcs[i].lost)
 				continue;
@@ -744,6 +748,7 @@ static void test_hot_reset(void **state)
 
 	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
 	assert_string_equal(events, "-1 -0 reset release rescan bind bind");
+	assert_false(port_may_sleep);
 	assert_string_equal(get_func(AMI_PF)->driver, VFIO);
 	assert_string_equal(get_func(QDMA_PF)->driver, VFIO);
 	assert_non_null(dev);
@@ -895,6 +900,7 @@ static void test_device_boot(void **state)
 	get_func(QDMA_PF)->lost = true;
 	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
 	assert_string_equal(any_order(events), "boot - - rescan bind");
+	assert_false(port_may_sleep);
 	assert_non_null(dev);
 	assert_true(dev->gcq_ctx->open);
 	assert_true(slept >= 30000);

@@ -16,6 +16,7 @@
 #include "ami_amc_shared_mem.h"
 #include "metal_compat.h"
 #include "ami_gcq_common.h"
+#include "ami_pci.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -892,6 +893,23 @@ static void *gcq_log_thread(void *arg)
 }
 
 /**
+ * start_thread() - Start a background thread.
+ *
+ * It must not take a signal that the thread doing a reset holds back: that would
+ * end the process with the card out of the PCI tree and the port kept awake.
+ */
+static int start_thread(pthread_t *thread, void *(*run)(void *), gcq_metal_ctx *ctx)
+{
+    sigset_t old;
+    int ret;
+
+    ami_block_signals(&old);
+    ret = pthread_create(thread, NULL, run, ctx);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return ret;
+}
+
+/**
  * Initialize GCQ driver (one-time global init)
  */
 uint32_t gcq_userspace_init(void)
@@ -1537,7 +1555,7 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
      */
     if (ctx->amc_wait_sec != 0) {
         ctx->log_running = true;
-        if (pthread_create(&ctx->log_thread, NULL, gcq_log_thread, ctx) != 0) {
+        if (start_thread(&ctx->log_thread, gcq_log_thread, ctx) != 0) {
             ctx->log_running = false;
             syslog(LOG_ERR, "Failed to start the AMC logging thread");
         }
@@ -1566,7 +1584,7 @@ uint32_t gcq_userspace_start_heartbeat(gcq_metal_ctx *ctx)
 
     ctx->gcq_halted = false;
     ctx->hb_running = true;
-    if (pthread_create(&ctx->hb_thread, NULL, gcq_heartbeat_thread, ctx) != 0) {
+    if (start_thread(&ctx->hb_thread, gcq_heartbeat_thread, ctx) != 0) {
         ctx->hb_running = false;
         return GCQ_ERRORS_INVALID_INSTANCE;
     }

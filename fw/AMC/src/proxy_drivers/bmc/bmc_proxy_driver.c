@@ -934,8 +934,12 @@ static void vProxyDriverTask(void* pvArgs)
 
 		ulStartMs = ulOSAL_GetUptimeMs();
 
-		if (FW_IF_ERRORS_NONE != ulRxStatus) {
+		if (FW_IF_ERRORS_TIMEOUT == ulRxStatus) {
+			/* No message, which is the normal case */
+		} else if (FW_IF_ERRORS_NONE != ulRxStatus) {
+			/* This returned at once, e.g. because the interface isn't open */
 			INC_ERROR_COUNTER_WITH_STATE(BMC_PROXY_ERRORS_FW_IF_READ_FAILED)
+			iOSAL_Task_SleepMs(BMC_TASK_SLEEP_MS);
 		} else {
 			if (OSAL_ERRORS_NONE ==
 				iOSAL_Mutex_Take(pxThis->pvOsalMutexHdl, OSAL_TIMEOUT_WAIT_FOREVER)) {

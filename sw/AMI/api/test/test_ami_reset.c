@@ -82,6 +82,7 @@ static char             cdev_path[PATH_MAX]; /* last device file opened */
 static const char      *fail_write;          /* writes to paths containing this fail */
 static int              fail_readdir;        /* directory reads until one fails, -1: none */
 static int              fail_probes;         /* bound functions coming back without AMC */
+static bool             late_ready;          /* ... and with AMC 5 s later */
 static bool             fail_sensors;
 static unsigned long    fail_ioctl;          /* this request fails */
 static int              n_cdev;              /* device files open */
@@ -230,6 +231,7 @@ static int setup(void **state)
 	fail_write = NULL;
 	fail_readdir = -1;
 	fail_probes = 0;
+	late_ready = false;
 	fail_sensors = false;
 	fail_ioctl = 0;
 	n_cdev = 0;
@@ -531,6 +533,10 @@ int __wrap_ami_msleep(long msec)
 	if (msec == 10000) {
 		send_signals();
 		event("settle", is_locked(LOCK_EX) ? "" : "-unlocked");
+	}
+	if (late_ready && msec == 5000) {
+		funcs[0].state = "READY\n";
+		update_tree();
 	}
 	if (other_lock >= 0 && slept >= other_lock_ms) {
 		__real_close(other_lock);
@@ -1255,13 +1261,26 @@ void test_boot(void **state)
 	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
 	assert_events("boot " REMOVED " rescan");
 	assert_non_null(dev);
+	assert_int_equal(slept, 15000);
 
 	/* back without AMC twice: removed again each time, or nothing would change */
 	events[0] = '\0';
+	slept = 0;
 	fail_probes = 2;
 	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
 	assert_events("boot " REMOVED " rescan " REMOVED " rescan " REMOVED " rescan");
 	assert_non_null(dev);
+	assert_int_equal(slept, 15000 + 2 * (5000 + 2000));
+
+	/* not ready at once, but without another rescan */
+	events[0] = '\0';
+	slept = 0;
+	fail_probes = 1;
+	late_ready = true;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
+	assert_events("boot " REMOVED " rescan");
+	assert_non_null(dev);
+	assert_int_equal(slept, 15000 + 5000);
 	ami_dev_delete(&dev);
 }
 

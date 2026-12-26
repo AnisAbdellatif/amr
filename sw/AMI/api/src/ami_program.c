@@ -378,10 +378,13 @@ static int device_boot(struct ami_device **dev, uint32_t partition)
 		if (step != AMI_STATUS_OK)
 			break;
 
-		ami_msleep(POR_POST_RESCAN_MS);
-
 		/* the other functions may differ, this can be another image */
 		step = find_ready(dev, &addr);
+
+		if (step != AMI_STATUS_OK) {
+			ami_msleep(POR_POST_RESCAN_MS);
+			step = find_ready(dev, &addr);
+		}
 
 		if ((step == AMI_STATUS_OK) && (removed == AMI_STATUS_OK))
 			return AMI_STATUS_OK;

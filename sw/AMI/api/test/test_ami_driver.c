@@ -43,6 +43,7 @@ static uint8_t part_flag;  /* expected in every command */
 static bool live;          /* goes to the memory of the card, not to flash */
 static int fail_at;        /* this command fails */
 static int n_commands;
+static uint32_t boot_device;
 static int n_last;
 static int n_sdr_updates;
 
@@ -61,7 +62,7 @@ int submit_gcq_command(struct amc_control_ctxt *amc_ctrl_ctxt, enum gcq_submit_c
 	size_t pos = (size_t)PDI_CHUNK(flags) * amc_ctrl_ctxt->base->pdi_chunk_bytes;
 
 	assert_int_equal(cmd_req, GCQ_SUBMIT_CMD_DOWNLOAD_PDI);
-	assert_int_equal(PDI_BOOT_DEVICE(flags), 1);
+	assert_int_equal(PDI_BOOT_DEVICE(flags), boot_device);
 	assert_int_equal(PDI_PARTITION(flags), part_flag);
 	assert_int_equal(amc_ctrl_ctxt->pdi_size, image_size);
 	assert_true(pos + data_size <= image_size);
@@ -76,6 +77,14 @@ int submit_gcq_command(struct amc_control_ctxt *amc_ctrl_ctxt, enum gcq_submit_c
 
 	if (n_commands++ == fail_at)
 		return -EIO;
+
+	/*
+	 * The eMMC is not erased first, so a power cut during the last command
+	 * must find no old data behind the boot tag.
+	 */
+	if (!live && n_commands > 1 && PDI_CHUNK_IS_LAST(flags) && (pos == 0) &&
+		(boot_device == AMI_AMC_BOOT_DEVICE_SECONDARY))
+		assert_memory_equal(&flash[0x80014 + 4], &image[0x80014 + 4], image_size - 0x80014 - 4);
 
 	memcpy(&flash[pos], data_buf, data_size);
 	n_last += PDI_CHUNK_IS_LAST(flags);
@@ -115,9 +124,9 @@ static int download(const struct ami_base *base, uint32_t partition, int fail, i
 	n_sdr_updates = 0;
 
 	if (partition == FPT_UPDATE_MAGIC)
-		ret = update_fpt(&pf_dev, buffer, image_size, 1, md5, image_size, &efd);
+		ret = update_fpt(&pf_dev, buffer, image_size, boot_device, md5, image_size, &efd);
 	else
-		ret = download_pdi(&ctxt, buffer, image_size, 1, partition, md5, image_size, &efd);
+		ret = download_pdi(&ctxt, buffer, image_size, boot_device, partition, md5, image_size, &efd);
 
 	/* The caller gets the image back as it was */
 	assert_memory_equal(buffer, image, image_size);
@@ -161,8 +170,10 @@ static void check_download(const struct ami_base *base, uint32_t partition, uint
 {
 	const uint32_t old[] = { 0, 0x8000, 0x80000 };
 
-	for (size_t i = 0; i < ARRAY_SIZE(old); i++)
-		check_download_over(old[i], base, partition, flag, pos, size, chunks, commands);
+	for (boot_device = 0; boot_device < AMI_AMC_BOOT_DEVICE_MAX; boot_device++) {
+		for (size_t i = 0; i < ARRAY_SIZE(old); i++)
+			check_download_over(old[i], base, partition, flag, pos, size, chunks, commands);
+	}
 }
 
 static void test_download_aved(void **state)

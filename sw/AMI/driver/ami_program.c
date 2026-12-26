@@ -132,7 +132,14 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 			/* This isn't the last chunk but a full one, so the tag is within `buf` */
 			uint32_t *boot_tag = (uint32_t*)&buf[bytes_written + tag_offset];
 			uint32_t valid_boot_tag = *boot_tag;
-			uint32_t first_pass = min_t(uint32_t, bytes_to_write, BOOT_TAG_PASS_BYTES);
+			uint32_t first_pass = bytes_to_write;
+
+			/*
+			 * Only the OSPI is erased before the rewrite. On the eMMC old data
+			 * would stay behind the tag until the rewrite reaches it.
+			 */
+			if (boot_device == AMI_AMC_BOOT_DEVICE_PRIMARY)
+				first_pass = min_t(uint32_t, first_pass, BOOT_TAG_PASS_BYTES);
 
 			AMI_VDBG(
 				amc_ctrl_ctxt,

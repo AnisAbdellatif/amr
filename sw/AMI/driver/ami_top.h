@@ -110,7 +110,9 @@ enum pf_dev_cache_type {
  * @sensor_refresh: Sensor update interval in milliseconds.
  * @num_sensor_repos: Number of discovered sensor repos.
  * @sensor_repos: Discovered sensor repos.
- * @sensor_lock: Mutex protecting the data cached in @sensor_repos. It is held
+ * @sensor_lock: Mutex protecting the readings and the FPT in @sensor_repos. All
+ *   else in there, such as labels, limits and board info, only changes before the
+ *   sysfs and hwmon attributes exist and may be read without it. It is held
  *   while a sGCQ command refreshes that data, which may take minutes if the AMC
  *   hangs, so take it with `mutex_lock_killable`. Nothing else may be locked and
  *   no signals may be sent while holding it.

@@ -496,16 +496,18 @@ static struct pf_dev_struct *get_sensor_pf_dev(struct device *dev)
  * refresh_sensors() - Update the cached readings of one sensor type.
  * @pf_dev: The PCI device data; the caller must hold `sensor_lock`.
  * @type: The sensor type.
+ * @fresh: Set to false if the cached readings are recent enough. May be NULL.
  *
  * Return: 0 on success or negative error code.
  */
-static int refresh_sensors(struct pf_dev_struct *pf_dev, enum ami_sensor_type type)
+static int refresh_sensors(struct pf_dev_struct *pf_dev, enum ami_sensor_type type,
+	bool *fresh)
 {
 	switch (type) {
-		case SENSOR_TYPE_TEMP:    return read_thermal_sensors(pf_dev, NULL);
-		case SENSOR_TYPE_CURRENT: return read_current_sensors(pf_dev, NULL);
-		case SENSOR_TYPE_VOLTAGE: return read_voltage_sensors(pf_dev, NULL);
-		case SENSOR_TYPE_POWER:   return read_power_sensors(pf_dev, NULL);
+		case SENSOR_TYPE_TEMP:    return read_thermal_sensors(pf_dev, fresh);
+		case SENSOR_TYPE_CURRENT: return read_current_sensors(pf_dev, fresh);
+		case SENSOR_TYPE_VOLTAGE: return read_voltage_sensors(pf_dev, fresh);
+		case SENSOR_TYPE_POWER:   return read_power_sensors(pf_dev, fresh);
 		default:                  return -EINVAL;
 	}
 }
@@ -850,7 +852,7 @@ static ssize_t temp_average_show(struct device *dev, struct device_attribute *da
 		return ret;
 	}
 
-	ret = refresh_sensors(pf_dev, (enum ami_sensor_type)sensor_da->nr);
+	ret = refresh_sensors(pf_dev, (enum ami_sensor_type)sensor_da->nr, NULL);
 	if (!ret)
 		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
 			SENSOR_ATTR_UNIT_MOD, sensor_da->index, &unit_mod);
@@ -944,7 +946,7 @@ static ssize_t sensor_status_show(struct device *dev, struct device_attribute *d
 		return ret;
 	}
 
-	ret = refresh_sensors(pf_dev, (enum ami_sensor_type)sensor_da->nr);
+	ret = refresh_sensors(pf_dev, (enum ami_sensor_type)sensor_da->nr, NULL);
 	if (!ret)
 		ret = get_sensor_value(pf_dev, (enum ami_sensor_type)sensor_da->nr,
 			SENSOR_ATTR_STATUS, sensor_da->index, &status);
@@ -1121,18 +1123,11 @@ static ssize_t sensor_label_show(struct device *dev, struct device_attribute *da
 	if (!pf_dev)
 		return -ENODEV;
 
-	/* The label points into the cache, so print it under the lock. */
-	ret = mutex_lock_killable(&pf_dev->sensor_lock);
-	if (ret) {
-		put_pf_dev_entry(pf_dev);
-		return ret;
-	}
-
+	/* Labels never change, so there is no need for `sensor_lock`. */
 	ret = get_sensor_value(pf_dev,(enum ami_sensor_type)sensor_da->nr,
 		SENSOR_ATTR_LABEL, sensor_da->index, &label_addr);
 	if (!ret)
 		ret = snprintf(buf, PAGE_SIZE, "%s\n", (char *)label_addr);
-	mutex_unlock(&pf_dev->sensor_lock);
 	put_pf_dev_entry(pf_dev);
 
 	return ret;
@@ -1323,35 +1318,15 @@ static int read_sensor_val_locked(struct pf_dev_struct *pf_dev,
 	if (!has_amc(pf_dev))
 		return -ENODEV;
 
-	/*
-	 * Update sensor readings.
-	 */
-	switch (type) {
-		case hwmon_temp:
-			ret = read_thermal_sensors(pf_dev, fresh);
-			break;
-
-		case hwmon_curr:
-			ret = read_current_sensors(pf_dev, fresh);
-			break;
-
-		case hwmon_in:
-			ret = read_voltage_sensors(pf_dev, fresh);
-			break;
-
-		case hwmon_power:
-			ret = read_power_sensors(pf_dev, fresh);
-			break;
-
-		default:
-			ret = -EINVAL;
-			break;
-	}
-
-	if (ret)
-		return ret;
-
 	ami_attr = to_ami_attribute(type, attr);
+
+	/* Update sensor readings. The limits never change. */
+	if ((ami_attr != SENSOR_ATTR_WARN) && (ami_attr != SENSOR_ATTR_CRIT) &&
+		(ami_attr != SENSOR_ATTR_FATAL)) {
+		ret = refresh_sensors(pf_dev, to_ami_sensor_type(type), fresh);
+		if (ret)
+			return ret;
+	}
 
 	switch (ami_attr) {
 	/* Handle alarms */

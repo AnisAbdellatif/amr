@@ -1340,7 +1340,6 @@ unlock:
  */
 int read_board_info(struct pf_dev_struct *pf_dev, struct bd_info_record *bd_info)
 {
-	int ret = 0;
 	struct sdr_repo *repo = NULL;
 
 	if (!pf_dev || !bd_info)
@@ -1353,15 +1352,10 @@ int read_board_info(struct pf_dev_struct *pf_dev, struct bd_info_record *bd_info
 	if (!repo)
 		return -EINVAL;
 
-	ret = mutex_lock_killable(&pf_dev->sensor_lock);
-	if (ret)
-		return ret;
-
+	/* The board info never changes, so there is no need for `sensor_lock`. */
 	if (!(repo->num_records))
-		ret = -ENODATA;
-	else
-		*bd_info = *repo->bd_info;
+		return -ENODATA;
 
-	mutex_unlock(&pf_dev->sensor_lock);
-	return ret;
+	*bd_info = *repo->bd_info;
+	return 0;
 }

@@ -918,14 +918,23 @@ static int iAllocateNumericSensorPDR(PLDMNumericSensorPdr* pxIncomingSensorPDR,
  */
 static void vProxyDriverTask(void* pvArgs)
 {
-	uint32_t ulStartMs = 0;
+	uint32_t ulStartMs  = 0;
+	uint32_t ulRxStatus = FW_IF_ERRORS_NONE;
 
 	for (;;) {
+		/*
+		 * Wait in the read, not in a sleep: a message wakes the task at once, and the next
+		 * one would overwrite it in the only receive buffer.
+		 */
+		ulRxStatus = pxThis->pxFwIf->read(pxThis->pxFwIf,
+			0,
+			pxThis->pucRxData,
+			&(pxThis->ulRxDataSize),
+			BMC_TASK_SLEEP_MS);
+
 		ulStartMs = ulOSAL_GetUptimeMs();
 
-		if (FW_IF_ERRORS_NONE !=
-			pxThis->pxFwIf
-				->read(pxThis->pxFwIf, 0, pxThis->pucRxData, &(pxThis->ulRxDataSize), 0)) {
+		if (FW_IF_ERRORS_NONE != ulRxStatus) {
 			INC_ERROR_COUNTER_WITH_STATE(BMC_PROXY_ERRORS_FW_IF_READ_FAILED)
 		} else {
 			if (OSAL_ERRORS_NONE ==

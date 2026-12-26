@@ -56,7 +56,9 @@
 static struct drv_cdev_struct driver_dev = { { 0 } };  /* Global device */
 
 /* Declared as extern in ami.h */
-bool ami_debug_enabled = true;
+bool ami_debug_enabled;
+module_param(ami_debug_enabled, bool, 0444);
+MODULE_PARM_DESC(ami_debug_enabled, "Print debug messages, also while the cards are probed (default: off)");
 
 /*
  * We need a global device mutex to fetch/delete device handles in situations
@@ -1088,7 +1090,6 @@ static int __init vmc_entry(void)
 		goto remove_device_attr;
 
 	/* Create 'ami_debug_enabled' attribute - the user may write to it at once. */
-	ami_debug_enabled = false;
 	ret = driver_create_file(&pcie_driver_core.driver, &driver_attr_ami_debug_enabled);
 	if (ret)
 		goto remove_version_attr;

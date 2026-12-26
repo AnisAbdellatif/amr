@@ -212,7 +212,8 @@ static void find_pci_capability(struct pci_dev *dev, char *cap_name, int cap)
 
 void pcie_find_supported_cap(struct pci_dev *dev)
 {
-	if (!dev)
+	/* The search takes hundreds of reads and only prints debug messages */
+	if (!dev || !ami_debug_enabled)
 		return;
 
 	find_pci_capability(dev, "PCI_CAP_ID_PM",       PCI_CAP_ID_PM);
@@ -915,7 +916,8 @@ static void find_pci_ext_capability(struct pci_dev *dev, char *cap_name, int cap
 
 void pcie_find_supported_ext_caps(struct pci_dev *dev)
 {
-	if (!dev)
+	/* The search takes hundreds of reads and only prints debug messages */
+	if (!dev || !ami_debug_enabled)
 		return;
 
 	find_pci_ext_capability(dev, "PCI_EXT_CAP_ID_ERR", PCI_EXT_CAP_ID_ERR);

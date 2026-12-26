@@ -18,6 +18,7 @@
 #include "ami_device.h"
 #include "ami_eeprom_access.h"
 #include "ami_mem_access.h"
+#include "ami_program.h"
 #include "ami_sensor.h"
 
 /* App includes */
@@ -115,6 +116,51 @@ int ami_mem_bar_write(ami_device *dev, uint8_t idx, uint64_t offset, uint32_t va
 int ami_eeprom_write(ami_device *dev, uint8_t offset, uint8_t num, uint8_t *val)
 {
 	return AMI_STATUS_OK;
+}
+
+int ami_dev_get_base(ami_device *dev, const char **name)
+{
+	*name = "amr";
+	return AMI_STATUS_OK;
+}
+
+int ami_dev_get_state(ami_device *dev, char buf[AMI_DEV_STATE_SIZE])
+{
+	strcpy(buf, "READY");
+	return AMI_STATUS_OK;
+}
+
+int ami_dev_read_uuid(ami_device *dev, char buf[AMI_LOGIC_UUID_SIZE])
+{
+	return AMI_STATUS_ERROR;
+}
+
+int ami_prog_get_fpt_partition(ami_device *dev, uint8_t boot_device,
+	uint32_t num, struct ami_fpt_partition *partition)
+{
+	return AMI_STATUS_ERROR;
+}
+
+int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_part,
+	uint32_t dest_device, uint32_t dest_part, ami_event_handler progress_handler)
+{
+	return AMI_STATUS_ERROR;
+}
+
+int ami_prog_pdi(ami_device *dev, const char *path, ami_event_handler progress_handler)
+{
+	n_written++;
+	return AMI_STATUS_OK;
+}
+
+int ami_prog_pdi_apu(ami_device *dev, const char *path, ami_event_handler progress_handler)
+{
+	return ami_prog_pdi(dev, path, progress_handler);
+}
+
+int ami_prog_pdi_rpu(ami_device *dev, const char *path, ami_event_handler progress_handler)
+{
+	return ami_prog_pdi(dev, path, progress_handler);
 }
 
 int ami_dev_find_next(ami_device **dev, int b, int d, int f, ami_device *prev)
@@ -396,6 +442,43 @@ static void test_sensors(void **state)
 	free(table);
 }
 
+/* run() checks that no handle is left open. */
+static void test_bad_options(void **state)
+{
+	static const char * const copy[] = {
+		"-d c1:00.0 -i foo:0 -p primary:1",
+		"-d c1:00.0 -i primary -p primary:1",
+		"-d c1:00.0 -i primary:x -p primary:1",
+		"-d c1:00.0 -i primary:0 -p foo:1",
+		"-d c1:00.0 -i primary:0 -p primary",
+		"-d c1:00.0 -i primary:0 -p primary:x",
+		"-d c1:00.0 -i primary:0 -p primary:1",  /* cannot be read */
+	};
+	char *out = NULL;
+	size_t i = 0;
+
+	for (i = 0; i < ARRAY_SIZE(copy); i++) {
+		assert_int_not_equal(run(&cmd_cfgmem_copy, copy[i], &out), EXIT_SUCCESS);
+		free(out);
+	}
+
+	/* nothing is shown for flags that could not be read */
+	assert_int_equal(run(&cmd_cfgmem_flags_rd, "-d c1:00.0 -t primary -p 1", &out),
+		EXIT_FAILURE);
+	assert_null(strstr(out, "Power-up"));
+	free(out);
+
+	n_written = 0;
+	assert_int_equal(run(&cmd_pdi_program, "-d c1:00.0 -i /dev/null -y -a -r", &out),
+		EXIT_FAILURE);
+	free(out);
+	assert_int_equal(n_written, 0);
+	assert_int_equal(run(&cmd_pdi_program, "-d c1:00.0 -i /dev/null -y -q -r", &out),
+		EXIT_SUCCESS);
+	free(out);
+	assert_int_equal(n_written, 1);
+}
+
 static void test_long_divider(void **state)
 {
 	int saved = start_capture();
@@ -413,6 +496,7 @@ int main(void)
 		cmocka_unit_test(test_bar_rd),
 		cmocka_unit_test(test_bar_wr),
 		cmocka_unit_test(test_sensors),
+		cmocka_unit_test(test_bad_options),
 		cmocka_unit_test(test_long_divider),
 	};
 

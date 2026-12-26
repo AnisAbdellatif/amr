@@ -281,7 +281,7 @@ ssize_t __wrap_getline(char **restrict lineptr, size_t *restrict n,
 		*lineptr = __real_calloc(strlen(str) + 1, sizeof(char*));
 	} else {
 		*lineptr = realloc(*lineptr, strlen(str) + 1);
-		memset(*lineptr, 0x00, strlen(str));
+		memset(*lineptr, 0x00, strlen(str) + 1);
 	}
 
 	memcpy(*lineptr, str, strlen(str));

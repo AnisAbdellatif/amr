@@ -221,6 +221,9 @@ add_executable(test_cmds
 	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_bar_rd.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_bar_wr.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_eeprom_wr.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_cfgmem_copy.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_cfgmem_flags_rd.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_pdi_program.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_sensors.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../apputils.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../json.c

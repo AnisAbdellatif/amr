@@ -95,8 +95,6 @@ struct app_cmd cmd_cfgmem_flags_rd = {
  */
 static int do_cmd_cfgmem_flags_rd(struct app_option *options, int num_args, char **args)
 {
-	int ret = AMI_STATUS_ERROR;
-
 	/* Required options */
 	struct app_option *device = NULL;
 	struct app_option *boot_device_type = NULL;
@@ -162,10 +160,11 @@ static int do_cmd_cfgmem_flags_rd(struct app_option *options, int num_args, char
 
 	if (ami_prog_get_fpt_partition(dev, selected_boot_device, partition_number, &fpt_partition) != AMI_STATUS_OK) {
 		APP_API_ERROR("could not read partition flags");
-	} else {
-		ret = AMI_STATUS_OK;
-		printf("Flags: 0x%08x\r\n", fpt_partition.flags);
+		ami_dev_delete(&dev);
+		return EXIT_FAILURE;
 	}
+
+	printf("Flags: 0x%08x\r\n", fpt_partition.flags);
 
 	if (fpt_partition.type == AMI_FPT_TYPE_PDI_USER) {
 		printf("Power-up load: %s\r\n",
@@ -186,5 +185,5 @@ static int do_cmd_cfgmem_flags_rd(struct app_option *options, int num_args, char
 	}
 
 	ami_dev_delete(&dev);
-	return ret;
+	return EXIT_SUCCESS;
 }

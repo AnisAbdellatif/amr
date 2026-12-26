@@ -746,7 +746,7 @@ static ssize_t read_mfg_field(struct device		*dev,
 			break;
 
 		case MAX_POWER_MODE_350W:
-			ret = sprintf(buf, "%s\n", "300W");
+			ret = sprintf(buf, "%s\n", "350W");
 			break;
 
 		default:

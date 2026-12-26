@@ -168,7 +168,7 @@ int ami_prog_update_fpt(ami_device *dev, const char *path, uint8_t boot_device,
  * `ami_dev_delete`, or NULL.
  *
  * Only one reload, reset or device boot runs on a host at a time, and none
- * while a card is being flashed. This function waits up to two minutes for the
+ * while a card is being flashed. This function waits up to five minutes for the
  * others and then fails, with the device untouched. Meanwhile, SIGINT, SIGTERM
  * and SIGHUP are blocked for the calling thread and take effect at the end. The
  * functions that write to a device wait for a running reset in the same way.

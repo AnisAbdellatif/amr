@@ -1534,7 +1534,7 @@ void test_lock(void **state)
 	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_ERROR);
 	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
 	assert_non_null(strstr(ami_get_last_error(), "another process"));
-	assert_int_equal(slept, 120000);
+	assert_int_equal(slept, 300000);
 	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_ERROR);
 	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
 	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);

@@ -553,6 +553,7 @@ struct bd_info_record {
  * @num_records: Number of records in this repo.
  * @size: Total repo size in multiples of 8
  * @last_update: Last update timestamp
+ * @valid: Set by update_sdr(), cleared by commands which may change the repo
  * @records: List of SDR records - only for sensor repo types
  * @fpt: FPT data - only for FPT type
  * @bd_info: Board info data - only for bdinfo type
@@ -563,6 +564,7 @@ struct sdr_repo {
 	uint8_t		num_records;
 	uint16_t	size;
 	unsigned long	last_update;
+	bool		valid;
 	union {
 		struct sdr_record	*records;
 		struct fpt_record	fpt;

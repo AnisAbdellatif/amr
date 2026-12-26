@@ -369,6 +369,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 		/* Read actual data buffer. `addr` is a pointer to uint8_t */
 		if (!copy_from_user(buf, (uint8_t*)data.addr, data.size)) {
+			expire_fpt(pf_dev);
 			if (data.partition == AMI_IOC_FPT_UPDATE_MAGIC)
 				ret = update_fpt(
 					pf_dev,
@@ -448,6 +449,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
+		expire_fpt(pf_dev);
 		ret = copy_partition(
 			pf_dev,
 			data.src_device,
@@ -604,6 +606,10 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
+		ret = refresh_fpt(pf_dev);
+		if (ret)
+			goto done;
+
 		ret = read_fpt_hdr(pf_dev, data.boot_device, &hdr);
 		if (!ret) {
 				data.version = hdr.version;
@@ -633,21 +639,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		/* Must update FPT SDR */
-		ret = update_sdr(pf_dev, SDR_TYPE_FPT);
-
-		if (ret) {
-			AMI_ERR(
-				pf_dev->amc_ctrl_ctxt,
-				"Could not update FPT SDR"
-			);
+		ret = refresh_fpt(pf_dev);
+		if (ret)
 			goto done;
-		}
-
-		AMI_WARN(
-			pf_dev->amc_ctrl_ctxt,
-			"Updated FPT SDR"
-		);
 
 		ret = read_fpt_partition(
 			pf_dev,
@@ -693,6 +687,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		AMI_DBG(pf_dev->amc_ctrl_ctxt, "Set FPT partition 0x%X boot_device 0x%X type 0x%08X, base_addr 0x%08X, size 0x%08X flags 0x%08X",
 			data.partition, data.boot_device, data.type, data.base_addr, data.size, data.flags);
 
+		expire_fpt(pf_dev);
 		ret = submit_gcq_command(pf_dev->amc_ctrl_ctxt,
 				GCQ_SUBMIT_CMD_SET_FPT_PARTITION, 0, (uint8_t*)&data, sizeof(data));
 		if (ret)

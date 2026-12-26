@@ -255,7 +255,7 @@ int update_fpt(struct pf_dev_struct *pf_dev, uint8_t *buf, uint32_t size,
 			"FPT was programmed but the FPT SDR could not be updated"
 		);
 	else
-		AMI_WARN(
+		AMI_DBG(
 			pf_dev->amc_ctrl_ctxt,
 			"Updated FPT SDR"
 		);

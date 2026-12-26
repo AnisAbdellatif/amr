@@ -762,6 +762,8 @@ int update_sdr(struct pf_dev_struct *pf_dev, enum gcq_sdr_repo_type repo_type)
 
 	if (!ret) {
 		delete_repo_records(pf_dev, repo);
+		new_repo->last_update = jiffies;
+		new_repo->valid = true;
 		memcpy(repo, new_repo, sizeof(struct sdr_repo));
 		mutex_unlock(&pf_dev->sensor_lock);
 	} else {
@@ -770,6 +772,47 @@ int update_sdr(struct pf_dev_struct *pf_dev, enum gcq_sdr_repo_type repo_type)
 
 	kfree(new_repo);
 	return ret;
+}
+
+/*
+ * Read the FPT again if the stored one is too old or was changed.
+ */
+int refresh_fpt(struct pf_dev_struct *pf_dev)
+{
+	int ret = 0;
+	struct sdr_repo *repo = NULL;
+
+	if (!pf_dev)
+		return -EINVAL;
+
+	repo = find_sdr_repo(pf_dev->sensor_repos,
+			     pf_dev->num_sensor_repos,
+			     SDR_TYPE_FPT);
+
+	if (repo && repo->valid && time_before(jiffies, repo->last_update + FPT_MAX_AGE))
+		return 0;
+
+	ret = update_sdr(pf_dev, SDR_TYPE_FPT);
+
+	if (ret)
+		AMI_ERR(pf_dev->amc_ctrl_ctxt, "Could not update FPT SDR");
+	else
+		AMI_DBG(pf_dev->amc_ctrl_ctxt, "Updated FPT SDR");
+
+	return ret;
+}
+
+/*
+ * Make the next refresh_fpt() read the FPT again.
+ */
+void expire_fpt(struct pf_dev_struct *pf_dev)
+{
+	struct sdr_repo *repo = find_sdr_repo(pf_dev->sensor_repos,
+					      pf_dev->num_sensor_repos,
+					      SDR_TYPE_FPT);
+
+	if (repo)
+		repo->valid = false;
 }
 
 /**

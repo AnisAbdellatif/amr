@@ -607,6 +607,11 @@ void ami_free_sdr_repo(struct sdr_repo *repo)
 	(void)repo;
 }
 
+void ami_dev_free_sensors(ami_device *dev)
+{
+	dev->sensors = NULL;
+}
+
 int ami_gcq_device_boot(gcq_metal_ctx *ctx, uint32_t partition)
 {
 	/* the handle from ami_dev_find() does not wait for the AMC */

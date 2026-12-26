@@ -207,6 +207,12 @@ int ami_dev_open_addr(ami_device **dev, const struct ami_pci_addr *addr, bool wa
 int ami_dev_open_ready(ami_device *dev);
 
 /**
+ * ami_dev_free_sensors() - Free the list of sensors of a device.
+ * @dev: Device handle.
+ */
+void ami_dev_free_sensors(ami_device *dev);
+
+/**
  * ami_dev_bind_vfio() - Bind a device to vfio-pci again after a rescan.
  * @addr: Full PCI address of the device.
  *

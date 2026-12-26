@@ -444,6 +444,31 @@ static int read_sensor_attr(struct ami_sensor_attr *attr)
 }
 
 /*
+ * Free the list of sensors.
+ */
+void ami_dev_free_sensors(ami_device *dev)
+{
+	struct ami_sensor *sensor = dev->sensors;
+
+	while (sensor) {
+		struct ami_sensor *next = sensor->next;
+
+		free(sensor->sensor_data->temp);
+		free(sensor->sensor_data->power);
+		free(sensor->sensor_data->current);
+		free(sensor->sensor_data->voltage);
+		free(sensor->sensor_data);
+		free(sensor);
+		sensor = next;
+	}
+
+	dev->num_sensors = 0;
+	dev->num_total_sensors = 0;
+	dev->sensors = NULL;
+	dev->last_sensor = NULL;
+}
+
+/*
  * Monotonic milliseconds (CLOCK_MONOTONIC) for SDR cache-age comparisons.
  */
 static uint64_t sensor_monotonic_ms(void)
@@ -1075,19 +1100,25 @@ int ami_sensor_discover(ami_device *dev)
 				sdata->status.type = AMI_SENSOR_ATTR_STATUS;
 				sdata->status.valid = true;
 
-				/* Add to appropriate type in sensor_internal */
+				/*
+				 * Add to appropriate type in sensor_internal. The last one of
+				 * the same name and type counts, so the total replaces a power
+				 * sensor.
+				 */
 				switch (ami_type) {
 					case AMI_SENSOR_TYPE_TEMP:
+						free(sensor->sensor_data->temp);
 						sensor->sensor_data->temp = sdata;
 						break;
 					case AMI_SENSOR_TYPE_VOLTAGE:
+						free(sensor->sensor_data->voltage);
 						sensor->sensor_data->voltage = sdata;
 						break;
 					case AMI_SENSOR_TYPE_CURRENT:
+						free(sensor->sensor_data->current);
 						sensor->sensor_data->current = sdata;
 						break;
 					case AMI_SENSOR_TYPE_POWER:
-						/* The total replaces a power sensor of the same name. */
 						free(sensor->sensor_data->power);
 						sensor->sensor_data->power = sdata;
 						break;
@@ -1098,10 +1129,10 @@ int ami_sensor_discover(ami_device *dev)
 			}
 		}
 
+		ami_dev_free_sensors(dev);
 		dev->sensors = sensor_list;
 		dev->num_sensors = unique_sensors;
 		dev->num_total_sensors = total_measurements;
-		dev->last_sensor = NULL; /* invalidate cache - list rebuilt above */
 
 		if (unique_sensors == 0) {
 			fprintf(stderr,

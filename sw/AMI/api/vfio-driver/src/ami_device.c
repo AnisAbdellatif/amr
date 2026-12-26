@@ -976,30 +976,7 @@ int ami_dev_bringup(const char *bdf, ami_device **dev)
 void ami_dev_delete(ami_device **dev)
 {
 	if (dev && *dev) {
-		/* Free sensor data. */
-		if ((*dev)->sensors) {
-			struct ami_sensor *sensor = (*dev)->sensors;
-			struct ami_sensor *next = NULL;
-
-			while (sensor) {
-				next = sensor->next;
-
-				/* Free private data. */
-				free(sensor->sensor_data->temp);
-				free(sensor->sensor_data->power);
-				free(sensor->sensor_data->current);
-				free(sensor->sensor_data->voltage);
-				free(sensor->sensor_data);
-
-				/* Free sensor. */
-				free(sensor);
-				sensor = next;
-			}
-
-			(*dev)->num_sensors = 0;
-			(*dev)->num_total_sensors = 0;
-			(*dev)->sensors = NULL;
-		}
+		ami_dev_free_sensors(*dev);
 
 		/* Free the sensor repos. */
 		if ((*dev)->sdr_repos) {

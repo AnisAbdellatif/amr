@@ -159,6 +159,36 @@ add_test(NAME test_vfio_open
 	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
 )
 
+# test_vfio_sensor
+
+add_executable(test_vfio_sensor
+	test_vfio_sensor.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_sdr.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src/ami_sensor.c
+)
+
+target_compile_definitions(test_vfio_sensor PRIVATE AMI_USERSPACE_DRIVER_ONLY)
+
+target_include_directories(test_vfio_sensor PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/include
+	${CMAKE_CURRENT_SOURCE_DIR}/../vfio-driver/src
+	${CMAKE_CURRENT_SOURCE_DIR}/../include
+	${CMAKE_CURRENT_SOURCE_DIR}/../src
+	${CMAKE_CURRENT_SOURCE_DIR}/../../ext/CMocka/include
+)
+
+target_link_libraries(test_vfio_sensor
+	cmocka
+	-Wl,--wrap=calloc
+	-Wl,--wrap=free
+	-Wl,--wrap=clock_gettime
+)
+
+add_test(NAME test_vfio_sensor
+	COMMAND test_vfio_sensor
+	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
+)
+
 # test_vfio_reset
 
 add_executable(test_vfio_reset
@@ -396,6 +426,7 @@ if (COVERAGE_ENABLE)
 		test_vfio_gcq.c
 		test_vfio_open.c
 		test_vfio_reset.c
+		test_vfio_sensor.c
 		test_ami_mem_access.c
 		test_ami_program.c
 		test_ami_sensor.c
@@ -413,6 +444,7 @@ if (COVERAGE_ENABLE)
 			test_vfio_gcq
 			test_vfio_open
 			test_vfio_reset
+			test_vfio_sensor
 			test_ami_mem_access
 			test_ami_program
 			test_ami_sensor

@@ -521,6 +521,8 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 int __wrap_ami_msleep(long msec)
 {
 	slept += msec;
+	if (msec == 10000)
+		event("settle", is_locked(LOCK_EX) ? "" : "-unlocked");
 	if (other_lock >= 0 && slept >= other_lock_ms) {
 		__real_close(other_lock);
 		other_lock = -1;
@@ -1429,11 +1431,18 @@ void test_unsupported_aved(void **state)
 	assert_string_equal(events, "");
 	assert_false(is_locked(LOCK_EX));
 
-	/* the rest works */
+	/* the rest works, and gets time to finish before anybody can reset the card */
 	assert_int_equal(ami_prog_download_pdi(dev, image, 0, 1, NULL), AMI_STATUS_OK);
 	assert_int_equal(ami_prog_update_fpt(dev, image, 0, NULL), AMI_STATUS_OK);
 	assert_int_equal(ami_prog_copy_partition(dev, 0, 1, 0, 2, NULL), AMI_STATUS_OK);
-	assert_string_equal(events, "flash flash flash");
+	assert_string_equal(events, "flash settle flash settle flash settle");
+
+	/* nothing was written */
+	events[0] = '\0';
+	fail_ioctl = AMI_IOC_COPY_PARTITION;
+	assert_int_equal(ami_prog_copy_partition(dev, 0, 1, 0, 2, NULL), AMI_STATUS_ERROR);
+	assert_int_equal(ami_prog_download_pdi(dev, "/nonexistent", 0, 1, NULL), AMI_STATUS_ERROR);
+	assert_string_equal(events, "");
 	ami_dev_delete(&dev);
 }
 

@@ -32,6 +32,12 @@
 #define PDI_EVENT_BYTES_AMR	(6144 * 1024)
 #define PDI_EVENT_BYTES_AVED	(32 * 1024)
 
+/*
+ * A hot reset right after the last write has left an AVED card without an
+ * image it could boot, so give the AMC time to finish.
+ */
+#define FLASH_SETTLE_MS		(10000)
+
 /*****************************************************************************/
 /* Private functions                                                         */
 /*****************************************************************************/
@@ -186,6 +192,10 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 		if (progress_handler && (evt_data.efd != AMI_INVALID_FD))
 			ami_stop_watching_events(&evt_data);
 	}
+
+	/* with the lock held, so that nobody else resets the card either */
+	if ((ret == AMI_STATUS_OK) && (dev->base == AMI_BASE_AVED))
+		ami_msleep(FLASH_SETTLE_MS);
 
 	ami_pci_unlock();
 
@@ -438,6 +448,9 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 
 	if (progress_handler && (evt_data.efd != AMI_INVALID_FD))
 		ami_stop_watching_events(&evt_data);
+
+	if ((ret == AMI_STATUS_OK) && (dev->base == AMI_BASE_AVED))
+		ami_msleep(FLASH_SETTLE_MS);
 
 	ami_pci_unlock();
 

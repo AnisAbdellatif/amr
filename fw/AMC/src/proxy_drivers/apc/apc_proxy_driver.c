@@ -2168,6 +2168,8 @@ static int iVerifyDownload(APCMboxDownloadImage* pxImageData)
 					ulVerLen,
 					ulRemLen);
 				INC_ERROR_COUNTER_WITH_STATE(APC_PROXY_ERRORS_FW_IF_READ_FAILED)
+				iStatus = ERROR;
+				break;
 			}
 		}
 

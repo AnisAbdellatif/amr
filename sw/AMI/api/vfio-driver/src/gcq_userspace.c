@@ -1402,7 +1402,7 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     }
 
     /* An AMC that has just started writes the ring, its magic last, after the table */
-    if (amc_boot_waited > 0) {
+    if (ctx->amc_wait_sec > 0) {
         for (waited = 0; waited < AMC_RING_MAX_WAIT_MS; waited += AMC_READY_POLL_MS) {
             if (gcq_read32(ctx->gcq_ring_buf_base_virt_addr) == GCQ_ALLOC_MAGIC)
                 break;

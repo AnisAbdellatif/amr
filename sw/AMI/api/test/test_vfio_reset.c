@@ -1294,6 +1294,16 @@ static void test_no_answer(void **state)
 	assert_string_equal(buf, "NO_AMC");
 	assert_int_equal(n_identify, 1);
 	ami_dev_delete(&dev);
+
+	/* nor does a version from before the card was closed count */
+	dead = false;
+	assert_int_equal(ami_dev_open_addr(&dev, &addr, true), AMI_STATUS_OK);
+	ami_close_cdev(dev);
+	dead = true;
+	assert_int_equal(ami_open_cdev(dev), AMI_STATUS_OK);
+	assert_int_equal(ami_dev_get_state(dev, buf), AMI_STATUS_OK);
+	assert_string_equal(buf, "NO_AMC");
+	ami_dev_delete(&dev);
 }
 
 /* An AMC of another version: flashing and booting only, as with the kernel driver */

@@ -25,8 +25,8 @@
 
 #define GCQ_NAME                       "GCQ_NAME"
 
-#define GCQ_ATTACH_MAX_ATTEMPTS         (30)  /* Roughly 30 seconds */
-#define GCQ_ATTACH_RETRY_TIMEOUT_MS     (1000)
+#define GCQ_ATTACH_MAX_ATTEMPTS         (300)  /* Roughly 30 seconds */
+#define GCQ_ATTACH_RETRY_TIMEOUT_MS     (100)
 
 #define GCQ_VER_MAJOR                   (1)
 
@@ -787,13 +787,14 @@ uint32_t gcq_open(void *pvFWIf)
 		 * Sometimes (very rarely) the consumer is not yet ready when we reach this point.
 		 * This can happen if a hot reset was performed and not enough time was given
 		 * on the host before attempting to perform sGCQ setup. To mitigate this
-		 * we need a retry mechanism here.
+		 * we need a retry mechanism here. The magic number is written last, so
+		 * any other error in the header does not go away.
 		 */
 		while (1) {
 			xRet = gcq_attach_consumer(pxGCQInstance);
 			iAttempts++;
 			if ((GCQ_ATTACH_MAX_ATTEMPTS <= iAttempts) ||
-				(GCQ_ERRORS_NONE == xRet)) {
+				(GCQ_ERRORS_CONSUMER_NOT_AVAILABLE != xRet)) {
 				break;
 			}
 			msleep(GCQ_ATTACH_RETRY_TIMEOUT_MS);

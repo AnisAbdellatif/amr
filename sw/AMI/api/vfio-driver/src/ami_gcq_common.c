@@ -21,7 +21,6 @@
 #include <time.h>
 #include <unistd.h>
 #include <pthread.h>
-#include <sys/mman.h>
 
 /* RAM of the AMC for PDIs, it is not part of the shared memory */
 #define AMC_PDI_BUFFER_SIZE     (96 * 1024 * 1024)
@@ -852,7 +851,6 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
         if (xfer_len > chunk_len)
             memset((uint8_t *)dest + chunk_len, 0, xfer_len - chunk_len);
         __sync_synchronize();
-        msync(dest, xfer_len, MS_SYNC);
     }
 
     cid = ami_gcq_allocate_cid(ctx);

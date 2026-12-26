@@ -457,6 +457,33 @@ static void test_partition_copy(void **state)
 	assert_int_equal(ami_gcq_partition_copy(CTX, 0, 1, 1, 2), -1);
 }
 
+static void test_get_sdr(void **state)
+{
+	uint8_t *reply = &bar0[AMC_SHARED_MEM_OFFSET + 0x32D4 + SDR_TYPE_FPT * 0x4000];
+	struct sdr_repo repo = { 0 };
+
+	(void)state;
+
+	put_header(0xC1, 1);
+	put_record(1, "name", 4, 0xFF);
+	put("END", 3);
+	memcpy(&reply[1], sdr, sdr_len);
+	auto_reply = true;
+
+	reply[0] = 1;
+	assert_int_equal(ami_gcq_get_sdr(CTX, SDR_TYPE_FPT, &repo), 0);
+	assert_int_equal(last_request.sensor_payload.size, SDR_RESP_LEN);
+	assert_string_equal((const char *)repo.records[0].name, "name");
+	assert_int_equal(pending.cid_state[last_request.hdr.cid], GCQ_CID_FREE);
+	ami_free_sdr_repo(&repo);
+
+	/* The command worked, but there is no data */
+	reply[0] = 0;
+	assert_int_equal(ami_gcq_get_sdr(CTX, SDR_TYPE_FPT, &repo), -1);
+	assert_int_equal(pending.cid_state[last_request.hdr.cid], GCQ_CID_FREE);
+	assert_null(repo.records);
+}
+
 /* The firmware takes the address from the first 8 bytes, the request type from the last 4. */
 static void test_module_request(void **state)
 {
@@ -604,6 +631,7 @@ int main(void)
 		gcq_test(test_late_reply),
 		gcq_test(test_chunk_result),
 		gcq_test(test_partition_copy),
+		gcq_test(test_get_sdr),
 		gcq_test(test_module_request),
 		gcq_test(test_device_boot),
 		cmocka_unit_test(test_mfg_strings),

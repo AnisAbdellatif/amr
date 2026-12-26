@@ -25,7 +25,7 @@ extern "C" {
 #define SDR_LENGTH_MASK 0x3F
 #define SDR_EOR 0x454F52  /* "EOR" marker */
 #define SDR_END 0x454E44  /* "END" marker - alternative ending used by ASDM */
-#define SDR_RESP_LEN (64 * 1024)  /* 64KB response buffer */
+#define SDR_RESP_LEN 4096  /* Response buffer, the firmware sends at most 512 bytes */
 
 /* Threshold support bitmask, as set by the firmware (asdm.c) */
 #define THRESHOLD_UPPER_WARNING_MASK  0x01

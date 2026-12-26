@@ -333,8 +333,7 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
         return -1;
     }
 
-    /* Allocate response buffer (64KB) */
-    #define SDR_RESP_LEN (64 * 1024)
+    /* Allocate response buffer */
     sdr_buffer = (uint8_t *)malloc(SDR_RESP_LEN);
     if (!sdr_buffer) {
         fprintf(stderr, "[GET_SDR] ERROR: Failed to allocate SDR buffer\n");
@@ -410,7 +409,7 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
      * So we read from: BAR0 + AMC_SHARED_MEM_OFFSET + 0x32D4
      * Must use volatile reads like memcpy_fromio() to get fresh data!
      */
-    volatile uint8_t *src = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + response_offset,
+    volatile uint32_t *src = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + response_offset,
                                                   SDR_RESP_LEN);
     if (!src) {
         fprintf(stderr, "[GET_SDR] ERROR: Cannot get BAR0 pointer\n");
@@ -419,12 +418,12 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
         return -1;
     }
 
-    /* Use volatile reads to bypass cache
+    /* Use volatile reads to bypass cache, 32 bits each as every read is a PCIe round trip
      * Read from the SAME offset we told firmware to write to
      */
     __sync_synchronize();
-    for (int i = 0; i < SDR_RESP_LEN; i++) {
-        sdr_buffer[i] = src[i];
+    for (size_t i = 0; i < SDR_RESP_LEN / sizeof(*src); i++) {
+        ((uint32_t *)sdr_buffer)[i] = src[i];
     }
     __sync_synchronize();
 

@@ -382,12 +382,24 @@ static void test_sensors(void **state)
 	free(table);
 }
 
+static void test_long_divider(void **state)
+{
+	int saved = start_capture();
+	char *out = NULL;
+
+	print_divider('-', 300, stdout);
+	out = end_capture(saved);
+	assert_int_equal(strspn(out, "-"), 300);
+	free(out);
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_bar_rd),
 		cmocka_unit_test(test_bar_wr),
 		cmocka_unit_test(test_sensors),
+		cmocka_unit_test(test_long_divider),
 	};
 
 	return cmocka_run_group_tests(tests, setup, teardown);

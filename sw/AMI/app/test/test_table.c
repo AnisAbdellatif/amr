@@ -34,7 +34,7 @@ static struct wrapper w_calloc = { REAL, REAL, 0, 0 };
 /* Redefinitions/Wrapping                                                    */
 /*****************************************************************************/
 
-void __wrap_print_divider(const char c, uint8_t len, FILE *stream)
+void __wrap_print_divider(const char c, int len, FILE *stream)
 {
 	function_called();
 }

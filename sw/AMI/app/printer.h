@@ -120,7 +120,7 @@ void my_putc(const char c, FILE *stream);
  *
  * Return: None.
  */
-void print_divider(const char c, uint8_t len, FILE *stream);
+void print_divider(const char c, int len, FILE *stream);
 
 /**
  * print_hexdump() - Utility function to display a data buffer in a similar

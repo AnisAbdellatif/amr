@@ -757,6 +757,8 @@ int ami_open_cdev(ami_device *dev)
 					dev->amc_probe_failed = false;
 					heartbeat = amr_amc_is_supported(amc_maj, amc_min);
 				} else {
+					/* A version from before the card was closed says nothing now */
+					dev->amc_version_cached = false;
 					dev->amc_probe_failed = true;
 					dev->amc_probe_fail_ms = ami_monotonic_ms();
 				}

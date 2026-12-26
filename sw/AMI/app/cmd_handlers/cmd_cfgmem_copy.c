@@ -148,12 +148,6 @@ static int do_cmd_cfgmem_copy(struct app_option *options, int num_args, char **a
 		return AMI_STATUS_ERROR;
 	}
 
-	/* Find device */
-	if (ami_dev_find(device->arg, &dev) != AMI_STATUS_OK) {
-		APP_API_ERROR("could not find the requested device");
-		return AMI_STATUS_ERROR;
-	}
-
 	/* parse source boot device */
 	char *source_token = strtok((char *)source->arg, ":");
 	if (source_token == NULL) {
@@ -177,10 +171,8 @@ static int do_cmd_cfgmem_copy(struct app_option *options, int num_args, char **a
 		return AMI_STATUS_ERROR;
 	}
 
-	if (parse_number("-i", source_token, 10, 0, UINT32_MAX, &value) != EXIT_SUCCESS) {
-		ami_dev_delete(&dev);
+	if (parse_number("-i", source_token, 10, 0, UINT32_MAX, &value) != EXIT_SUCCESS)
 		return EXIT_FAILURE;
-	}
 	source_partition = (uint32_t)value;
 
 	/* parse dest boot device */
@@ -205,11 +197,15 @@ static int do_cmd_cfgmem_copy(struct app_option *options, int num_args, char **a
 		APP_USER_ERROR("arguments are wrong", help_msg);
 		return AMI_STATUS_ERROR;
 	}
-	if (parse_number("-p", dest_token, 10, 0, UINT32_MAX, &value) != EXIT_SUCCESS) {
-		ami_dev_delete(&dev);
+	if (parse_number("-p", dest_token, 10, 0, UINT32_MAX, &value) != EXIT_SUCCESS)
 		return EXIT_FAILURE;
-	}
 	dest_partition = (uint32_t)value;
+
+	/* Find device */
+	if (ami_dev_find(device->arg, &dev) != AMI_STATUS_OK) {
+		APP_API_ERROR("could not find the requested device");
+		return AMI_STATUS_ERROR;
+	}
 
 	printf("Copying partition %d to partition %d\r\n", source_partition, dest_partition);
 

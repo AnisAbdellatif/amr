@@ -30,7 +30,7 @@
 
 /* Bytes per progress event: the driver's PDI chunk size for each kind of card */
 #define PDI_EVENT_BYTES_AMR	(6144 * 1024)
-#define PDI_EVENT_BYTES_AVED	(32 * 1024)
+#define PDI_EVENT_BYTES_AVED	(1024 * 1024)
 
 /* How long the AMC of an AVED card may need to finish after the last write */
 #define FLASH_SETTLE_MS		(10000)

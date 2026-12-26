@@ -88,6 +88,7 @@ static int              n_cdev;              /* device files open */
 static bool             list_domains;        /* the driver lists domains other than 0 */
 static bool             interrupt;           /* the user wants to stop the first removal or pause */
 static uint32_t         skip_events;         /* progress events not sent */
+static uint32_t         aved_chunk;          /* chunk size of the driver for an AVED card */
 static uint64_t         progress_total;      /* bytes reported to the caller */
 static bool             port_awake;          /* the library keeps the port awake */
 static long             slept;               /* ms */
@@ -235,6 +236,7 @@ static int setup(void **state)
 	list_domains = false;
 	interrupt = false;
 	skip_events = 0;
+	aved_chunk = 1024 * 1024;
 	port_awake = false;
 	slept = 0;
 
@@ -464,7 +466,7 @@ int __wrap_close(int fd)
 static void send_progress(const struct ami_ioc_data_payload *payload)
 {
 	const char *base = get_func("0000:c1:00.0")->base;
-	uint32_t chunk = (base && !strcmp(base, "aved\n")) ? 32 * 1024 : 6144 * 1024;
+	uint32_t chunk = (base && !strcmp(base, "aved\n")) ? aved_chunk : 6144 * 1024;
 	struct utsname uts = { 0 };
 	int major = 0, minor = 0;
 	uint32_t n = 0;
@@ -1389,7 +1391,7 @@ static uint64_t flash(ami_device *dev, off_t size, uint32_t skip)
 /* The progress adds up to the image size, whatever the driver's chunk size. */
 void test_progress(void **state)
 {
-	const uint32_t aved = 32 * 1024;
+	const uint32_t aved = 1024 * 1024;
 	const uint32_t amr = 6144 * 1024;
 	ami_device *dev = find("c1:00.0");
 
@@ -1400,10 +1402,14 @@ void test_progress(void **state)
 
 	set_base("aved\n");
 	dev = find("c1:00.0");
-	assert_int_equal(flash(dev, 300 * aved + 1, 0), 300 * aved + 1);
+	assert_int_equal(flash(dev, 30 * aved + 1, 0), 30 * aved + 1);
 	assert_int_equal(flash(dev, 100, 0), 100);
 	assert_int_equal(flash(dev, 4 * aved, 2), 2 * aved);
 	assert_int_equal(flash(dev, 4 * amr, 4 * amr / aved - 1), aved);
+
+	/* an older driver sends one event per 32 KiB: more events, but never more than the image */
+	aved_chunk = 32 * 1024;
+	assert_int_equal(flash(dev, 30 * aved + 1, 0), 30 * aved + 1);
 	ami_dev_delete(&dev);
 }
 

@@ -879,8 +879,12 @@ int ami_sensor_discover(ami_device *dev)
 		if (ret != AMI_STATUS_OK) {
 			/*
 			 * Try to continue if we fail to parse as the driver may expose
-			 * attributes which the API doesn't support.
+			 * attributes which the API doesn't support. The last file must not
+			 * decide whether the sensors found so far are kept.
 			 */
+			if (sensors)
+				ret = AMI_STATUS_OK;
+
 			sensor_files++;
 			continue;
 		}

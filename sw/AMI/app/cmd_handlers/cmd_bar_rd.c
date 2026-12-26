@@ -179,7 +179,7 @@ static int do_cmd_bar_rd(struct app_option *options, int num_args, char **args)
 	ami_dev_get_pci_bdf(dev, &bdf);
 
 	printf(
-		"Reading %d register(s) from device %02x:%02x.%01x"
+		"Reading %" PRIu32 " register(s) from device %02x:%02x.%01x"
 		" and BAR %d at offset 0x%016" PRIx64 "\r\n\r\n",
 		num, AMI_PCI_BUS(bdf), AMI_PCI_DEV(bdf), AMI_PCI_FUNC(bdf), bar, offset
 	);

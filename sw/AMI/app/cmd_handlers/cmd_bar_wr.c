@@ -23,6 +23,13 @@
 #include "printer.h"
 
 /*****************************************************************************/
+/* Defines                                                                   */
+/*****************************************************************************/
+
+/* Registers to show before the user is asked */
+#define BAR_WR_SHOWN		(256)
+
+/*****************************************************************************/
 /* Function declarations                                                     */
 /*****************************************************************************/
 
@@ -185,7 +192,10 @@ static int do_cmd_bar_wr(struct app_option *options, int num_args, char **args)
 		" and BAR %d at offset 0x%016" PRIx64 "\r\n\r\n",
 		AMI_PCI_BUS(bdf), AMI_PCI_DEV(bdf), AMI_PCI_FUNC(bdf), bar, offset
 	);
-	print_hexdump(offset, buf, num, APP_HEXDUMP_GROUPS_32, sizeof(uint32_t));
+	print_hexdump(offset, buf, (num < BAR_WR_SHOWN) ? num : BAR_WR_SHOWN,
+		APP_HEXDUMP_GROUPS_32, sizeof(uint32_t));
+	if (num > BAR_WR_SHOWN)
+		printf("... and %u more register(s)\r\n", num - BAR_WR_SHOWN);
 	printf("\r\n");
 
 	if ((NULL != find_app_option('F', options)) ||

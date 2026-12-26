@@ -31,7 +31,7 @@
 /* Defines                                                                   */
 /*****************************************************************************/
 
-#define HEX_DATA_REALLOC_BUFFER	(100)
+#define HEX_DATA_FIRST_BUFFER	(100)
 #define USER_PROMPT_TIMEOUT_MS	(300000) /* 5 minutes */
 
 /*
@@ -412,12 +412,12 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 	uint32_t *buf = NULL;
 
 	uint32_t n_lines_done = 0;
-	uint32_t n_lines_allocated = HEX_DATA_REALLOC_BUFFER;
+	size_t n_lines_allocated = HEX_DATA_FIRST_BUFFER;
 
 	if (!fname || !values || !num_values)
 		return EXIT_FAILURE;
 
-	buf = (uint32_t*)malloc(HEX_DATA_REALLOC_BUFFER * sizeof(uint32_t));
+	buf = (uint32_t*)malloc(HEX_DATA_FIRST_BUFFER * sizeof(uint32_t));
 
 	if (!buf)
 		return EXIT_FAILURE;
@@ -429,7 +429,7 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 			if (n_lines_done == n_lines_allocated) {
 				uint32_t *tmp = (uint32_t*)realloc(
 					buf,
-					(n_lines_allocated + HEX_DATA_REALLOC_BUFFER) * sizeof(uint32_t)
+					2 * n_lines_allocated * sizeof(uint32_t)
 				);
 
 				if (!tmp)
@@ -437,7 +437,7 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 
 				buf = tmp;
 
-				n_lines_allocated += HEX_DATA_REALLOC_BUFFER;
+				n_lines_allocated *= 2;
 			}
 
 			char *start = line;

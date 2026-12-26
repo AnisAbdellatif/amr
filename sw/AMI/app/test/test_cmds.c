@@ -90,6 +90,21 @@ int ami_mem_bar_read(ami_device *dev, uint8_t idx, uint64_t offset, uint32_t *va
 	return ami_mem_bar_read_range(dev, idx, offset, 1, val);
 }
 
+int ami_mem_bar_write_range(ami_device *dev, uint8_t idx, uint64_t offset,
+	uint32_t num, uint32_t *val)
+{
+	assert_int_equal(offset, ADDR);
+	assert_memory_equal(val, bar, num * sizeof(uint32_t));
+	n_written += num;
+	return AMI_STATUS_OK;
+}
+
+int ami_mem_bar_write(ami_device *dev, uint8_t idx, uint64_t offset, uint32_t val)
+{
+	n_written++;
+	return AMI_STATUS_OK;
+}
+
 bool __wrap_confirm_action(const char *prompt, const char yes, int attempts)
 {
 	n_asked++;
@@ -233,10 +248,38 @@ static void test_bar_rd(void **state)
 	free(out);
 }
 
+static void test_bar_wr(void **state)
+{
+	char cmd_line[PATH_MAX + 64] = { 0 };
+	char *out = NULL;
+
+	/* what is left out of a long list is counted */
+	snprintf(cmd_line, sizeof(cmd_line), "-d c1:00.0 -b 0 -a 0x1000 -I %s", file_path);
+	assert_int_equal(write_hex_data(file_path, bar, 1000, sizeof(uint32_t), false),
+		EXIT_SUCCESS);
+	n_written = 0;
+	n_asked = 0;
+	assert_int_equal(run(&cmd_bar_wr, cmd_line, &out), EXIT_SUCCESS);
+	assert_int_equal(n_written, 1000);
+	assert_int_equal(n_asked, 1);
+	assert_non_null(strstr(out, "[ 0x00000000000013f0 ]"));
+	assert_null(strstr(out, "[ 0x0000000000001400 ]"));
+	assert_non_null(strstr(out, "... and 744 more register(s)\r\n"));
+	free(out);
+
+	assert_int_equal(write_hex_data(file_path, bar, 256, sizeof(uint32_t), false),
+		EXIT_SUCCESS);
+	assert_int_equal(run(&cmd_bar_wr, cmd_line, &out), EXIT_SUCCESS);
+	assert_null(strstr(out, "more register(s)"));
+	free(out);
+	unlink(file_path);
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_bar_rd),
+		cmocka_unit_test(test_bar_wr),
 	};
 
 	return cmocka_run_group_tests(tests, setup, teardown);

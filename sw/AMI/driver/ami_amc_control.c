@@ -1154,6 +1154,20 @@ static void release_amc(struct amc_control_ctxt **amc_ctrl_ctxt)
 }
 
 /**
+ * thread_sleep() - sleep in a kernel thread.
+ * @msecs: how long.
+ *
+ * kthread_stop() ends the sleep, msleep_interruptible() would go on.
+ */
+static void thread_sleep(unsigned int msecs)
+{
+	set_current_state(TASK_INTERRUPTIBLE);
+	if (!kthread_should_stop())
+		schedule_timeout(msecs_to_jiffies(msecs));
+	__set_current_state(TASK_RUNNING);
+}
+
+/**
  * heartbeat_health_thread() - the heartbeat health thread
  *
  * @data: the data pointer to the amc control context
@@ -1248,7 +1262,7 @@ static int heartbeat_health_thread(void *data)
 			fatal_event_raised = true;
 		}
 
-		msleep_interruptible(HEARTBEAT_REQUEST_INTERVAL);
+		thread_sleep(HEARTBEAT_REQUEST_INTERVAL);
 
 		/* only exit from the thread is within the unset_amc context */
 		if (kthread_should_stop())
@@ -1297,7 +1311,7 @@ static int logging_thread(void *data)
 		if (logging_failed == false) {
 			dump_amc_log(amc_ctxt);
 		}
-		msleep_interruptible(LOGGING_SLEEP_INTERVAL);
+		thread_sleep(LOGGING_SLEEP_INTERVAL);
 
 		/* only exit from the thread is within the unset_amc context */
 		if (kthread_should_stop())

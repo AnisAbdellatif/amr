@@ -151,6 +151,7 @@ target_link_libraries(test_vfio_open
 	-Wl,--wrap=fopen
 	-Wl,--wrap=mmap
 	-Wl,--wrap=munmap
+	-Wl,--wrap=usleep
 )
 
 add_test(NAME test_vfio_open

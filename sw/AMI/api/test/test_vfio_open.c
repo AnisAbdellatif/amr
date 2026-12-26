@@ -34,6 +34,8 @@
 static size_t bar0_size;   /* of the fake card */
 static int    bar0_prot;   /* PROT_NONE: every access ends the test */
 static int    n_mapped;
+static const GCQHeader *ring;  /* set: an AMC is running and has this ring */
+static int    n_retries;
 
 /*****************************************************************************/
 /* The card                                                                  */
@@ -48,6 +50,15 @@ static void *map_bar0(size_t len)
 		MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 
 	assert_true(bar0 != MAP_FAILED);
+	if (ring) {
+		struct amc_shared_mem *shared = (void *)((char *)bar0 + AMC_SHARED_MEM_OFFSET);
+
+		shared->amc_magic_no = AMC_MAGIC_NUMBER;
+		shared->ring_buf.ring_buf_off = 0x1000;
+		shared->status.amc_status_off = 0x800;
+		*(uint32_t *)((char *)shared + 0x800) = 1;
+		memcpy((char *)shared + 0x1000, ring, sizeof(*ring));
+	}
 	n_mapped++;
 	return bar0;
 }
@@ -113,6 +124,13 @@ int __wrap_munmap(void *addr, size_t len)
 	return __real_munmap(addr, len);
 }
 
+int __wrap_usleep(useconds_t usec)
+{
+	assert_int_equal(usec, 50000);
+	n_retries++;
+	return 0;
+}
+
 /*****************************************************************************/
 /* Tests                                                                     */
 /*****************************************************************************/
@@ -154,6 +172,40 @@ static void test_bar0_size(void **state)
 			GCQ_ERRORS_CONSUMER_NOT_AVAILABLE);
 	}
 
+	assert_int_equal(gcq_userspace_deinit(), GCQ_ERRORS_NONE);
+}
+
+/* Only a ring which is not there yet is worth another try. */
+static void test_attach_retry(void **state)
+{
+	const GCQHeader good = {
+		.ulHdrMagic = GCQ_ALLOC_MAGIC,
+		.ulHdrVersion = GCQ_VER_MAJOR << 16,
+		.ulHdrNumSlots = 4,
+		.ulHdrSQSlotSize = AMC_PROXY_REQUEST_SIZE
+	};
+	GCQHeader header = good;
+
+	(void)state;
+	assert_int_equal(gcq_userspace_init(), GCQ_ERRORS_NONE);
+	ring = &header;
+
+	header.ulHdrVersion = (GCQ_VER_MAJOR + 1) << 16;
+	assert_int_equal(open_card(true, 8 * MIB, PROT_READ | PROT_WRITE),
+		GCQ_ERRORS_INVALID_VERSION);
+	header = good;
+	header.ulHdrSQSlotSize /= 2;
+	assert_int_equal(open_card(true, 8 * MIB, PROT_READ | PROT_WRITE),
+		GCQ_ERRORS_INVALID_SLOT_SIZE);
+	assert_int_equal(n_retries, 0);
+
+	header = good;
+	header.ulHdrMagic = 0;
+	assert_int_equal(open_card(true, 8 * MIB, PROT_READ | PROT_WRITE),
+		GCQ_ERRORS_CONSUMER_NOT_AVAILABLE);
+	assert_int_equal(n_retries, 29);
+
+	ring = NULL;
 	assert_int_equal(gcq_userspace_deinit(), GCQ_ERRORS_NONE);
 }
 
@@ -239,6 +291,7 @@ int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_bar0_size),
+		cmocka_unit_test(test_attach_retry),
 		cmocka_unit_test(test_card_off_the_bus),
 		cmocka_unit_test(test_full_queue),
 		cmocka_unit_test(test_random_first_cid),

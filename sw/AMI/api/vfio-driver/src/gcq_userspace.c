@@ -1474,26 +1474,23 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     uint32_t attach_result;
 
     GCQ_DEBUG("Attaching to consumer (with retry)...\n");
-    while (attempts < 30) {
+    for (;;) {
         attach_result = gcq_attach_consumer(ctx);
-        if (attach_result == GCQ_ERRORS_NONE) {
-            GCQ_DEBUG("✓ Attached on attempt %u\n", attempts + 1);
+        /* The firmware writes the magic last, a mismatch behind it is final */
+        if (attach_result != GCQ_ERRORS_CONSUMER_NOT_AVAILABLE || attempts == 29)
             break;
-        }
         attempts++;
-        if (attempts < 30) {
-            usleep(50000);  /* 50ms between retries instead of 1s */
-        }
+        usleep(50000);  /* 50ms between retries instead of 1s */
     }
 
     if (attach_result != GCQ_ERRORS_NONE) {
         uint32_t gcq_magic = gcq_read32(ctx->gcq_ring_buf_base_virt_addr);
 
         fprintf(stderr,
-                "[GCQ] Failed to attach to AMC consumer after %u s "
+                "[GCQ] Failed to attach to AMC consumer after %u ms "
                 "(attach error %u, GCQ magic=0x%08x)\n",
-                attempts, attach_result, gcq_magic);
-        GCQ_DEBUG("ERROR: Failed to attach after %u attempts\n", attempts);
+                attempts * 50, attach_result, gcq_magic);
+        GCQ_DEBUG("ERROR: Failed to attach after %u retries\n", attempts);
         gcq_close_bar0(ctx);
         ctx->state = GCQ_STATE_CLOSED;
         ctx->is_initialized = false;

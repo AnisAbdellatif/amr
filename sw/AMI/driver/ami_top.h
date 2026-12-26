@@ -71,8 +71,6 @@ struct pf_dev_application {
 
 /**
  * enum pf_dev_cache_type() - List of possible pf_dev_struct cache locations
- * @PF_DEV_CACHE_PCI_DEV: pf_dev is looked up by its struct pci_dev, which may be
- *   any PCI device
  * @PF_DEV_CACHE_FILP: pf_dev is stored in the pf_dev_application struct which is
  *   the private data of struct file
  * @PF_DEV_CACHE_INODE: pf_dev is stored inside cdev struct which is inside an inode
@@ -86,7 +84,6 @@ struct pf_dev_application {
  * The cache simply serves as a lookup for the actual pointer that should be used.
  */
 enum pf_dev_cache_type {
-	PF_DEV_CACHE_PCI_DEV,
 	PF_DEV_CACHE_FILP,
 	PF_DEV_CACHE_INODE,
 	PF_DEV_CACHE_DEV,
@@ -225,9 +222,5 @@ struct pf_dev_struct *get_pf_dev_entry(void *cache, enum pf_dev_cache_type cache
  * Return: None
  */
 void put_pf_dev_entry(struct pf_dev_struct *pf_dev);
-
-/* helper functions */
-int my_krealloc(void **buf, int old_size, int new_size, gfp_t flags);
-int strconcat(char **dst, char src[], int *size);
 
 #endif /* AMI_TOP_H */

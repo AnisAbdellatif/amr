@@ -616,6 +616,7 @@ struct amc_version {
  * @version: AMC version
  * @heartbeat_thread: thread that generates heartbest requests
  * @heartbeat_thread_created: flag used to determine if thread has been created
+ * @heartbeat_orphaned: a heartbeat timed out and the AMC has not answered it since
  * @event_cb: callback to be invoked when event occurs
  * @event_cb_data: private data to be passed into the event callback
  * @logging_thread: thead that handles AMC logs
@@ -644,6 +645,7 @@ struct amc_control_ctxt {
 	struct amc_version	version;
 	struct task_struct	*heartbeat_thread;
 	bool			heartbeat_thread_created;
+	bool			heartbeat_orphaned;
 	amc_event_callback	event_cb;
 	void			*event_cb_data;
 	struct task_struct	*logging_thread;

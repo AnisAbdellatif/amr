@@ -66,6 +66,8 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 #define HEARTBEAT_FAIL_THRESHOLD        (3)
 /* After the fatal event only every 20th interval is used, i.e. every 10 seconds */
 #define HEARTBEAT_RETRY_INTERVALS       (20)
+/* Give up on an unanswered heartbeat after 10 minutes, the AMC may have lost it in a reset */
+#define HEARTBEAT_GIVE_UP_INTERVALS     (1200)
 
 
 /*****************************************************************************/
@@ -525,6 +527,9 @@ static void release_gcq_cmd(struct amc_proxy_cmd_struct *amc_proxy_cmd)
 		up(&amc_proxy_cmd->cmd_page->sema);
 	}
 
+	if (amc_proxy_cmd->cmd_opcode == AMC_CMD_ID_HEARTBEAT)
+		WRITE_ONCE(((struct amc_control_ctxt *)amc_proxy_cmd->cmd_arg)->heartbeat_orphaned, false);
+
 	kfree(amc_proxy_cmd);
 }
 
@@ -540,6 +545,10 @@ static bool abandon_gcq_cmd(struct amc_proxy_cmd_struct *amc_proxy_cmd)
 	/* The page is still ours here; the release of the command clears this */
 	if (amc_proxy_cmd->cmd_page)
 		WRITE_ONCE(amc_proxy_cmd->cmd_page->orphaned, true);
+
+	/* The same for the heartbeat, as there is only one at a time */
+	if (amc_proxy_cmd->cmd_opcode == AMC_CMD_ID_HEARTBEAT)
+		WRITE_ONCE(((struct amc_control_ctxt *)amc_proxy_cmd->cmd_arg)->heartbeat_orphaned, true);
 
 	return amc_proxy_request_abort(amc_proxy_cmd);
 }
@@ -1199,8 +1208,13 @@ static int heartbeat_health_thread(void *data)
 
 	while (1) {
 		if (fatal_event_raised) {
-			/* The AMC may only have been busy, so check now and then if it is back */
-			if (amc_ctxt && (++skipped >= HEARTBEAT_RETRY_INTERVALS)) {
+			/*
+			 * The AMC may only have been busy, so check now and then if it is back.
+			 * It answers all old heartbeats first, so don't pile them up.
+			 */
+			if (amc_ctxt && (++skipped >= HEARTBEAT_RETRY_INTERVALS) &&
+				(!READ_ONCE(amc_ctxt->heartbeat_orphaned) ||
+				(skipped >= HEARTBEAT_GIVE_UP_INTERVALS))) {
 				skipped = 0;
 				ret = submit_gcq_command(amc_ctxt,
 							 GCQ_SUBMIT_CMD_GET_HEARTBEAT,

@@ -757,6 +757,9 @@ static int hot_reset(ami_device **dev)
 	if ((ret = ami_pci_find_card(&addr, funcs, &n_funcs)) != AMI_STATUS_OK)
 		return ret;
 
+	if ((ret = ami_pci_keep_port_awake(&addr)) != AMI_STATUS_OK)
+		return ret;
+
 	snprintf(
 		config_path,
 		AMI_SYSFS_PATH_MAX,

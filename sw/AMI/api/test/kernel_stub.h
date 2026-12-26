@@ -25,6 +25,7 @@
 #define __iomem
 #define GFP_KERNEL		(0)
 #define ARRAY_SIZE(a)		(sizeof(a) / sizeof((a)[0]))
+#define ALIGN(x, a)		(((x) + (a) - 1) / (a) * (a))
 #define IS_ALIGNED(x, a)	(((x) % (a)) == 0)
 #define min_t(type, a, b)	((type)(a) < (type)(b) ? (type)(a) : (type)(b))
 #define kzalloc(size, flags)	calloc(1, size)

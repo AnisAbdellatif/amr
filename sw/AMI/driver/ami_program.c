@@ -13,12 +13,21 @@
 
 #include "ami_top.h"
 #include "ami_program.h"
+#include "ami_shared.h"
 #include "ami_amc_control.h"
 #include "ami_sensor.h"
 #include "ami_pcie.h"
 
 /* For invalidating the PDI in case the download fails */
 #define INVALID_BOOT_TAG	(0xFFFFFFFF)
+
+/*
+ * Up to the last position of a PDI, so that no header of the old image stays,
+ * whatever base design it was for. This has to end on a flash sector: the AMC
+ * programs full pages, with stale shared memory behind the data.
+ */
+#define BOOT_TAG_PASS_BYTES \
+	ALIGN(PDI_LAST_POSITION + PDI_BOOT_TAG_OFFSET + sizeof(uint32_t), 256 * 1024)
 
 
 /**
@@ -123,6 +132,7 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 			/* This isn't the last chunk but a full one, so the tag is within `buf` */
 			uint32_t *boot_tag = (uint32_t*)&buf[bytes_written + tag_offset];
 			uint32_t valid_boot_tag = *boot_tag;
+			uint32_t first_pass = min_t(uint32_t, bytes_to_write, BOOT_TAG_PASS_BYTES);
 
 			AMI_VDBG(
 				amc_ctrl_ctxt,
@@ -131,14 +141,15 @@ static int do_image_download(struct amc_control_ctxt *amc_ctrl_ctxt, uint8_t *bu
 
 			/*
 			 * If there are chunks behind it we must invalidate the boot
-			 * tag and write this chunk again as last. Send the whole chunk:
-			 * the AMC programs full flash pages, so a shorter write would
-			 * also program stale data from the shared memory.
+			 * tag and write this chunk again as last. Until then only the
+			 * places of a PDI header matter, so send no more than that.
+			 * The AMC erases, programs and verifies the length it gets,
+			 * and takes the position from the chunk number and size.
 			 */
 			*boot_tag = INVALID_BOOT_TAG;
 			ret = submit_gcq_command(amc_ctrl_ctxt, GCQ_SUBMIT_CMD_DOWNLOAD_PDI,
 				MK_PDI_FLAGS(boot_device, part, chunk, false),
-				&buf[bytes_written], bytes_to_write);
+				&buf[bytes_written], first_pass);
 			*boot_tag = valid_boot_tag;
 
 			/*

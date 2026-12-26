@@ -38,7 +38,7 @@ static uint8_t image[13 * MIB + 5];
 static uint8_t buffer[sizeof(image)];  /* what the driver gets */
 static uint8_t flash[sizeof(image)];
 static uint32_t image_size;
-static uint32_t pdi_pos;   /* position of the PDI in the image */
+static uint32_t old_pos;   /* position of the PDI which is in flash before */
 static uint8_t part_flag;  /* expected in every command */
 static bool live;          /* goes to the memory of the card, not to flash */
 static int fail_at;        /* this command fails */
@@ -48,7 +48,11 @@ static int n_sdr_updates;
 
 static bool boots(void)
 {
-	return !live && !memcmp(&flash[pdi_pos + 0x10], pdi_header, sizeof(pdi_header));
+	for (uint32_t pos = 0; !live && (pos <= 0x80000); pos += 0x8000) {
+		if (!memcmp(&flash[pos + 0x10], pdi_header, sizeof(pdi_header)))
+			return true;
+	}
+	return false;
 }
 
 int submit_gcq_command(struct amc_control_ctxt *amc_ctrl_ctxt, enum gcq_submit_cmd_req cmd_req,
@@ -62,8 +66,11 @@ int submit_gcq_command(struct amc_control_ctxt *amc_ctrl_ctxt, enum gcq_submit_c
 	assert_int_equal(amc_ctrl_ctxt->pdi_size, image_size);
 	assert_true(pos + data_size <= image_size);
 
-	/* The power may fail now: the card must not boot while something is missing */
-	assert_false(boots());
+	/*
+	 * The power may fail now: the card must not boot while something is missing.
+	 * Before the first command, the old image is still complete.
+	 */
+	assert_int_equal(boots(), !live && (n_commands == 0));
 	/* The AMC is done after the last chunk */
 	assert_int_equal(n_last, 0);
 
@@ -101,6 +108,7 @@ static int download(const struct ami_base *base, uint32_t partition, int fail, i
 	int ret = 0;
 
 	memset(flash, 0xFF, sizeof(flash));
+	memcpy(&flash[old_pos + 0x10], pdi_header, sizeof(pdi_header));
 	fail_at = fail;
 	n_commands = 0;
 	n_last = 0;
@@ -117,9 +125,9 @@ static int download(const struct ami_base *base, uint32_t partition, int fail, i
 	return ret;
 }
 
-/* Download an image, and let each command fail once. */
-static void check_download(const struct ami_base *base, uint32_t partition, uint8_t flag,
-	uint32_t pos, uint32_t size, int chunks, int commands)
+/* Download an image over another one, and let each command fail once. */
+static void check_download_over(uint32_t old, const struct ami_base *base, uint32_t partition,
+	uint8_t flag, uint32_t pos, uint32_t size, int chunks, int commands)
 {
 	int events = 0;
 	size_t i;
@@ -129,13 +137,13 @@ static void check_download(const struct ami_base *base, uint32_t partition, uint
 	memcpy(&image[pos + 0x10], pdi_header, sizeof(pdi_header));
 	memcpy(buffer, image, size);
 	image_size = size;
-	pdi_pos = pos;
 	part_flag = flag;
+	old_pos = old;
 
 	for (int fail = 0; fail < commands; fail++) {
 		assert_int_equal(download(base, partition, fail, &events), -EIO);
 		assert_int_equal(n_commands, fail + 1);
-		assert_false(boots());
+		assert_int_equal(boots(), !live && (fail == 0));
 		assert_int_equal(n_sdr_updates, 0);
 	}
 
@@ -145,6 +153,16 @@ static void check_download(const struct ami_base *base, uint32_t partition, uint
 	assert_int_equal(events, chunks);
 	assert_int_equal(n_sdr_updates, (partition == FPT_UPDATE_MAGIC) ? 1 : 0);
 	assert_memory_equal(flash, image, size);
+}
+
+/* The old image can be for either base design, with an FPT or without. */
+static void check_download(const struct ami_base *base, uint32_t partition, uint8_t flag,
+	uint32_t pos, uint32_t size, int chunks, int commands)
+{
+	const uint32_t old[] = { 0, 0x8000, 0x80000 };
+
+	for (size_t i = 0; i < ARRAY_SIZE(old); i++)
+		check_download_over(old[i], base, partition, flag, pos, size, chunks, commands);
 }
 
 static void test_download_aved(void **state)

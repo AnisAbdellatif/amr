@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Check that the Alveo cards of this host are up. Changes nothing.
+#
+#   ami-check [--uuid HEX] [--speed GT/s] [--width LANES] [BDF]
+#
+# BDF:     check only this card (default: every card). The card must be there.
+# --uuid:  logic UUID of the image which must be running (AVED cards only)
+# --speed, --width: PCIe link wanted, e.g. 32 and 8. Default: the best which
+#          both the card and its slot can do.
+#
+# Exit status: 0 good (maybe with warnings), 1 a check failed, 2 no card or
+# wrong usage. $SYS replaces /sys/bus/pci/devices for the test.
+set -u
+SYS=${SYS:-/sys/bus/pci/devices}
+want_uuid='' want_speed='' want_width='' bdf=''
+
+usage() { sed -n '4,/^set/s/^# \{0,1\}//p' "$0"; }
+bad() { echo "ami-check: $*" >&2; exit 2; }
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        -h|--help) usage; exit 0 ;;
+        --uuid|--speed|--width)
+            [ $# -ge 2 ] || bad "$1 needs a value"
+            case $1 in
+                --uuid)  [[ $2 =~ ^[0-9a-fA-F]{32}$ ]] || bad "a UUID has 32 hex digits"; want_uuid=${2,,} ;;
+                --speed) [[ $2 =~ ^[0-9]+(\.[0-9]+)?$ ]] || bad "wrong speed $2"; want_speed=$2 ;;
+                --width) [[ $2 =~ ^[0-9]+$ ]] || bad "wrong width $2"; want_width=$2 ;;
+            esac
+            shift ;;
+        -*) bad "unknown option $1" ;;
+        *) [ -z "$bdf" ] || bad "more than one card"; bdf=${1,,} ;;
+    esac
+    shift
+done
+
+rc=0
+ok()   { echo "  ok    $*"; }
+warn() { echo "  WARN  $*"; }
+fail() { echo "  FAIL  $*"; rc=1; }
+get()  { local v=; { read -r v < "$1"; } 2>/dev/null; echo "$v"; }
+driver_of() { local d; d=$(readlink "$1/driver") && echo "${d##*/}"; }
+# first of two numbers in the given relation, "32.0 GT/s PCIe" counts as 32
+num() { awk -v a="$1" -v b="$2" "BEGIN { exit !(a + 0 $3 b + 0) }"; }
+lower() { if [ -z "$2" ] || num "$1" "$2" '<='; then echo "$1"; else echo "$2"; fi; }
+
+check_functions() {
+    local slot=$1 f n=0 id multi
+    for f in "$SYS/$slot".*; do
+        # A virtual function has no IDs of its own
+        [ -e "$f" ] && [ ! -e "$f/physfn" ] || continue
+        n=$((n + 1))
+        # `config` asks the card, the file `vendor` is only what the kernel remembers
+        id=$(od -An -tx1 -N2 "$f/config" 2>/dev/null | tr -d ' \n')
+        if [ "$id" = ee10 ]; then ok "function ${f##*/} answers, driver $(driver_of "$f" || echo none)"
+        else fail "function ${f##*/} does not answer (vendor ID bytes: ${id:-unreadable})"; fi
+    done
+    multi=$(od -An -tu1 -j14 -N1 "$SYS/$slot.0/config" 2>/dev/null | tr -d ' \n')
+    if [ "$n" = 1 ] && [ "${multi:-0}" != 255 ] && (( ${multi:-0} & 128 )); then
+        fail "the card has more functions, but only .0 is on the bus (try a PCI rescan)"
+    fi
+}
+
+check_link() {
+    local d=$1 port speed width s w
+    port=$(dirname "$(readlink -f "$d")")
+    speed=$(get "$d/current_link_speed"); width=$(get "$d/current_link_width")
+    s=${want_speed:-$(lower "$(get "$d/max_link_speed")" "$(get "$port/max_link_speed")")}
+    w=${want_width:-$(lower "$(get "$d/max_link_width")" "$(get "$port/max_link_width")")}
+    if ! [[ $speed =~ ^[0-9] && $width =~ ^[1-9] && $s =~ ^[0-9] && $w =~ ^[0-9] ]]; then
+        fail "PCIe link unknown (speed '$speed', width '$width')"
+    elif num "$speed" "$s" '>=' && num "$width" "$w" '>='; then ok "PCIe link ${speed%% *} GT/s x$width"
+    else fail "PCIe link ${speed%% *} GT/s x$width, should be ${s%% *} GT/s x$w"; fi
+}
+
+check_amc() {
+    local d=$1 state drv version
+    drv=$(driver_of "$d")
+    if [ "$drv" != ami ]; then
+        fail "driver ami is not bound (driver: ${drv:-none}), cannot check firmware, sensors and image"
+        return 1
+    fi
+    state=$(get "$d/dev_state"); version=$(get "$d/amc_version")
+    case $state in
+        READY) ok "management firmware ready, version ${version:-unknown}" ;;
+        MISSING_INFO|COMPAT) warn "management firmware in state $state, version ${version:-unknown}" ;;
+        *) fail "management firmware in state ${state:-unknown}" ;;
+    esac
+}
+
+check_sensors() {
+    local h f s label n=0 dead='' level k
+    for h in "$1"/hwmon/hwmon*; do
+        for f in "$h"/temp*_input "$h"/power*_input "$h"/curr*_input "$h"/in*_input; do
+            [ -e "$f" ] || continue
+            s=${f%_input}; label=$(get "${s}_label"); label=${label:-${s##*/}}
+            if [ -z "$(get "$f")" ]; then dead+=" $label,"; continue; fi
+            n=$((n + 1)); level=''
+            # The driver's names for the upper warning, critical and fatal limit
+            for k in max lcrit crit; do [ "$(get "${s}_${k}_alarm")" = 1 ] && level=$k; done
+            case $level in
+                max)   warn "sensor $label is above its warning limit" ;;
+                lcrit) fail "sensor $label is above its critical limit" ;;
+                crit)  fail "sensor $label is above its fatal limit" ;;
+            esac
+        done
+    done
+    if [ "$n" = 0 ]; then fail "no sensor can be read"
+    else ok "$n sensors read"; fi
+    [ -z "$dead" ] || warn "no value from:${dead%,}"
+}
+
+check_image() {
+    local d=$1 uuid base
+    uuid=$(get "$d/logic_uuid"); base=$(get "$d/base")
+    if [ -z "$want_uuid" ]; then ok "image ${uuid:-unknown} (${base:-unknown base}), not compared: no --uuid"
+    elif [ "$base" = amr ] || [ "$base" = AMR ]; then warn "an AMR card reports only a part of its UUID, cannot check the image"
+    elif [ "${uuid,,}" = "$want_uuid" ]; then ok "runs the image $uuid"
+    else fail "runs the image ${uuid:-unknown}, not $want_uuid"; fi
+}
+
+cards=()
+if [ -n "$bdf" ]; then
+    [[ $bdf =~ ^[0-9a-f]+:[0-9a-f]+:[0-9a-f]+\.[0-7]$ ]] || bdf=0000:$bdf
+    [[ $bdf =~ ^[0-9a-f]{4,}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$ ]] || bad "wrong BDF $bdf"
+    cards=("${bdf%.*}.0")
+else
+    for d in "$SYS"/*.0; do
+        [ "$(get "$d/vendor")" = 0x10ee ] || continue
+        case $(get "$d/device") in
+            0x50b4|0x50f4|0x5710) ;;
+            *) [ "$(driver_of "$d")" = ami ] || continue ;;
+        esac
+        cards+=("${d##*/}")
+    done
+    [ ${#cards[@]} -gt 0 ] || bad "no Alveo card on the PCI bus"
+fi
+
+for c in "${cards[@]}"; do
+    echo "card $c"
+    if [ ! -e "$SYS/$c" ]; then fail "not on the PCI bus"; continue; fi
+    check_functions "${c%.*}"
+    check_link "$SYS/$c"
+    if check_amc "$SYS/$c"; then
+        check_sensors "$SYS/$c"
+        check_image "$SYS/$c"
+    fi
+done
+[ $rc = 0 ] && echo "PASS" || echo "FAIL"
+exit $rc

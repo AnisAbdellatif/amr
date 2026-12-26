@@ -112,10 +112,21 @@ The generated packages produce the following artifacts:
 
  * Driver source code at /usr/src/ami-\<version\>/driver
  * dkms config at /usr/src/ami-\<version\>
+ * ami-check and ami-report at /usr/local/bin (see below)
  * Sensor logger at /usr/local/sbin/ami-logger (see below)
  * API header files at /usr/include/ami
  * ami_tool binary at /usr/local/bin
  * libami.so at /usr/local/lib
+
+## Checking a card
+Both scripts only read. They are in `tools` and also run from there without the driver package.
+
+ * `sudo ami-check` tells whether the cards are up: every PCI function answers, the PCIe link has full speed, the
+   management firmware is ready, and no sensor is above a limit. `--uuid <logic uuid>` also checks which image runs (AVED
+   cards only). It exits with 1 if a check failed, so it can be used in scripts, e.g. after a flash or a reboot.
+ * `sudo ami-report` collects versions, PCI state, partition table, sensors, the relevant part of the kernel log and the
+   last logger events into `ami-report-<time>.tar.gz`. It leaves out the serial numbers and MAC addresses it knows of;
+   look through the archive before you give it to others.
 
 ## Sensor logger
 An optional service which logs the sensors of every card to CSV, one file per card and day, in `/var/log/v80`. Its
@@ -135,7 +146,9 @@ If the older `v80-logger` runs on the host, first run `sudo systemctl disable --
 
 ## Testing
 
-### Sensor logger
+### Scripts
+`./tools/test_tools.sh` runs ami-check and ami-report on a fake sysfs.
+
 `./logger/test_ami_logger.sh` runs the logger on a fake sysfs.
 
 ### API

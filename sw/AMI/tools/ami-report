@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Collect what is needed to look into a problem with a card into one archive.
+# Only reads from the cards. Run it as root for the kernel log and the PCI
+# capabilities.
+#
+#   ami-report [OUTPUT_DIR]        (default: the current directory)
+#
+# Serial numbers and MAC addresses are left out as far as they are known. Look
+# through the archive before you give it to others anyway.
+set -u
+SYS=${SYS:-/sys/bus/pci/devices}
+STEP_TIMEOUT=${STEP_TIMEOUT:-20}
+set -m   # every step is a process group, so that it can be killed as a whole
+
+case "${1:-}" in -h|--help) sed -n '4,/^set/s/^# \{0,1\}//p' "$0" | grep -v '^set'; exit 0 ;; esac
+out=$(realpath -e -- "${1:-.}") && [ -d "$out" ] && [ -w "$out" ] ||
+    { echo "ami-report: cannot write to ${1:-.}" >&2; exit 1; }
+here=$(dirname "$(realpath "$0")")
+name=ami-report-$(date +%Y%m%d-%H%M%S)
+umask 077
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT TERM
+R=$tmp/$name
+mkdir "$R"
+
+# step <file> <command...>: one command into one file. A process which hangs in
+# the driver cannot be killed, so it is left behind instead of waited for.
+step() {
+    local file=$R/$1 pid t
+    shift
+    echo "  $*" | cut -c1-100
+    echo "\$ $*" >> "$file"
+    "$@" >> "$file" 2>&1 < /dev/null &
+    pid=$!
+    for ((t = 0; t < STEP_TIMEOUT * 10; t++)); do
+        kill -0 "$pid" 2>/dev/null || { wait "$pid"; echo "[exit status $?]" >> "$file"; return; }
+        sleep 0.1
+    done
+    kill -9 -- "-$pid" 2>/dev/null
+    disown "$pid" 2>/dev/null
+    echo "[no answer within $STEP_TIMEOUT s, given up]" >> "$file"
+    echo "    no answer within $STEP_TIMEOUT s, given up"
+}
+
+host() {
+    uname -srvm
+    grep PRETTY_NAME /etc/os-release
+    uptime
+    cat /proc/cmdline
+}
+modules() {
+    lsmod | grep -E '^(Module|ami|qdma|vfio|xocl|xclmgmt)'
+    cat /sys/bus/pci/drivers/ami/version
+    modinfo ami | grep -vE '^(alias|sig|signer)'
+    command -v dkms > /dev/null && dkms status ami
+    ls -l /dev/ami* /dev/vfio
+}
+lspci_card() { lspci -nnvvv -s "$1" | grep -viE 'serial number|\[SN\]'; }
+sysfs_dump() {
+    local f
+    for f in "$1"/*; do
+        case ${f##*/} in
+            board_serial|mac_addr*|mfg_uuid|config|rom|resource*|remove|rescan|reset*|vpd|uevent) continue ;;
+        esac
+        [ -f "$f" ] && [ -r "$f" ] && printf '%s: %s\n' "${f##*/}" "$(head -c 500 "$f" 2>&1 | tr -d '\0')"
+    done
+}
+hwmon_dump() {
+    local f
+    for f in "$1"/hwmon/hwmon*/*_*; do [ -f "$f" ] && printf '%s: %s\n' "${f##*/}" "$(cat "$f" 2>&1)"; done
+}
+kernel_log() {
+    { dmesg --time-format iso || journalctl -k -b --no-pager --no-hostname; } |
+        grep -E "\bami|qdma|vfio|VFIO|AER:|pcieport|pciehp|iommu|IOMMU|DMAR|Oops|BUG:|Call Trace|blocked for more|$1" |
+        grep -viE 'serial|mac.addr' | tail -n 3000
+}
+logger_events() {
+    local LOGDIR=/var/log/v80
+    # shellcheck disable=SC1091
+    [ -r /etc/default/ami-logger ] && . /etc/default/ami-logger
+    systemctl --no-pager show -p ActiveState,SubState,UnitFileState ami-logger
+    tail -n 500 "$LOGDIR/events.log"
+    for f in $(ls -1t "$LOGDIR"/*.csv | head -n 4); do echo "== $f"; head -n 1 "$f"; tail -n 60 "$f"; done
+}
+
+[ "$(id -u)" = 0 ] || echo "ami-report: not root, the kernel log and the PCI capabilities may be missing" >&2
+echo "collecting:"
+step host.txt host
+step driver.txt modules
+
+cards=()
+for d in "$SYS"/*.0; do
+    [ "$(cat "$d/vendor" 2>/dev/null)" = 0x10ee ] && cards+=("${d##*/}")
+done
+[ ${#cards[@]} -gt 0 ] || echo "no Alveo card on the PCI bus" | tee "$R/NO_CARD.txt"
+
+# The kernel log first: it must be there if a later step hangs
+pat='10ee'
+for c in "${cards[@]}"; do pat+="|${c%.*}"; done
+step kernel.log kernel_log "$pat"
+step logger.txt logger_events
+step pci-tree.txt lspci -tv
+
+for c in "${cards[@]}"; do
+    f=card-${c//:/-}.txt
+    for fn in "$SYS/${c%.*}".*; do
+        step "$f" lspci_card "${fn##*/}"
+        step "$f" sysfs_dump "$fn"
+    done
+    port=$(basename "$(dirname "$(readlink -f "$SYS/$c")")")
+    [ -e "$SYS/$port" ] && step "$f" lspci_card "$port"
+    step "$f" hwmon_dump "$SYS/$c"
+done
+
+step check.txt "$here/ami-check"
+if command -v ami_tool > /dev/null; then
+    step ami_tool.txt ami_tool --version
+    for c in "${cards[@]}"; do
+        b=${c#0000:}
+        step ami_tool.txt ami_tool pcieinfo -d "$b"
+        step ami_tool.txt ami_tool cfgmem_info -d "$b" -t primary
+        step ami_tool.txt ami_tool cfgmem_info -d "$b" -t secondary
+        step ami_tool.txt ami_tool sensors -d "$b" -v
+    done
+else
+    echo "ami_tool is not in PATH" > "$R/ami_tool.txt"
+fi
+
+tar -C "$tmp" -czf "$out/$name.tar.gz" "$name" || exit 1
+# Run with sudo: the archive belongs to the user who asked for it
+[ -n "${SUDO_UID:-}" ] && chown "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$out/$name.tar.gz"
+echo "written: $out/$name.tar.gz"

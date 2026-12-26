@@ -261,6 +261,7 @@ def main(args):
 
         # The sensor logger, installed by postinst.sh
         driver += ['logger/' + f for f in ('ami_logger.sh', 'ami-logger.service', 'ami-logger.default', 'install.sh')]
+        driver += ['tools/ami-check', 'tools/ami-report']
 
         config['pkg']              =  {}
         config['pkg']['name']      =  'ami'

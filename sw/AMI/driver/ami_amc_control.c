@@ -297,7 +297,7 @@ static bool shared_mem_table_is_valid(struct amc_control_ctxt *amc_ctrl_ctxt)
  *
  * Wait for gcq service is fully ready after a reset.
  *
- * Return: None.
+ * Return: true if it is ready.
  */
 static bool gcq_device_is_ready(struct amc_control_ctxt *amc_ctrl_ctxt)
 {
@@ -307,7 +307,7 @@ static bool gcq_device_is_ready(struct amc_control_ctxt *amc_ctrl_ctxt)
 	uint8_t table[sizeof(struct amc_shared_mem)] = { 0 };
 
 	if (!amc_ctrl_ctxt)
-		return -EINVAL;
+		return false;
 
 	for (i = 0; i < retry; i++) {
 		msleep(interval);

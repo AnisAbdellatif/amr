@@ -518,31 +518,16 @@ static int find_sensor_by_name(ami_device *dev, const char *name,
 	struct ami_sensor **sensor)
 {
 	int ret = AMI_STATUS_ERROR;
-
-	/* Cache last value */
-	static ami_device *last_dev = NULL;
-	static struct ami_sensor *last = NULL;
+	struct ami_sensor *next = NULL;
 
 	if (!dev || !dev->sensors || !name || !sensor)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	/* Check cached value. */
-	if (last && (last_dev == dev) && (strcmp(last->name, name) == 0)) {
-		*sensor = last;
-		ret = AMI_STATUS_OK;
-	} else {
-		struct ami_sensor *next = dev->sensors;
-
-		while (next) {
-			if (strcmp(next->name, name) == 0) {
-				*sensor = next;
-				last = next;
-				last_dev = dev;
-				ret = AMI_STATUS_OK;
-				break;
-			}
-
-			next = next->next;
+	for (next = dev->sensors; next; next = next->next) {
+		if (strcmp(next->name, name) == 0) {
+			*sensor = next;
+			ret = AMI_STATUS_OK;
+			break;
 		}
 	}
 
@@ -992,7 +977,7 @@ int ami_sensor_discover(ami_device *dev)
 
 		attribute->valid = true;
 		attribute->type = attr;
-		memcpy(attribute->hwmon, *sensor_files, AMI_HWMON_MAX_STR);
+		strncpy(attribute->hwmon, *sensor_files, AMI_HWMON_PATH_MAX_SIZE - 1);
 
 		/*
 		 * Read only the sensor name.

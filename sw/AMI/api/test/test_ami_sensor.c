@@ -546,6 +546,25 @@ void test_happy_ami_sensor_discover(void **state)
 	delete_sensors(&dev);
 }
 
+/* A handle can get the address of a deleted one, but not its sensors. */
+void test_sensors_of_new_handle(void **state)
+{
+	struct ami_sensor_data data = { 0 };
+	struct ami_sensor_internal old_data = { .temp = &data };
+	struct ami_sensor_internal new_data = { .power = &data };
+	struct ami_sensor old_sensor = { .name = "device", .sensor_data = &old_data };
+	struct ami_sensor new_sensor = { .name = "device", .sensor_data = &new_data };
+	ami_device dev = { .sensors = &old_sensor };
+	uint32_t type = 0;
+
+	assert_int_equal(ami_sensor_get_type(&dev, "device", &type), AMI_STATUS_OK);
+	assert_int_equal(type, AMI_SENSOR_TYPE_TEMP);
+
+	dev.sensors = &new_sensor;
+	assert_int_equal(ami_sensor_get_type(&dev, "device", &type), AMI_STATUS_OK);
+	assert_int_equal(type, AMI_SENSOR_TYPE_POWER);
+}
+
 void test_fail_ami_sensor_discover(void **state)
 {
 	ami_device dev = { 0 };
@@ -2536,6 +2555,7 @@ int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_happy_ami_sensor_discover),
+		cmocka_unit_test(test_sensors_of_new_handle),
 		cmocka_unit_test(test_fail_ami_sensor_discover),
 		cmocka_unit_test(test_fail_parse_hwmon),
 		cmocka_unit_test(test_happy_ami_sensor_set_refresh),

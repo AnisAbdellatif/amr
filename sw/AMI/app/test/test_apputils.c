@@ -217,7 +217,7 @@ static void test_find_logic_uuid(void **state)
 /* Look for the parent UUID in the first `size` bytes of a small PDI. */
 static int parent_from_pdi(uint32_t *words, size_t size, char uuid[AMI_LOGIC_UUID_SIZE])
 {
-	char path[] = "/tmp/test_apputils_XXXXXX";
+	char path[PATH_MAX] = "/tmp/test_apputils_XXXXXX";
 	int fd = mkstemp(path);
 	int ret = EXIT_FAILURE;
 

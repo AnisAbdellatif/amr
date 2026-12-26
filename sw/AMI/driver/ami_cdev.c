@@ -307,7 +307,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		pf_dev->sensor_refresh = (uint16_t)arg;
+		WRITE_ONCE(pf_dev->sensor_refresh, (uint16_t)arg);
 		break;
 	}
 

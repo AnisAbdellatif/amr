@@ -592,6 +592,12 @@ static GCQ_ERRORS_TYPE gcq_attach_consumer(GCQInstance *pxGCQInstance)
 			gcq_fast_forward(&pxGCQInstance->xGCQSq);
 			gcq_fast_forward(&pxGCQInstance->xGCQCq);
 
+			/* After a reset the AMC clears the magic number before it rewrites the rest */
+			if (ioread32((void __iomem *)pxGCQInstance->ullRingAddr) != GCQ_ALLOC_MAGIC)
+				xStatus = GCQ_ERRORS_CONSUMER_NOT_AVAILABLE;
+		}
+
+		if (GCQ_ERRORS_NONE == xStatus) {
 			/* Set flag to show now attached */
 			pxGCQInstance->ucConsumerAttached = true;
 			pxGCQInstance->xState = GCQ_STATE_ATTACHED;

@@ -908,7 +908,8 @@ struct sdr_repo *find_sdr_repo(struct sdr_repo		*sensor_repos,
  * the values in the, already existing, sensor repos which are passed as an
  * argument.
  *
- * This function updates the `last_update` member of each SDR repo.
+ * This function updates the `last_update` member of each SDR repo, or
+ * `last_error` and `last_failure`.
  *
  * Return: 0 on success or negative error code.
  */
@@ -926,6 +927,7 @@ static int get_all_sensors(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	uint8_t val_wire_len = 0;
 	int num_sensor = 0;
 	int buf_index = 0, rec_start_buf_index = 0;
+	bool interrupted = false;
 	struct sdr_record *rec = NULL;
 
 	if (!amc_ctrl_ctxt || !sensor_repo)
@@ -945,6 +947,7 @@ static int get_all_sensors(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				 SENSOR_RSP_LEN);
 	if (ret) {
 		AMI_ERR(amc_ctrl_ctxt, "Submit command failed");
+		interrupted = (ret == -EINTR) || (ret == -ERESTARTSYS);
 		ret = -EIO;
 		goto done;
 	}
@@ -1047,11 +1050,31 @@ done:
 	if (ret == SUCCESS) {
 		AMI_DBG(amc_ctrl_ctxt, "Successfully fetched sensors");
 		sensor_repo->last_update = jiffies;
+		sensor_repo->last_error = 0;
 	} else {
 		AMI_ERR(amc_ctrl_ctxt, "Failed to fetch sensors");
+
+		/* A signal for this reader says nothing about the sensors */
+		if (!interrupted) {
+			sensor_repo->last_error = ret;
+			sensor_repo->last_failure = jiffies;
+		}
 	}
 
 	return ret;
+}
+
+/**
+ * is_stale() - Check if the sensor refresh interval has passed.
+ * @pf_dev: Pointer to top level PCI data struct.
+ * @stamp: Start of the interval.
+ *
+ * Return: true if the interval has passed or if there is none.
+ */
+static bool is_stale(struct pf_dev_struct *pf_dev, unsigned long stamp)
+{
+	return (pf_dev->sensor_refresh == 0) ||
+		((jiffies - stamp) * 1000 / HZ > pf_dev->sensor_refresh);
 }
 
 /**
@@ -1060,6 +1083,10 @@ done:
  * @pf_dev: Pointer to top level PCI data struct.
  * @gcq_cmd: The CMD code to submit; used to populate payload fields.
  * @fresh: boolean indicating if the value came from the cache or over sGCQ
+ *
+ * After a failure, this returns the same error until the refresh interval has
+ * passed. Otherwise reading all attributes of a card with an AMC which hangs
+ * would wait for one timeout per attribute.
  *
  * The caller must hold `sensor_lock`; this also applies to the
  * `read_*_sensors` functions below.
@@ -1070,8 +1097,6 @@ static int read_sensors(struct pf_dev_struct	*pf_dev,
 			enum gcq_submit_cmd_req gcq_cmd,
 			bool			*fresh)
 {
-	unsigned long stamp = 0;
-	unsigned long delta = 0;
 	struct sdr_repo *repo = NULL;
 	enum gcq_sdr_repo_type repo_type = SDR_TYPE_MAX;
 
@@ -1113,10 +1138,10 @@ static int read_sensors(struct pf_dev_struct	*pf_dev,
 	if (!repo)
 		return -ENODEV;
 
-	stamp = jiffies;
-	delta = (long)stamp - (long)repo->last_update;
+	if (repo->last_error && !is_stale(pf_dev, repo->last_failure))
+		return repo->last_error;
 
-	if ((pf_dev->sensor_refresh == 0) || ((delta * 1000 / HZ) > pf_dev->sensor_refresh)) {
+	if (is_stale(pf_dev, repo->last_update)) {
 		if (fresh)
 			*fresh = true;
 

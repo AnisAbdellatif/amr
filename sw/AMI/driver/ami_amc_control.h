@@ -553,6 +553,8 @@ struct bd_info_record {
  * @num_records: Number of records in this repo.
  * @size: Total repo size in multiples of 8
  * @last_update: Last update timestamp
+ * @last_error: Result of the last refresh of the readings, 0 if it was successful
+ * @last_failure: When this refresh failed
  * @valid: Set by update_sdr(), cleared by commands which may change the repo
  * @records: List of SDR records - only for sensor repo types
  * @fpt: FPT data - only for FPT type
@@ -564,6 +566,8 @@ struct sdr_repo {
 	uint8_t		num_records;
 	uint16_t	size;
 	unsigned long	last_update;
+	int		last_error;
+	unsigned long	last_failure;
 	bool		valid;
 	union {
 		struct sdr_record	*records;

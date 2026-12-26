@@ -66,8 +66,8 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 #define HEARTBEAT_FAIL_THRESHOLD        (3)
 /* After the fatal event only every 20th interval is used, i.e. every 10 seconds */
 #define HEARTBEAT_RETRY_INTERVALS       (20)
-/* Give up on an unanswered heartbeat after 10 minutes, the AMC may have lost it in a reset */
-#define HEARTBEAT_GIVE_UP_INTERVALS     (1200)
+/* Give up on an unanswered heartbeat after a minute, the AMC may have lost it in a reset */
+#define HEARTBEAT_GIVE_UP_INTERVALS     (120)
 
 
 /*****************************************************************************/
@@ -527,7 +527,8 @@ static void release_gcq_cmd(struct amc_proxy_cmd_struct *amc_proxy_cmd)
 		up(&amc_proxy_cmd->cmd_page->sema);
 	}
 
-	if (amc_proxy_cmd->cmd_opcode == AMC_CMD_ID_HEARTBEAT)
+	/* Not for a heartbeat that could not be sent, the one before is still unanswered */
+	if (amc_proxy_cmd->orphaned && (amc_proxy_cmd->cmd_opcode == AMC_CMD_ID_HEARTBEAT))
 		WRITE_ONCE(((struct amc_control_ctxt *)amc_proxy_cmd->cmd_arg)->heartbeat_orphaned, false);
 
 	kfree(amc_proxy_cmd);
@@ -542,6 +543,8 @@ static void release_gcq_cmd(struct amc_proxy_cmd_struct *amc_proxy_cmd)
  */
 static bool abandon_gcq_cmd(struct amc_proxy_cmd_struct *amc_proxy_cmd)
 {
+	bool orphaned = false;
+
 	/* The page is still ours here; the release of the command clears this */
 	if (amc_proxy_cmd->cmd_page)
 		WRITE_ONCE(amc_proxy_cmd->cmd_page->orphaned, true);
@@ -550,7 +553,13 @@ static bool abandon_gcq_cmd(struct amc_proxy_cmd_struct *amc_proxy_cmd)
 	if (amc_proxy_cmd->cmd_opcode == AMC_CMD_ID_HEARTBEAT)
 		WRITE_ONCE(((struct amc_control_ctxt *)amc_proxy_cmd->cmd_arg)->heartbeat_orphaned, true);
 
-	return amc_proxy_request_abort(amc_proxy_cmd);
+	orphaned = amc_proxy_request_abort(amc_proxy_cmd);
+
+	/* It was answered just now */
+	if (!orphaned && (amc_proxy_cmd->cmd_opcode == AMC_CMD_ID_HEARTBEAT))
+		WRITE_ONCE(((struct amc_control_ctxt *)amc_proxy_cmd->cmd_arg)->heartbeat_orphaned, false);
+
+	return orphaned;
 }
 
 /**
@@ -1228,6 +1237,8 @@ static int heartbeat_health_thread(void *data)
 							amc_ctxt->event_cb_data
 						);
 					}
+					/* The AMC lost all older ones or has answered them */
+					WRITE_ONCE(amc_ctxt->heartbeat_orphaned, false);
 					fail_count = 0;
 					fatal_event_raised = false;
 				}

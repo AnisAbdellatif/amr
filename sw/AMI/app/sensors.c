@@ -37,7 +37,7 @@
 #define UNIT_MOD_BASE		(10)
 #define UNIT_STR_SIZE		(2 + 1)
 #define LIMIT_STR_WIDTH		(7)   /* xxx.xxx, a limit of a power sensor can be longer */
-#define LIMIT_STR_MAX		(32)
+#define LIMIT_STR_MAX		(20)  /* three of them fit in TABLE_FIELD_MAX */
 #define AUX_CABLE_CONNECTED_THRESHOLD_MV	(10.0)
 
 /*****************************************************************************/

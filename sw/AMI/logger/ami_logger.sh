@@ -8,7 +8,8 @@
 #   <bdf>_<YYYY-MM-DD>.csv[.gz]  one row per sample, one file per card per day;
 #                                files from previous days are gzipped
 #   events.log[.1]               logger start/stop, card present/gone, image
-#                                (logic_uuid) change, read errors, deletions
+#                                (logic_uuid) change, sensor alarms, read
+#                                errors, deletions
 # Storage limits (checked every PRUNE_EVERY samples):
 #   - while $LOGDIR is larger than MAX_MB, the oldest data file is deleted
 #   - while the filesystem has less than MIN_FREE_MB free, the oldest data file
@@ -38,7 +39,8 @@ DATA='*:??:??.?_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.csv'
 
 mkdir -p "$LOGDIR" || { echo "cannot create $LOGDIR" >&2; exit 1; }
 
-declare -A uuid_of=() label_of=() read_ok=()
+declare -A uuid_of=() label_of=() read_ok=() alarm_of=()
+LEVEL=(ok WARNING CRITICAL FATAL)
 paused=0
 n=0
 
@@ -68,14 +70,23 @@ prune() {
 }
 
 # Runs in a child with a timeout, so a hung card/driver cannot stall the logger.
-# Prints one "<stem>|<label>|<raw>" line per sensor.
+# Prints one "<stem>|<label>|<raw>|<alarm>" line per sensor. <alarm> is the index
+# in LEVEL of the highest alarm, empty if the sensor has none or it is unreadable.
+# The driver uses the hwmon names max, lcrit and crit for the upper warning,
+# critical and fatal limit.
 READER='
 for f in "$1"/temp*_input "$1"/power*_input "$1"/curr*_input "$1"/in*_input; do
     [ -e "$f" ] || continue
     s=${f%_input}; l=; v=
     { read -r l < "${s}_label"; } 2>/dev/null
     { read -r v < "$f"; } 2>/dev/null
-    printf "%s|%s|%s\n" "${s##*/}" "${l//|/_}" "$v"
+    a=; i=0
+    for k in max lcrit crit; do
+        i=$((i + 1)); x=
+        { read -r x < "${s}_${k}_alarm"; } 2>/dev/null
+        case $x in 0) a=${a:-0} ;; 1) a=$i ;; esac
+    done
+    printf "%s|%s|%s|%s\n" "${s##*/}" "${l//|/_}" "$v" "$a"
 done'
 
 trap 'event "logger stopped"; exit 0' TERM INT
@@ -116,7 +127,7 @@ while :; do
 
         # Stable column names: label as first seen, else the sysfs name.
         hdr="timestamp,bdf,logic_uuid"; vals=""
-        while IFS='|' read -r stem lab raw; do
+        while IFS='|' read -r stem lab raw alarm; do
             key=$bdf/$stem
             if [ -n "${label_of[$key]-}" ]; then lab=${label_of[$key]}
             else lab=${lab:-$stem}; lab=${lab//[^A-Za-z0-9_.-]/_}; label_of[$key]=$lab; fi
@@ -127,6 +138,10 @@ while :; do
                 *)     hdr+=",${lab}_V"; div=1000 ;;
             esac
             vals+="${raw:-NA} $div "
+            if [ -n "$alarm" ] && [ "$alarm" != "${alarm_of[$key]:-0}" ]; then
+                event "card $bdf: sensor $lab ${LEVEL[$alarm]} (was ${LEVEL[${alarm_of[$key]:-0}]}), reads $(awk -v r="${raw:-NA}" -v d="$div" 'BEGIN { print (r == "NA") ? r : r / d }') ${hdr##*_}"
+                alarm_of[$key]=$alarm
+            fi
         done <<< "$out"
         row="$ts,$bdf,$uuid$(awk '{for (i = 1; i < NF; i += 2) printf ",%s", ($i ~ /^-?[0-9]+$/) ? sprintf("%.3f", $i / $(i + 1)) : ""}' <<< "$vals")"
 
@@ -148,6 +163,7 @@ while :; do
         if [ -z "${seen[$b]-}" ]; then
             event "card $b sensors gone (driver unloaded, NO_AMC or card removed)"
             unset "uuid_of[$b]" "read_ok[$b]"
+            for k in "${!alarm_of[@]}"; do [[ $k == "$b"/* ]] && unset "alarm_of[$k]"; done
         fi
     done
     unset seen

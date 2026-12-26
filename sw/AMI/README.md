@@ -118,7 +118,8 @@ The generated packages produce the following artifacts:
  * libami.so at /usr/local/lib
 
 ## Sensor logger
-An optional service which logs the sensors of every card to CSV, one file per card and day, in `/var/log/v80`. It needs
+An optional service which logs the sensors of every card to CSV, one file per card and day, in `/var/log/v80`. Its
+`events.log` there has the sensor alarms (warning, critical, fatal), when a card appears or goes away, and image changes. It needs
 the kernel driver (with VFIO there are no hwmon sensors). The driver package installs it; with `insmod`, install it by
 hand:
 

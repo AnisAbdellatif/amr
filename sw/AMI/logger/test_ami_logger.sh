@@ -24,6 +24,19 @@ sed -n 2p "$csv" | grep -q ',0000:41:00.0,abc123,41.500,63.250,12.050$' || fail 
 [ -e "$old.gz" ] && [ ! -e "$old" ] || fail "old log not compressed"
 grep -q "logger stopped" "$T/log/events.log" || fail "no stop event"
 
+! grep -q "sensor" "$T/log/events.log" || fail "alarm without an alarm file"
+
+# alarm levels: none at the start, warning, then fatal while warning stays, then clear
+for k in max lcrit crit; do echo 0 > "$h/temp1_${k}_alarm"; done
+( sleep 0.8; echo 1 > "$h/temp1_max_alarm"; sleep 0.8; echo 1 > "$h/temp1_crit_alarm"
+  sleep 0.8; echo 0 > "$h/temp1_max_alarm"; echo 0 > "$h/temp1_crit_alarm" ) &
+SYS=$T/sys LOGDIR=$T/log INTERVAL=0.2 MIN_FREE_MB=0 timeout 4 ./ami_logger.sh || [ $? = 124 ]
+got=$(grep -o "sensor .*" "$T/log/events.log" | grep -v "FATAL), reads\|WARNING (was FATAL)" | head -2)
+[ "$got" = "sensor PCB_temp WARNING (was ok), reads 41.5 C
+sensor PCB_temp FATAL (was WARNING), reads 41.5 C" ] || fail "alarm events: $got"
+grep "sensor " "$T/log/events.log" | tail -1 | grep -q "PCB_temp ok (was" || fail "no event for the end of the alarm"
+[ "$(grep -c "sensor " "$T/log/events.log")" -le 4 ] || fail "alarm repeated on every sample"
+
 run MAX_MB=0
 [ ! -e "$old.gz" ] || fail "old log not deleted at the size limit"
 [ -e "$csv" ] || fail "log of today deleted"

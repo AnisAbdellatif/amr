@@ -33,12 +33,14 @@ long ami_make_val(enum sdr_value_type type, uint8_t size, uint8_t *data)
     if ((type != SDR_VALUE_TYPE_BINARY) || !data)
         return 0;
 
-    switch (size) {
-        case 1: return (long)(*(uint8_t *)data);
-        case 2: return (long)(*(uint16_t *)data);
-        case 4: return (long)(*(uint32_t *)data);
-        default: return 0;
-    }
+    /* The value may be unaligned. The host is little endian, as is the card. */
+    uint32_t val = 0;
+
+    if ((size != 1) && (size != 2) && (size != 4))
+        return 0;
+
+    memcpy(&val, data, size);
+    return (long)val;
 }
 
 /* Read position in an SDR reply; every length in the reply comes from the card. */

@@ -194,7 +194,6 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 	if (!dev->gcq_ctx)
 		return AMI_STATUS_ERROR;
 
-	/* This may send IDENTIFY, which starts the heartbeats again */
 	settle = !replies_when_done(dev);
 
 	/* Pause heartbeats — 4-slot CQ must not see HB completions mid-chunk */

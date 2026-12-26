@@ -687,14 +687,18 @@ int ami_open_cdev(ami_device *dev)
 			ret = gcq_userspace_init();
 
 			if (ret != GCQ_ERRORS_NONE && ret != GCQ_ERRORS_DRIVER_IN_USE) {
-				return AMI_STATUS_ERROR;
+				return AMI_API_ERROR_M(AMI_ERROR_EIO,
+					"GCQ init failed (code %u)", ret);
 			}
 
 			/* Create GCQ context (use_metal=true → VFIO backend) */
 			ret = gcq_userspace_create_context(&dev->gcq_ctx, 0, true);
 
 			if (ret != GCQ_ERRORS_NONE) {
-				return AMI_STATUS_ERROR;
+				dev->gcq_ctx = NULL;
+				gcq_userspace_deinit();
+				return AMI_API_ERROR_M(AMI_ERROR_EIO,
+					"GCQ context failed (code %u)", ret);
 			}
 
 			/* Set the PCI BDF so the VFIO open can locate the device */
@@ -736,9 +740,6 @@ int ami_open_cdev(ami_device *dev)
 				gcq_userspace_destroy_context(dev->gcq_ctx);
 				dev->gcq_ctx = NULL;
 				gcq_userspace_deinit();
-				/* For quick_open (enumeration/sensor discovery), return error silently */
-				if (dev->quick_open)
-					return AMI_STATUS_ERROR;
 				return AMI_API_ERROR_M(AMI_ERROR_EIO,
 					"GCQ open failed (code %u)", ret);
 			}

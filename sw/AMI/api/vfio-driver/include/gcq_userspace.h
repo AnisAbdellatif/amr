@@ -304,6 +304,14 @@ void gcq_userspace_clear_log_index_for_bdf(const char *bdf);
  */
 uint32_t gcq_userspace_pause_heartbeat(gcq_metal_ctx *ctx, bool pause);
 
+/*
+ * Lock the data area of the shared memory. Hold it from the first write to the
+ * area until the AMC has answered and the reply is read: a command of another
+ * thread uses the same area.
+ */
+void gcq_userspace_lock_shm(gcq_metal_ctx *ctx);
+void gcq_userspace_unlock_shm(gcq_metal_ctx *ctx);
+
 /**
  * @brief Wait until CQ is empty and firmware has consumed all SQ entries
  */

@@ -582,6 +582,8 @@ static void test_mfg_strings(void **state)
 	check_mfg(&dev, AMI_MFG_CONFIG_MODE, "QSPIx4");
 	set_field(&info.power_mode, "\x00", 1);
 	check_mfg(&dev, AMI_MFG_POWER_MODE, "75W");
+	set_field(&info.power_mode, "\x03", 1);
+	check_mfg(&dev, AMI_MFG_POWER_MODE, "350W");
 
 	/* Longer than the buffer of the caller */
 	memset(name, 'n', sizeof(name));

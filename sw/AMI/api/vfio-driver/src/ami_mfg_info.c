@@ -214,7 +214,7 @@ static int get_mfg_field_from_gcq(ami_device *dev, enum ami_mfg_field field,
 			case 0: str = "75W"; break;
 			case 1: str = "150W"; break;
 			case 2: str = "225W"; break;
-			case 3: str = "300W"; break;
+			case 3: str = "350W"; break;
 			default: break;
 			}
 		}

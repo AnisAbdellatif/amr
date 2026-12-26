@@ -476,7 +476,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 		     discover_attempt++) {
 			empty_sdr_count = 0;
 			discover_ret = discover_sensors(pf_dev, &empty_sdr_count);
-			if (!discover_ret)
+			if (!discover_ret || is_amc_stuck(discover_ret))
 				break;
 
 			if (discover_attempt < (SENSOR_DISCOVERY_RETRY_COUNT - 1)) {

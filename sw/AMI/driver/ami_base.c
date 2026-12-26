@@ -148,7 +148,8 @@ static const struct ami_base amr_base = {
 	.fpt_record_len		= sizeof(struct fpt_partition),
 	.shared_mem_len		= sizeof(struct amc_shared_mem),
 	.log_index_offset	= offsetof(struct amc_shared_mem, log_msg),
-	.max_empty_sdr		= 2,
+	/* The RAVE has no current sensors */
+	.max_empty_sdr		= 1,
 	.has_vsec		= false,
 	.has_gpio_reset		= false,
 	.has_live_pdi		= true,

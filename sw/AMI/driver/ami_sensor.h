@@ -40,6 +40,20 @@ enum ami_amc_boot_devices {
 	AMI_AMC_BOOT_DEVICE_MAX
 };
 
+/**
+ * is_amc_stuck() - Check if a command failed because the AMC does not answer.
+ * @ret: Return value of the command.
+ *
+ * A retry would only wait for another timeout: the AMC works on one command after
+ * the other, and the shared memory stays in use until it has answered the first.
+ *
+ * Return: true if this command or an earlier one has timed out.
+ */
+static inline bool is_amc_stuck(int ret)
+{
+	return (ret == -ETIMEDOUT) || (ret == -EBUSY);
+}
+
 int discover_sensors(struct pf_dev_struct *pf_dev, int *empty_sdr_count);
 void delete_sensors(struct pf_dev_struct *pf_dev);
 int update_sdr(struct pf_dev_struct *pf_dev, enum gcq_sdr_repo_type repo_type);

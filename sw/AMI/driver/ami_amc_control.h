@@ -82,7 +82,7 @@
 #define SDR_THRESHOLD_MAX_LEN           (4)     /* max possible is uint32 */
 #define UNKNOWN_SENSOR_ID               (-EINVAL)
 
-#define NUM_SENSOR_REPOS                (7)  /* temp, voltage, current, power, total power, board info, fpt */
+#define NUM_SENSOR_REPOS                (6)  /* temp, voltage, current, power (SDR_POWER_TYPE), board info, fpt */
 
 /* note: configurable POWER repos: SDR_TYPE_POWER / SDR_TYPE_TOTAL_POWER */
 #define SDR_POWER_TYPE                  (SDR_TYPE_TOTAL_POWER)

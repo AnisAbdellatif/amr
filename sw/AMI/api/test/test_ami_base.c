@@ -88,7 +88,7 @@ static void test_constants(void **state)
 	assert_int_equal(amr()->pdi_chunk_bytes, 6291456);
 	assert_int_equal(amr()->request_timeout_ms, 150000);
 	assert_int_equal(amr()->download_timeout_ms, 150000);
-	assert_int_equal(amr()->max_empty_sdr, 2);
+	assert_int_equal(amr()->max_empty_sdr, 1);
 	assert_false(amr()->has_vsec);
 	assert_false(amr()->has_gcq_irq);
 	assert_false(amr()->has_gpio_reset);

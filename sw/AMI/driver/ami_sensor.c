@@ -470,7 +470,7 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
  * @repo_type: The repo type.
  * @repo: Pointer to sdr_repo struct which will hold the SDR records.
  *
- * Return: 0 or negative error code.
+ * Return: 0 or negative error code, see is_amc_stuck().
  */
 static int get_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		enum gcq_sdr_repo_type	repo_type,
@@ -502,7 +502,8 @@ static int get_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				 SDR_RESP_LEN);
 	if (ret) {
 		AMI_ERR(amc_ctrl_ctxt, "Submit command failed");
-		ret = -EIO;
+		if (!is_amc_stuck(ret))
+			ret = -EIO;
 		goto done;
 	}
 
@@ -592,8 +593,7 @@ static enum gcq_sdr_repo_type discovery_repos[NUM_SENSOR_REPOS] = {
 	SDR_TYPE_TEMP,
 	SDR_TYPE_VOLTAGE,
 	SDR_TYPE_CURRENT,
-	SDR_TYPE_POWER,
-	SDR_TYPE_TOTAL_POWER,
+	SDR_POWER_TYPE,
 	SDR_TYPE_BDINFO,
 	SDR_TYPE_FPT,
 };
@@ -640,8 +640,9 @@ int discover_sensors(struct pf_dev_struct *pf_dev, int *empty_sdr_count)
 			if (ret && (ret != -ENODATA))
 				delete_repo_records(pf_dev, &pf_dev->sensor_repos[i]);
 
-			/* Success, legitimately empty, or OOM: no point retrying. */
-			if ((ret == SUCCESS) || (ret == -ENODATA) || (ret == -ENOMEM))
+			/* Success, legitimately empty, OOM or no answer: no point retrying. */
+			if ((ret == SUCCESS) || (ret == -ENODATA) || (ret == -ENOMEM) ||
+				is_amc_stuck(ret))
 				break;
 
 			if (attempt < (SDR_FETCH_RETRY_COUNT - 1)) {

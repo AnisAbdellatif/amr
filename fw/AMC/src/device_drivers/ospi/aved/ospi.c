@@ -957,7 +957,7 @@ int iOSPI_FlashWrite(uint32_t ulAddr, uint8_t* pucWriteBuffer, uint32_t ulLength
 					ulAddr,
 					(pxFlashConfigTable[pxThis->ucFctIndex].ulPageSize * ulPageCount),
 					pucWriteBuffer);
-				if (XST_SUCCESS == iOspiStatus) {
+				if (XST_SUCCESS != iOspiStatus) {
 					PLL_ERR(OSPI_NAME, "Error: iFlashLinearWrite failed:0x%d\r\n", iOspiStatus);
 					INC_ERROR_COUNTER(OSPI_ERRORS_FLASH_LINEAR_WRITE_FAILED)
 				} else {
@@ -1018,7 +1018,7 @@ int iOSPI_FlashWrite(uint32_t ulAddr, uint8_t* pucWriteBuffer, uint32_t ulLength
 
 				pvOSAL_MemSet(ucReadBuffer, 0, sizeof(ucReadBuffer));
 				for (iCount = 0; iCount < ulLength; iCount += pxThis->ulPageSize) {
-					if ((iCount != 0) && (iCount % (ulPageCount / 10))) {
+					if ((10 <= ulPageCount) && (iCount % (ulPageCount / 10))) {
 						continue;
 					}
 

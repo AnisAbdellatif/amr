@@ -650,11 +650,11 @@ static int amc_write(struct device *dev, enum hwmon_sensor_types type,
 		switch (attr) {
 		case hwmon_chip_update_interval:
 			if (val < 0)
-				pf_dev->sensor_refresh = 0;
+				WRITE_ONCE(pf_dev->sensor_refresh, 0);
 			else if (val > U16_MAX)
 				ret = -EINVAL;
 			else
-				pf_dev->sensor_refresh = (uint16_t)val;
+				WRITE_ONCE(pf_dev->sensor_refresh, (uint16_t)val);
 
 			break;
 
@@ -1306,7 +1306,7 @@ static int read_sensor_val_locked(struct pf_dev_struct *pf_dev,
 	if (type == hwmon_chip) {
 		switch (attr) {
 			case hwmon_chip_update_interval:
-				*val = pf_dev->sensor_refresh;
+				*val = READ_ONCE(pf_dev->sensor_refresh);
 				return 0;
 
 			default:

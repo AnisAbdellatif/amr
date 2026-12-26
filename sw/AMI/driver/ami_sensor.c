@@ -1074,8 +1074,9 @@ done:
  */
 static bool is_stale(struct pf_dev_struct *pf_dev, unsigned long stamp)
 {
-	return (pf_dev->sensor_refresh == 0) ||
-		((jiffies - stamp) * 1000 / HZ > pf_dev->sensor_refresh);
+	uint16_t refresh = READ_ONCE(pf_dev->sensor_refresh);
+
+	return (refresh == 0) || (jiffies - stamp > msecs_to_jiffies(refresh));
 }
 
 /**

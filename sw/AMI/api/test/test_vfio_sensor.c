@@ -153,10 +153,46 @@ static void test_discover_twice(void **state)
 	assert_int_equal(n_allocs, 0);
 }
 
+/* The sensors of a repository share one request per second, also if it fails. */
+static void test_failed_refresh(void **state)
+{
+	ami_device dev = { .use_userspace_gcq = true };
+	enum ami_sensor_status status = AMI_SENSOR_STATUS_INVALID;
+	long value = 0;
+	int *n_temp = &n_requests[AMC_PROXY_CMD_SENSOR_REPO_TEMP];
+
+	(void)state;
+	assert_int_equal(ami_sensor_discover(&dev), AMI_STATUS_OK);
+	*n_temp = 0;
+
+	now_ms += 1000;
+	amc_fails = true;
+	for (int i = 0; i < 3; i++)
+		assert_int_equal(ami_sensor_get_temp_value(&dev, "vccint", &value, &status),
+			AMI_STATUS_ERROR);
+	assert_int_equal(*n_temp, 1);
+
+	/* Other repositories are not affected */
+	amc_fails = false;
+	assert_int_equal(ami_sensor_get_voltage_value(&dev, "vccint", &value, &status),
+		AMI_STATUS_OK);
+	assert_int_equal(ami_sensor_get_temp_value(&dev, "vccint", &value, &status),
+		AMI_STATUS_ERROR);
+
+	now_ms += 1000;
+	for (int i = 0; i < 3; i++)
+		assert_int_equal(ami_sensor_get_temp_value(&dev, "vccint", &value, &status),
+			AMI_STATUS_OK);
+	assert_int_equal(*n_temp, 2);
+
+	delete_sensors(&dev);
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_discover_twice),
+		cmocka_unit_test(test_failed_refresh),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

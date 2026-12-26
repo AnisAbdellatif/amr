@@ -489,7 +489,6 @@ static int get_single_sensor_val(ami_device *dev, int sid,
 	extern long ami_make_val(enum sdr_value_type type, uint8_t size, uint8_t *data);
 	int repo_index = SDR_SID_REPO(sid);
 	uint64_t age_ms;
-	int ret;
 	struct sdr_record *rec;
 	long value;
 
@@ -514,15 +513,16 @@ static int get_single_sensor_val(ami_device *dev, int sid,
 	if ((dev->sdr_repo_fetch_ms[repo_index] == 0) ||
 	    (age_ms >= SDR_REPO_CACHE_TTL_MS)) {
 		ami_free_sdr_repo(&dev->sdr_repos[repo_index]);
-		ret = ami_gcq_get_sdr(dev->gcq_ctx, sdr_repo_types[repo_index],
+		(void)ami_gcq_get_sdr(dev->gcq_ctx, sdr_repo_types[repo_index],
 			&dev->sdr_repos[repo_index]);
-		if (ret != 0) {
-			/* SDR fetch failed - sensor not available on this hardware */
-			/* Silently skip - this is expected for optional sensor types */
-			return AMI_STATUS_ERROR;
-		}
+		/* Also after a failure, the next sensors would wait for the timeout again */
 		dev->sdr_repo_fetch_ms[repo_index] = sensor_monotonic_ms();
 	}
+
+	/* SDR fetch failed - sensor not available on this hardware
+	 * Silently skip - this is expected for optional sensor types */
+	if (!dev->sdr_repos[repo_index].records)
+		return AMI_STATUS_ERROR;
 
 	/* Find the sensor record in the refreshed SDR */
 	rec = ami_find_sdr_record(&dev->sdr_repos[repo_index], SDR_SID_ID(sid));

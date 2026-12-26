@@ -519,7 +519,7 @@ void test_happy_ami_sensor_discover(void **state)
 	assert_int_equal(dev.num_total_sensors, 1);
 	delete_sensors(&dev);
 
-	/* Happy path - single power sensor */
+	/* Happy path - single power sensor, the last file is not supported */
 	WRAPPER_ACTION(OK, open);
 	WRAPPER_ACTION(OK, close);
 	WRAPPER_ACTION(OK, read);
@@ -535,6 +535,9 @@ void test_happy_ami_sensor_discover(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
 	/* find_sensor_by_name will fail once */
+	expect_function_call(__wrap_ami_set_last_error);
+	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
+	/* the last file has an attribute which the API does not know */
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
 	assert_int_equal(

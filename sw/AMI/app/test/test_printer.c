@@ -38,7 +38,7 @@ static struct wrapper w_calloc = { REAL, REAL, 0, 0 };
 /*****************************************************************************/
 
 static int populate_values(ami_device *dev, void *values,
-	int n_rows, int n_fields, enum app_out_format fmt, void *data)
+	int *n_rows, int *n_fields, enum app_out_format fmt, void *data)
 {
 	return (int)mock();
 }
@@ -186,15 +186,15 @@ void test_happy_print_hexdump(void **state)
 
 	/* Happy path - odd number of values, 2 groups
 	 * Will print the following:
-	 * <addr> 1 2 <newline>    (3)
-	 * <addr> 3 4 <newline>    (3)
-	 * <addr> 5 6 <newline>    (3)
-	 * <addr> 7 8 <newline>    (3)
-	 * <addr> 9                (1)
+	 * <addr> 1 2 <newline>    (4)
+	 * <addr> 3 4 <newline>    (4)
+	 * <addr> 5 6 <newline>    (4)
+	 * <addr> 7 8 <newline>    (4)
+	 * <addr> 9                (2)
 	 * <newline>               (1)
 	 */
-	expect_function_calls(__wrap_printf, (3 * 4) + 2);
-	print_hexdump(0, values, 9, 2);
+	expect_function_calls(__wrap_printf, (4 * 4) + 3);
+	print_hexdump(0, values, 9, 2, sizeof(uint32_t));
 }
 
 void test_fail_print_hexdump(void **state)
@@ -203,13 +203,13 @@ void test_fail_print_hexdump(void **state)
 	uint32_t values[] = { 0 };
 
 	/* Failure path - invalid `values` argument */
-	print_hexdump(0, NULL, 1, 1);
+	print_hexdump(0, NULL, 1, 1, sizeof(uint32_t));
 
 	/* Failure path - num_values == 0 */
-	print_hexdump(0, values, 0, 1);
+	print_hexdump(0, values, 0, 1, sizeof(uint32_t));
 
 	/* Failure path - num_groups == 0 */
-	print_hexdump(0, values, 1, 0);
+	print_hexdump(0, values, 1, 0, sizeof(uint32_t));
 }
 
 void test_happy_print_table_data(void **state)

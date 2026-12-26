@@ -72,7 +72,8 @@ static void *map_bar0(size_t len)
 	assert_true(bar0 != MAP_FAILED);
 	if (ring && !boot_polls) {
 		start_amc(bar0);
-		start_ring(bar0);
+		if (!ring_polls)
+			start_ring(bar0);
 	}
 	bar0_map = bar0;
 	n_mapped++;
@@ -256,7 +257,16 @@ static void test_amc_starts(void **state)
 		GCQ_ERRORS_INVALID_VERSION);
 	assert_int_equal(n_polls, 4);
 
+	/* the table is there from the start, only the ring is late */
+	boot_polls = 0;
+	ring_polls = 2;
+	n_polls = 0;
+	assert_int_equal(open_card(true, 8 * MIB, PROT_READ | PROT_WRITE),
+		GCQ_ERRORS_INVALID_VERSION);
+	assert_int_equal(n_polls, 2);
+
 	/* the ring does not come */
+	boot_polls = 2;
 	ring_polls = 0;
 	n_polls = 0;
 	assert_int_equal(open_card(true, 8 * MIB, PROT_READ | PROT_WRITE),

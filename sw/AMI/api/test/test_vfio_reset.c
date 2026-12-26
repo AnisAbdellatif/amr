@@ -996,6 +996,17 @@ static void test_strings(void **state)
 	assert_string_equal(buf, "ALVEO V80");
 }
 
+/* The number of a closed file can belong to another one soon */
+static void test_close_legacy(void **state)
+{
+	struct ami_device dev = { .cdev = dup(STDERR_FILENO) };
+
+	assert_int_not_equal(dev.cdev, AMI_INVALID_FD);
+	assert_int_equal(ami_close_cdev(&dev), AMI_STATUS_OK);
+	assert_int_equal(dev.cdev, AMI_INVALID_FD);
+	assert_int_equal(ami_close_cdev(&dev), AMI_STATUS_OK);
+}
+
 /* exported by this library only, no header has it */
 int ami_prog_set_fpt_flags(ami_device *dev, uint8_t boot_device, uint32_t num, uint32_t flags);
 
@@ -1223,6 +1234,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_device_boot_late, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_device_boot_fails, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_strings, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_close_legacy, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_out_of_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_eeprom_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_flash_order, setup, teardown),

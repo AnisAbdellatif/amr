@@ -819,6 +819,8 @@ int ami_open_cdev(ami_device *dev)
  */
 int ami_close_cdev(ami_device *dev)
 {
+	int ret = AMI_LINUX_STATUS_ERROR;
+
 	if (!dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
@@ -838,10 +840,10 @@ int ami_close_cdev(ami_device *dev)
 		return AMI_STATUS_OK;  /* Device already closed */
 
 	/* Handle legacy kernel driver path */
-	if (close(dev->cdev) != AMI_LINUX_STATUS_ERROR)
-		return AMI_STATUS_OK;
+	ret = close(dev->cdev);
+	dev->cdev = AMI_INVALID_FD;  /* also after an error, Linux has closed it */
 
-	return AMI_API_ERROR(AMI_ERROR_EBADF);
+	return (ret != AMI_LINUX_STATUS_ERROR) ? AMI_STATUS_OK : AMI_API_ERROR(AMI_ERROR_EBADF);
 }
 
 /*

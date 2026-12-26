@@ -96,6 +96,7 @@ static bool fail_eeprom;
 static int fail_chunk;         /* writing this chunk fails */
 static uint32_t pdi_pos;       /* position of the PDI in the image */
 static int n_commands;         /* sent to the AMC, without IDENTIFY */
+static int n_fpt_reads;
 static long slept;
 static bool port_awake;        /* the library keeps the port awake */
 static bool port_may_sleep;    /* it did not during a removal or a rescan */
@@ -597,14 +598,19 @@ int ami_gcq_send_identify(gcq_metal_ctx *ctx, uint8_t *major, uint8_t *minor, ui
 int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t type, struct sdr_repo *repo)
 {
 	(void)ctx;
-	(void)type;
-	(void)repo;
-	return -1;
+	if (type != SDR_TYPE_FPT)
+		return -1;
+
+	n_fpt_reads++;
+	repo->fpt.hdr_primary.num_entries = 1;
+	repo->fpt.partitions_primary = calloc(1, sizeof(*repo->fpt.partitions_primary));
+	return 0;
 }
 
 void ami_free_sdr_repo(struct sdr_repo *repo)
 {
-	(void)repo;
+	free(repo->fpt.partitions_primary);
+	repo->fpt.partitions_primary = NULL;
 }
 
 void ami_dev_free_sensors(ami_device *dev)
@@ -1135,6 +1141,46 @@ static void test_flash_order(void **state)
 	ami_dev_delete(&dev);
 }
 
+/* One request for all partitions, but never an old FPT after a write */
+static void test_fpt_cache(void **state)
+{
+	struct ami_fpt_partition part = { 0 };
+	struct ami_fpt_header hdr = { 0 };
+	char image[PATH_MAX] = { 0 };
+	ami_device *dev = find();
+
+	n_fpt_reads = 0;
+	assert_int_equal(ami_prog_get_fpt_header(dev, 0, &hdr), AMI_STATUS_OK);
+	assert_int_equal(hdr.num_entries, 1);
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 0, &part), AMI_STATUS_OK);
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 1, &part), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	assert_int_equal(n_fpt_reads, 1);
+
+	/* too old */
+	dev->fpt_fetch_ms -= SDR_REPO_CACHE_TTL_MS;
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 0, &part), AMI_STATUS_OK);
+	assert_int_equal(n_fpt_reads, 2);
+
+	assert_int_equal(ami_prog_set_fpt_flags(dev, 0, 0, 0), AMI_STATUS_OK);
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 0, &part), AMI_STATUS_OK);
+	assert_int_equal(n_fpt_reads, 3);
+
+	assert_int_equal(ami_prog_copy_partition(dev, 0, 0, 0, 1, NULL), AMI_STATUS_OK);
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 0, &part), AMI_STATUS_OK);
+	assert_int_equal(n_fpt_reads, 4);
+
+	/* also if the write failed */
+	make_file("/run", "image", 256);
+	make_path(image, "/run/image");
+	fail_chunk = 0;
+	assert_int_equal(ami_prog_update_fpt(dev, image, 0, NULL), AMI_STATUS_ERROR);
+	fail_chunk = -1;
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 0, &part), AMI_STATUS_OK);
+	assert_int_equal(n_fpt_reads, 5);
+	ami_dev_delete(&dev);
+}
+
 /* Only a handle that waits for the AMC has a heartbeat, started last */
 static void test_heartbeat(void **state)
 {
@@ -1243,6 +1289,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_out_of_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_eeprom_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_flash_order, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_fpt_cache, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_heartbeat, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_compat, setup, teardown),
 	};

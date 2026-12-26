@@ -388,6 +388,7 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 	if (ami_open_cdev(dev) == AMI_STATUS_OK)
 		ret = do_image_download_gcq(dev, path, boot_device, partition, progress_handler);
 
+	ami_dev_drop_fpt(dev);
 	ami_pci_unlock();
 	return ret;
 }
@@ -423,8 +424,37 @@ static int send_fpt_update(ami_device *dev, struct amc_proxy_cmd_request *req)
 	}
 
 	ami_gcq_free_cid(dev->gcq_ctx, cid);
+	ami_dev_drop_fpt(dev);
 	ami_pci_unlock();
 	return ret;
+}
+
+/**
+ * get_fpt() - Get the FPT, from the AMC if there is no recent copy.
+ * @dev: Device handle, open.
+ *
+ * Return: the FPT, which belongs to the handle, or NULL.
+ */
+static struct sdr_repo *get_fpt(ami_device *dev)
+{
+	if (dev->fpt_cache && ((ami_monotonic_ms() - dev->fpt_fetch_ms) < SDR_REPO_CACHE_TTL_MS))
+		return dev->fpt_cache;
+
+	ami_dev_drop_fpt(dev);
+	dev->fpt_cache = calloc(1, sizeof(*dev->fpt_cache));
+	if (!dev->fpt_cache) {
+		(void)AMI_API_ERROR(AMI_ERROR_ENOMEM);
+		return NULL;
+	}
+
+	if (ami_gcq_get_sdr(dev->gcq_ctx, SDR_TYPE_FPT, dev->fpt_cache) != 0) {
+		ami_dev_drop_fpt(dev);
+		(void)AMI_API_ERROR(AMI_ERROR_EIO);
+		return NULL;
+	}
+
+	dev->fpt_fetch_ms = ami_monotonic_ms();
+	return dev->fpt_cache;
 }
 
 /*****************************************************************************/
@@ -631,6 +661,7 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 		return AMI_STATUS_ERROR;
 
 	ret = ami_gcq_partition_copy(dev->gcq_ctx, src_device, src_part, dest_device, dest_part);
+	ami_dev_drop_fpt(dev);
 	ami_pci_unlock();
 
 	return (ret == 0) ? AMI_STATUS_OK : AMI_API_ERROR(AMI_ERROR_EIO);
@@ -648,26 +679,21 @@ int ami_prog_get_fpt_header(ami_device *dev, uint8_t boot_device,
 	if (ami_dev_open_ready(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR; /* last error is set by ami_dev_open_ready */
 
-	struct sdr_repo fpt_repo = {0};
-	int ret_sdr;
+	struct sdr_repo *fpt_repo = get_fpt(dev);
 
-	/* Fetch FPT SDR from firmware */
-	ret_sdr = ami_gcq_get_sdr(dev->gcq_ctx, SDR_TYPE_FPT, &fpt_repo);
-	if (ret_sdr != 0) {
-		return AMI_API_ERROR(AMI_ERROR_EIO);
-	}
+	if (!fpt_repo)
+		return AMI_STATUS_ERROR; /* last error is set by get_fpt */
 
 	/* Copy the appropriate FPT header */
 	struct fpt_header *src_hdr = (boot_device == AMI_BOOT_DEVICES_PRIMARY) ?
-	                              &fpt_repo.fpt.hdr_primary :
-	                              &fpt_repo.fpt.hdr_secondary;
+	                              &fpt_repo->fpt.hdr_primary :
+	                              &fpt_repo->fpt.hdr_secondary;
 
 	header->version = src_hdr->version;
 	header->hdr_size = src_hdr->header_size;
 	header->entry_size = src_hdr->entry_size;
 	header->num_entries = src_hdr->num_entries;
 
-	ami_free_sdr_repo(&fpt_repo);
 	return AMI_STATUS_OK;
 }
 
@@ -753,27 +779,21 @@ int ami_prog_get_fpt_partition(ami_device *dev, uint8_t boot_device,
 	if (ami_dev_open_ready(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR; /* last error is set by ami_dev_open_ready */
 
-	struct sdr_repo fpt_repo = {0};
-	int ret_sdr;
+	struct sdr_repo *fpt_repo = get_fpt(dev);
 
-	/* Fetch FPT SDR from firmware */
-	ret_sdr = ami_gcq_get_sdr(dev->gcq_ctx, (uint8_t)SDR_TYPE_FPT, &fpt_repo);
-	if (ret_sdr != 0) {
-		return AMI_API_ERROR(AMI_ERROR_EIO);
-	}
+	if (!fpt_repo)
+		return AMI_STATUS_ERROR; /* last error is set by get_fpt */
 
 	/* Get partition entries based on boot device */
 	struct fpt_partition_entry *partitions = (boot_device == AMI_BOOT_DEVICES_PRIMARY) ?
-	                                          fpt_repo.fpt.partitions_primary :
-	                                          fpt_repo.fpt.partitions_secondary;
+	                                          fpt_repo->fpt.partitions_primary :
+	                                          fpt_repo->fpt.partitions_secondary;
 	uint8_t num_entries = (boot_device == AMI_BOOT_DEVICES_PRIMARY) ?
-	                       fpt_repo.fpt.hdr_primary.num_entries :
-	                       fpt_repo.fpt.hdr_secondary.num_entries;
+	                       fpt_repo->fpt.hdr_primary.num_entries :
+	                       fpt_repo->fpt.hdr_secondary.num_entries;
 
-	if (!partitions || num >= num_entries) {
-		ami_free_sdr_repo(&fpt_repo);
+	if (!partitions || num >= num_entries)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
-	}
 
 	/* Copy partition data */
 	partition->type = (enum ami_fpt_type)partitions[num].type;
@@ -783,7 +803,6 @@ int ami_prog_get_fpt_partition(ami_device *dev, uint8_t boot_device,
 	partition->flags = partitions[num].flags;
 	memcpy(&partition->pdi_md5, partitions[num].md5, sizeof(partition->pdi_md5));
 
-	ami_free_sdr_repo(&fpt_repo);
 	return AMI_STATUS_OK;
 }
 

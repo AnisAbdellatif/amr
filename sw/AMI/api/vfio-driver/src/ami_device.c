@@ -72,7 +72,6 @@
 /* Local function declarations                                               */
 /*****************************************************************************/
 
-static uint64_t ami_monotonic_ms(void);
 static void ami_format_logic_uuid(const uint8_t uuid[16], char out[33]);
 static void cache_shared_mem_info(ami_device *dev);
 
@@ -971,6 +970,18 @@ int ami_dev_bringup(const char *bdf, ami_device **dev)
 }
 
 /*
+ * Free the cached FPT.
+ */
+void ami_dev_drop_fpt(ami_device *dev)
+{
+	if (dev->fpt_cache) {
+		ami_free_sdr_repo(dev->fpt_cache);
+		free(dev->fpt_cache);
+		dev->fpt_cache = NULL;
+	}
+}
+
+/*
  * Free device memory.
  */
 void ami_dev_delete(ami_device **dev)
@@ -995,6 +1006,8 @@ void ami_dev_delete(ami_device **dev)
 			free((*dev)->bdinfo_cache);
 			(*dev)->bdinfo_cache = NULL;
 		}
+
+		ami_dev_drop_fpt(*dev);
 
 		/* Cleanup device. */
 		ami_dev_deregister(*dev);
@@ -1598,7 +1611,7 @@ int ami_dev_get_pci_cpulist(ami_device *dev, char buf[AMI_PCI_CPULIST_SIZE])
 /*
  * Monotonic milliseconds (CLOCK_MONOTONIC) for cache-age comparisons.
  */
-static uint64_t ami_monotonic_ms(void)
+uint64_t ami_monotonic_ms(void)
 {
 	struct timespec ts = { 0 };
 

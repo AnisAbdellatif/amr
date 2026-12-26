@@ -37,11 +37,6 @@
 #define SENSOR_STATUS_NAME_NO_DATA		"Data Not Available"
 #define SENSOR_STATUS_NAME_NA			"Not Applicable or Default Value"
 
-/* How long a fetched SDR repo is reused before a GET_SDR refresh. Bounds the
- * staleness of a cached repo so one `sensors` dump issues a single GCQ fetch
- * per repo instead of one per sensor value. */
-#define SDR_REPO_CACHE_TTL_MS	(1000)
-
 /*
  * Repositories to fetch, in the order of dev->sdr_repos. These are the AMI proxy
  * values, the firmware translates them to its own (0xC1, 0xC2...).
@@ -52,7 +47,6 @@ static const uint8_t sdr_repo_types[] = {
 	AMC_PROXY_CMD_SENSOR_REPO_CURRENT,
 	AMC_PROXY_CMD_SENSOR_REPO_POWER,
 	AMC_PROXY_CMD_SENSOR_REPO_TOTAL_POWER,
-	AMC_PROXY_CMD_SENSOR_REPO_FPT,
 };
 #define NUM_SDR_REPOS	((int)(sizeof(sdr_repo_types) / sizeof(sdr_repo_types[0])))
 

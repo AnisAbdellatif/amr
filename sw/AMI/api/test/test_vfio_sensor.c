@@ -139,6 +139,7 @@ static void test_discover_twice(void **state)
 	n_allocs = 0;
 	assert_int_equal(ami_sensor_discover(&dev), AMI_STATUS_OK);
 	assert_int_equal(dev.num_sensors, 1);
+	assert_int_equal(n_requests[AMC_PROXY_CMD_SENSOR_REPO_FPT], 0);
 	n_first = n_allocs;
 
 	assert_int_equal(ami_sensor_discover(&dev), AMI_STATUS_OK);

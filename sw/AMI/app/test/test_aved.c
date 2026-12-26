@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <cmocka.h>
 
 /* App includes */
@@ -18,10 +19,15 @@
 #include "commands.h"
 
 #define MD5	"000102030405060708090a0b0c0d0e0f"
+#define OLD_UUID	"0123456789abcdef0123456789abcdef"
+#define NEW_UUID	"9cab19bd8c009bef79b1e825f9aa2d7f"
 
 static const char *card_base = "amr";
 static int n_open = 0;
 static int n_prog = 0;
+static const char *running = NULL;  /* UUID of the running image, NULL if it cannot be read */
+static const char *booted = NULL;   /* the same after a boot */
+static bool fail_boot = false;
 
 static struct app_option options[] = {
 	{ .val = 'i' },  /* depends on the command */
@@ -82,7 +88,24 @@ int ami_dev_get_pci_bdf(ami_device *dev, uint16_t *bdf)
 
 int ami_dev_read_uuid(ami_device *dev, char buf[AMI_LOGIC_UUID_SIZE])
 {
-	return AMI_STATUS_ERROR;
+	if (!running)
+		return AMI_STATUS_ERROR;
+
+	strcpy(buf, running);
+	return AMI_STATUS_OK;
+}
+
+int ami_prog_download_pdi(ami_device *dev, const char *path, uint8_t boot_device,
+	uint32_t partition, ami_event_handler progress_handler)
+{
+	return AMI_STATUS_OK;
+}
+
+int ami_prog_device_boot(ami_device **dev, uint32_t partition)
+{
+	assert_int_equal(partition, 0);
+	running = booted;
+	return fail_boot ? AMI_STATUS_ERROR : AMI_STATUS_OK;
 }
 
 int ami_prog_get_fpt_partition(ami_device *dev, uint8_t boot_device,
@@ -165,6 +188,58 @@ static void test_unsupported_commands(void **state)
 	}
 }
 
+/* Program a boot image and boot it; the card runs `uuid` then. */
+static int program(const char *uuid)
+{
+	running = OLD_UUID;
+	booted = uuid;
+	return cmd_cfgmem_program.callback(options, 0, NULL);
+}
+
+/* It is only a success if the card runs the new image after the reset. */
+static void test_program_checks_image(void **state)
+{
+	const uint32_t header[5] = { 0, 0, 0, 0, 0xAA995566 };
+	char dir[] = "/tmp/test_aved_XXXXXX";
+	char pdi[PATH_MAX] = { 0 };
+	char json[PATH_MAX] = { 0 };
+	FILE *fp = NULL;
+
+	assert_non_null(mkdtemp(dir));
+	snprintf(pdi, sizeof(pdi), "%s/design.pdi", dir);
+	snprintf(json, sizeof(json), "%s/version.json", dir);
+	fp = fopen(pdi, "w");
+	assert_non_null(fp);
+	assert_int_equal(fwrite(header, sizeof(header), 1, fp), 1);
+	fclose(fp);
+
+	options[0].arg = pdi;
+	options[3].arg = "0";
+
+	/* it is not known what the image should show */
+	assert_int_equal(program(OLD_UUID), EXIT_SUCCESS);
+
+	fp = fopen(json, "w");
+	assert_non_null(fp);
+	fputs("{\"design\": {\"logic_uuid\": \"" NEW_UUID "\"}}", fp);
+	fclose(fp);
+
+	assert_int_equal(program(NEW_UUID), EXIT_SUCCESS);
+	assert_int_equal(program(OLD_UUID), EXIT_FAILURE);
+	assert_int_equal(program(NULL), EXIT_FAILURE);
+
+	fail_boot = true;
+	assert_int_equal(program(NEW_UUID), EXIT_FAILURE);
+	fail_boot = false;
+
+	assert_int_equal(n_open, 0);
+	options[3].arg = "1";
+	running = NULL;
+	unlink(json);
+	unlink(pdi);
+	rmdir(dir);
+}
+
 static void check_row(char **row, const char *size, const char *md5,
 	const char *load, const char *status)
 {
@@ -234,6 +309,7 @@ int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_unsupported_commands),
+		cmocka_unit_test(test_program_checks_image),
 		cmocka_unit_test(test_partition_table),
 		cmocka_unit_test(test_partition_json),
 	};

@@ -28,6 +28,9 @@
 #define APP_ERROR(s)	fprintf(stderr, "Error: %s\r\n", s)
 #define APP_WARN(s)		fprintf(stderr, "Warning: %s\r\n", s)
 
+/* After a reset that failed */
+#define APP_COLD_REBOOT	"if the card is missing or not READY now, cold reboot the machine"
+
 #define PROFILE_DEFAULT     (0xFFFF)
 #define PROFILE_V80         (1 << 0)
 #define PROFILE_RAVE        (1 << 1)

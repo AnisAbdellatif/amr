@@ -27,7 +27,12 @@ On an AVED card:
   `ami_prog_set_fpt_partition()`, `ami_prog_pdi()`, `ami_prog_pdi_apu()` and `ami_prog_pdi_rpu()` fail with `ENOTSUP`.
 * `cfgmem_info` shows `N/A` (JSON: `null`) for the MD5 sum, the size of the PDI, the power-up load and the status.
 * `device_boot` selects the partition and then does a hot reset, and `reload` leaves the other functions of the card alone.
+* `cfgmem_program` and `cfgmem_copy` wait 10 s after the last write, because a reset right after it has left a card
+  without an image it could boot.
 * The VFIO build of the API (`DRIVER_PROFILE=userspace`) does not support the card. Use the kernel driver.
+
+On both kinds of cards, `cfgmem_program` without `-q` boots the new image and then compares the logic UUID of the card
+with the one in the `version.json` next to the image. If they differ, it ends with an error.
 
 **NOTE:** The support for both kinds of cards in one build has only been tested without a card so far.
 

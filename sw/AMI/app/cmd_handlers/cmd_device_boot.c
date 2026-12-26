@@ -157,7 +157,8 @@ static int do_cmd_device_boot(struct app_option *options, int num_args, char **a
 			partition_number, partition_number
 		);
 	} else {
-		APP_API_ERROR("could not select partition");
+		APP_API_ERROR("could not boot into the partition");
+		APP_WARN(APP_COLD_REBOOT);
 	}
 
 	ami_dev_delete(&dev);

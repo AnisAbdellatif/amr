@@ -184,6 +184,7 @@ add_executable(test_aved
 	test_aved.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_cfgmem_flags_rd.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_cfgmem_flags_wr.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_cfgmem_program.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_pdi_program.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../apputils.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../json.c

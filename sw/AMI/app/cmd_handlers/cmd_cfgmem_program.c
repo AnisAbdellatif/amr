@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
 #include <getopt.h>
 #include <unistd.h>
 
@@ -53,6 +54,19 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
  * Return: None.
  */
 static void progress_handler(enum ami_event_status status, uint64_t ctr, void *data);
+
+/**
+ * boot_image() - Boot into the partition that was programmed.
+ * @dev: Pointer to device handle.
+ * @partition: Partition number.
+ * @uuid: Logic UUID of the image, NULL if it is not known.
+ *
+ * A card can come back from the reset with another image than the new one, so
+ * compare the UUIDs.
+ *
+ * Return: EXIT_SUCCESS or EXIT_FAILURE
+ */
+static int boot_image(ami_device **dev, uint32_t partition, const char *uuid);
 
 /*****************************************************************************/
 /* Global variables                                                          */
@@ -126,6 +140,38 @@ static void progress_handler(enum ami_event_status status, uint64_t ctr, void *d
 		'.',
 		prog->reserved
 	);
+}
+
+/*
+ * Boot into the partition that was programmed.
+ */
+static int boot_image(ami_device **dev, uint32_t partition, const char *uuid)
+{
+	char running[AMI_LOGIC_UUID_SIZE] = { 0 };
+
+	if (ami_prog_device_boot(dev, partition) != AMI_STATUS_OK) {
+		APP_API_ERROR("could not boot into the partition");
+		APP_WARN(APP_COLD_REBOOT);
+		return EXIT_FAILURE;
+	}
+
+	if (!uuid) {
+		APP_WARN("no UUID in a version.json next to the image, cannot check what the card runs");
+		return EXIT_SUCCESS;
+	}
+
+	if (ami_dev_read_uuid(*dev, running) != AMI_STATUS_OK) {
+		APP_API_ERROR("could not check what the card runs");
+		return EXIT_FAILURE;
+	}
+
+	if (strcasecmp(running, uuid) != 0) {
+		APP_ERROR("the card does not run the new image, cold reboot the machine");
+		fprintf(stderr, "Running  | %s\r\nExpected | %s\r\n", running, uuid);
+		return EXIT_FAILURE;
+	}
+
+	return EXIT_SUCCESS;
 }
 
 /**
@@ -307,9 +353,10 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 				printf("Will do a hot reset to boot into partition %d. This may take a minute...\r\n",
 				       partition_number);
 
-				if (ami_prog_device_boot(&dev, partition_number) == AMI_STATUS_OK) {
-					ret = EXIT_SUCCESS;
+				ret = boot_image(&dev, partition_number,
+					(found_new_uuid == EXIT_SUCCESS) ? new_uuid : NULL);
 
+				if (ret == EXIT_SUCCESS)
 					printf(
 						"\r\nOK. Image has been programmed successfully.\r\n"
 						"***********************************************\r\n"
@@ -317,9 +364,6 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 						"***********************************************\r\n",
 						partition_number
 					);
-				} else {
-					APP_API_ERROR("could not select boot partition");
-				}
 			} else {
 				ret = EXIT_SUCCESS;
 

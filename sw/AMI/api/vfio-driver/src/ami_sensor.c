@@ -37,11 +37,6 @@
 #define SENSOR_STATUS_NAME_NO_DATA		"Data Not Available"
 #define SENSOR_STATUS_NAME_NA			"Not Applicable or Default Value"
 
-/* How long a fetched SDR repo is reused before a GET_SDR refresh. Bounds the
- * staleness of a cached repo so one `sensors` dump issues a single GCQ fetch
- * per repo instead of one per sensor value. */
-#define SDR_REPO_CACHE_TTL_MS	(1000)
-
 /*
  * Repositories to fetch, in the order of dev->sdr_repos. These are the AMI proxy
  * values, the firmware translates them to its own (0xC1, 0xC2...).
@@ -52,7 +47,6 @@ static const uint8_t sdr_repo_types[] = {
 	AMC_PROXY_CMD_SENSOR_REPO_CURRENT,
 	AMC_PROXY_CMD_SENSOR_REPO_POWER,
 	AMC_PROXY_CMD_SENSOR_REPO_TOTAL_POWER,
-	AMC_PROXY_CMD_SENSOR_REPO_FPT,
 };
 #define NUM_SDR_REPOS	((int)(sizeof(sdr_repo_types) / sizeof(sdr_repo_types[0])))
 
@@ -444,6 +438,31 @@ static int read_sensor_attr(struct ami_sensor_attr *attr)
 }
 
 /*
+ * Free the list of sensors.
+ */
+void ami_dev_free_sensors(ami_device *dev)
+{
+	struct ami_sensor *sensor = dev->sensors;
+
+	while (sensor) {
+		struct ami_sensor *next = sensor->next;
+
+		free(sensor->sensor_data->temp);
+		free(sensor->sensor_data->power);
+		free(sensor->sensor_data->current);
+		free(sensor->sensor_data->voltage);
+		free(sensor->sensor_data);
+		free(sensor);
+		sensor = next;
+	}
+
+	dev->num_sensors = 0;
+	dev->num_total_sensors = 0;
+	dev->sensors = NULL;
+	dev->last_sensor = NULL;
+}
+
+/*
  * Monotonic milliseconds (CLOCK_MONOTONIC) for SDR cache-age comparisons.
  */
 static uint64_t sensor_monotonic_ms(void)
@@ -464,7 +483,6 @@ static int get_single_sensor_val(ami_device *dev, int sid,
 	extern long ami_make_val(enum sdr_value_type type, uint8_t size, uint8_t *data);
 	int repo_index = SDR_SID_REPO(sid);
 	uint64_t age_ms;
-	int ret;
 	struct sdr_record *rec;
 	long value;
 
@@ -489,15 +507,16 @@ static int get_single_sensor_val(ami_device *dev, int sid,
 	if ((dev->sdr_repo_fetch_ms[repo_index] == 0) ||
 	    (age_ms >= SDR_REPO_CACHE_TTL_MS)) {
 		ami_free_sdr_repo(&dev->sdr_repos[repo_index]);
-		ret = ami_gcq_get_sdr(dev->gcq_ctx, sdr_repo_types[repo_index],
+		(void)ami_gcq_get_sdr(dev->gcq_ctx, sdr_repo_types[repo_index],
 			&dev->sdr_repos[repo_index]);
-		if (ret != 0) {
-			/* SDR fetch failed - sensor not available on this hardware */
-			/* Silently skip - this is expected for optional sensor types */
-			return AMI_STATUS_ERROR;
-		}
+		/* Also after a failure, the next sensors would wait for the timeout again */
 		dev->sdr_repo_fetch_ms[repo_index] = sensor_monotonic_ms();
 	}
+
+	/* SDR fetch failed - sensor not available on this hardware
+	 * Silently skip - this is expected for optional sensor types */
+	if (!dev->sdr_repos[repo_index].records)
+		return AMI_STATUS_ERROR;
 
 	/* Find the sensor record in the refreshed SDR */
 	rec = ami_find_sdr_record(&dev->sdr_repos[repo_index], SDR_SID_ID(sid));
@@ -534,8 +553,6 @@ static int get_single_sensor_val(ami_device *dev, int sid,
 	 * This matches kernel driver behavior where fresh GCQ reads show asterisk */
 	*fresh = false;
 	return AMI_STATUS_OK;
-
-	return ret;
 }
 
 /*
@@ -1075,19 +1092,25 @@ int ami_sensor_discover(ami_device *dev)
 				sdata->status.type = AMI_SENSOR_ATTR_STATUS;
 				sdata->status.valid = true;
 
-				/* Add to appropriate type in sensor_internal */
+				/*
+				 * Add to appropriate type in sensor_internal. The last one of
+				 * the same name and type counts, so the total replaces a power
+				 * sensor.
+				 */
 				switch (ami_type) {
 					case AMI_SENSOR_TYPE_TEMP:
+						free(sensor->sensor_data->temp);
 						sensor->sensor_data->temp = sdata;
 						break;
 					case AMI_SENSOR_TYPE_VOLTAGE:
+						free(sensor->sensor_data->voltage);
 						sensor->sensor_data->voltage = sdata;
 						break;
 					case AMI_SENSOR_TYPE_CURRENT:
+						free(sensor->sensor_data->current);
 						sensor->sensor_data->current = sdata;
 						break;
 					case AMI_SENSOR_TYPE_POWER:
-						/* The total replaces a power sensor of the same name. */
 						free(sensor->sensor_data->power);
 						sensor->sensor_data->power = sdata;
 						break;
@@ -1098,10 +1121,10 @@ int ami_sensor_discover(ami_device *dev)
 			}
 		}
 
+		ami_dev_free_sensors(dev);
 		dev->sensors = sensor_list;
 		dev->num_sensors = unique_sensors;
 		dev->num_total_sensors = total_measurements;
-		dev->last_sensor = NULL; /* invalidate cache - list rebuilt above */
 
 		if (unique_sensors == 0) {
 			fprintf(stderr,

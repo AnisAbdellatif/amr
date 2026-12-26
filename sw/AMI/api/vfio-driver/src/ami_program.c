@@ -112,6 +112,31 @@ close:
 	return ret;
 }
 
+/*
+ * True if a reply to a chunk means that it is in the flash and verified, or
+ * loaded. The firmware does so since 3.1, others may reply earlier.
+ */
+static bool replies_when_done(ami_device *dev)
+{
+	return ami_dev_is_amc_responsive(dev) &&
+		((dev->amc_ver_major > 3) ||
+		 ((dev->amc_ver_major == 3) && (dev->amc_ver_minor >= 1)));
+}
+
+/*
+ * Let the AMC finish what it was asked for and drop old replies. This always
+ * takes @msec with @settle, for an AMC that may reply before it is done.
+ */
+static void settle_gcq(ami_device *dev, bool settle, uint32_t msec)
+{
+	if (settle)
+		ami_msleep(msec);
+	else
+		(void)gcq_userspace_wait_idle(dev->gcq_ctx, msec);
+
+	ami_gcq_collect_replies(dev->gcq_ctx);
+}
+
 /**
  * do_image_download_vfio() - Perform image download via VFIO/GCQ (chunked transfer)
  * @dev: Device handle.
@@ -158,6 +183,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 	uint32_t chunk_num;
 	uint32_t bytes_sent = 0;
 	bool rewrite_boot_tag = false;
+	bool settle = false;
 
 	#define INVALID_BOOT_TAG       0xFFFFFFFF
 	#define BOOT_TAG_CHUNK          0
@@ -168,12 +194,14 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 	if (!dev->gcq_ctx)
 		return AMI_STATUS_ERROR;
 
+	/* This may send IDENTIFY, which starts the heartbeats again */
+	settle = !replies_when_done(dev);
+
 	/* Pause heartbeats — 4-slot CQ must not see HB completions mid-chunk */
 	gcq_userspace_pause_heartbeat(dev->gcq_ctx, true);
 
 	/* Brief settle after GCQ open (IDENTIFY optional; rcode 3 is non-fatal on some builds) */
-	usleep(200000);
-	ami_gcq_collect_replies(dev->gcq_ctx);
+	settle_gcq(dev, settle, 200);
 
 	/* Read entire file */
 	if (read_file(path, &img_data, &img_size) != AMI_STATUS_OK) {
@@ -234,6 +262,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 			partition,
 			pdi_md5,
 			img_size,
+			settle,
 			NULL,
 			NULL
 		);
@@ -276,6 +305,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 				partition,
 				pdi_md5,
 				img_size,
+				settle,
 				progress_handler,
 				progress_handler ? &progress : NULL
 			) :
@@ -290,6 +320,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 				partition,
 				pdi_md5,
 				img_size,
+				settle,
 				progress_handler,
 				progress_handler ? &progress : NULL
 			);
@@ -323,6 +354,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 			partition,
 			pdi_md5,
 			img_size,
+			settle,
 			progress_handler,
 			progress_handler ? &progress : NULL
 		);
@@ -342,8 +374,7 @@ cleanup:
 		gcq_userspace_pause_heartbeat(dev->gcq_ctx, false);
 
 		/* Aggressive cleanup after flash to ensure clean state for subsequent BOOT_SEL */
-		ami_msleep(100);  /* Let AMC finish flash write operations */
-		ami_gcq_collect_replies(dev->gcq_ctx);
+		settle_gcq(dev, settle, 100);
 
 		fprintf(stderr, "[FLASH] Cleanup complete - GCQ state reset\n");
 	}
@@ -385,9 +416,13 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 	ami_close_cdev(dev);
 
 	/* last error is set by ami_open_cdev */
-	if (ami_open_cdev(dev) == AMI_STATUS_OK)
+	if (ami_open_cdev(dev) == AMI_STATUS_OK) {
+		dev->flashing = true;
 		ret = do_image_download_gcq(dev, path, boot_device, partition, progress_handler);
+		dev->flashing = false;
+	}
 
+	ami_dev_drop_fpt(dev);
 	ami_pci_unlock();
 	return ret;
 }
@@ -423,8 +458,37 @@ static int send_fpt_update(ami_device *dev, struct amc_proxy_cmd_request *req)
 	}
 
 	ami_gcq_free_cid(dev->gcq_ctx, cid);
+	ami_dev_drop_fpt(dev);
 	ami_pci_unlock();
 	return ret;
+}
+
+/**
+ * get_fpt() - Get the FPT, from the AMC if there is no recent copy.
+ * @dev: Device handle, open.
+ *
+ * Return: the FPT, which belongs to the handle, or NULL.
+ */
+static struct sdr_repo *get_fpt(ami_device *dev)
+{
+	if (dev->fpt_cache && ((ami_monotonic_ms() - dev->fpt_fetch_ms) < SDR_REPO_CACHE_TTL_MS))
+		return dev->fpt_cache;
+
+	ami_dev_drop_fpt(dev);
+	dev->fpt_cache = calloc(1, sizeof(*dev->fpt_cache));
+	if (!dev->fpt_cache) {
+		(void)AMI_API_ERROR(AMI_ERROR_ENOMEM);
+		return NULL;
+	}
+
+	if (ami_gcq_get_sdr(dev->gcq_ctx, SDR_TYPE_FPT, dev->fpt_cache) != 0) {
+		ami_dev_drop_fpt(dev);
+		(void)AMI_API_ERROR(AMI_ERROR_EIO);
+		return NULL;
+	}
+
+	dev->fpt_fetch_ms = ami_monotonic_ms();
+	return dev->fpt_cache;
 }
 
 /*****************************************************************************/
@@ -480,11 +544,12 @@ int ami_prog_update_fpt(ami_device *dev, const char *path, uint8_t boot_device,
  *   5. Rescan the PCI bus and bind the PFs to vfio-pci again
  *   6. Re-acquire the device handle, which waits for the AMC
  *
- * If the card is not back and READY then, start again at step 3.
+ * If the card is not back and READY then, bind and open it once more after a
+ * while. If that fails too, start again at step 3.
  */
 #define POR_AMC_DELAY_MS		(1200)   /* Wait after BOOT_SEL before recovery */
 #define POR_OSPI_WAIT_MS		(30000)  /* Wait for OSPI boot and firmware init */
-#define POR_POST_RESCAN_MS		(5000)   /* Wait after PCI rescan */
+#define POR_POST_RESCAN_MS		(5000)   /* Wait before the second try to open */
 #define POR_REACQUIRE_RETRY_COUNT	(3)
 #define POR_REACQUIRE_RETRY_DELAY_MS	(2000)
 
@@ -521,8 +586,7 @@ static int device_boot(struct ami_device **dev, uint32_t partition)
 	}
 
 	/* Drop any orphaned responses from the PDI download before BOOT_SEL */
-	ami_msleep(100);
-	ami_gcq_collect_replies((*dev)->gcq_ctx);
+	settle_gcq(*dev, !replies_when_done(*dev), 100);
 
 	if (ami_gcq_device_boot((*dev)->gcq_ctx, partition) != 0)
 		return AMI_API_ERROR(AMI_ERROR_EIO);
@@ -558,19 +622,27 @@ static int device_boot(struct ami_device **dev, uint32_t partition)
 		if (step != AMI_STATUS_OK)
 			break;
 
-		ami_msleep(POR_POST_RESCAN_MS);
+		for (int try = 0; try < 2; try++) {
+			if (try > 0) {
+				ami_dev_delete(dev);
+				ami_msleep(POR_POST_RESCAN_MS);
+			}
 
-		/*
-		 * The other functions may differ, this can be another image. If one
-		 * that is there cannot be bound, opening the device shows whether
-		 * that matters.
-		 */
-		for (int i = 0; i < n_funcs; i++) {
-			if (bound[i] && ami_pci_present(&funcs[i]))
-				ami_dev_bind_vfio(&funcs[i]);
+			/*
+			 * The other functions may differ, this can be another image. If
+			 * one that is there cannot be bound, opening the device shows
+			 * whether that matters.
+			 */
+			for (int i = 0; i < n_funcs; i++) {
+				if (bound[i] && ami_pci_present(&funcs[i]))
+					ami_dev_bind_vfio(&funcs[i]);
+			}
+
+			step = ami_dev_reopen(dev, &addr, true);
+
+			if (step == AMI_STATUS_OK)
+				break;
 		}
-
-		step = ami_dev_reopen(dev, &addr, true);
 
 		if ((step == AMI_STATUS_OK) && (removed == AMI_STATUS_OK))
 			return AMI_STATUS_OK;
@@ -631,6 +703,7 @@ int ami_prog_copy_partition(ami_device *dev, uint32_t src_device, uint32_t src_p
 		return AMI_STATUS_ERROR;
 
 	ret = ami_gcq_partition_copy(dev->gcq_ctx, src_device, src_part, dest_device, dest_part);
+	ami_dev_drop_fpt(dev);
 	ami_pci_unlock();
 
 	return (ret == 0) ? AMI_STATUS_OK : AMI_API_ERROR(AMI_ERROR_EIO);
@@ -648,26 +721,21 @@ int ami_prog_get_fpt_header(ami_device *dev, uint8_t boot_device,
 	if (ami_dev_open_ready(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR; /* last error is set by ami_dev_open_ready */
 
-	struct sdr_repo fpt_repo = {0};
-	int ret_sdr;
+	struct sdr_repo *fpt_repo = get_fpt(dev);
 
-	/* Fetch FPT SDR from firmware */
-	ret_sdr = ami_gcq_get_sdr(dev->gcq_ctx, SDR_TYPE_FPT, &fpt_repo);
-	if (ret_sdr != 0) {
-		return AMI_API_ERROR(AMI_ERROR_EIO);
-	}
+	if (!fpt_repo)
+		return AMI_STATUS_ERROR; /* last error is set by get_fpt */
 
 	/* Copy the appropriate FPT header */
 	struct fpt_header *src_hdr = (boot_device == AMI_BOOT_DEVICES_PRIMARY) ?
-	                              &fpt_repo.fpt.hdr_primary :
-	                              &fpt_repo.fpt.hdr_secondary;
+	                              &fpt_repo->fpt.hdr_primary :
+	                              &fpt_repo->fpt.hdr_secondary;
 
 	header->version = src_hdr->version;
 	header->hdr_size = src_hdr->header_size;
 	header->entry_size = src_hdr->entry_size;
 	header->num_entries = src_hdr->num_entries;
 
-	ami_free_sdr_repo(&fpt_repo);
 	return AMI_STATUS_OK;
 }
 
@@ -753,27 +821,21 @@ int ami_prog_get_fpt_partition(ami_device *dev, uint8_t boot_device,
 	if (ami_dev_open_ready(dev) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR; /* last error is set by ami_dev_open_ready */
 
-	struct sdr_repo fpt_repo = {0};
-	int ret_sdr;
+	struct sdr_repo *fpt_repo = get_fpt(dev);
 
-	/* Fetch FPT SDR from firmware */
-	ret_sdr = ami_gcq_get_sdr(dev->gcq_ctx, (uint8_t)SDR_TYPE_FPT, &fpt_repo);
-	if (ret_sdr != 0) {
-		return AMI_API_ERROR(AMI_ERROR_EIO);
-	}
+	if (!fpt_repo)
+		return AMI_STATUS_ERROR; /* last error is set by get_fpt */
 
 	/* Get partition entries based on boot device */
 	struct fpt_partition_entry *partitions = (boot_device == AMI_BOOT_DEVICES_PRIMARY) ?
-	                                          fpt_repo.fpt.partitions_primary :
-	                                          fpt_repo.fpt.partitions_secondary;
+	                                          fpt_repo->fpt.partitions_primary :
+	                                          fpt_repo->fpt.partitions_secondary;
 	uint8_t num_entries = (boot_device == AMI_BOOT_DEVICES_PRIMARY) ?
-	                       fpt_repo.fpt.hdr_primary.num_entries :
-	                       fpt_repo.fpt.hdr_secondary.num_entries;
+	                       fpt_repo->fpt.hdr_primary.num_entries :
+	                       fpt_repo->fpt.hdr_secondary.num_entries;
 
-	if (!partitions || num >= num_entries) {
-		ami_free_sdr_repo(&fpt_repo);
+	if (!partitions || num >= num_entries)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
-	}
 
 	/* Copy partition data */
 	partition->type = (enum ami_fpt_type)partitions[num].type;
@@ -783,7 +845,6 @@ int ami_prog_get_fpt_partition(ami_device *dev, uint8_t boot_device,
 	partition->flags = partitions[num].flags;
 	memcpy(&partition->pdi_md5, partitions[num].md5, sizeof(partition->pdi_md5));
 
-	ami_free_sdr_repo(&fpt_repo);
 	return AMI_STATUS_OK;
 }
 

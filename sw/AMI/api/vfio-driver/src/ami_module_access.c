@@ -36,7 +36,7 @@ int ami_module_read(ami_device *dev, uint8_t device_id, uint8_t page,
 		return AMI_STATUS_ERROR;
 
 	ret = ami_gcq_module_read(dev->gcq_ctx, device_id, page, offset, num, val);
-	return (ret == 0) ? AMI_STATUS_OK : AMI_STATUS_ERROR;
+	return (ret == 0) ? AMI_STATUS_OK : AMI_API_ERROR(AMI_ERROR_EIO);
 }
 
 /*
@@ -54,5 +54,5 @@ int ami_module_write(ami_device *dev, uint8_t device_id, uint8_t page,
 		return AMI_STATUS_ERROR;
 
 	ret = ami_gcq_module_write(dev->gcq_ctx, device_id, page, offset, num, val);
-	return (ret == 0) ? AMI_STATUS_OK : AMI_STATUS_ERROR;
+	return (ret == 0) ? AMI_STATUS_OK : AMI_API_ERROR(AMI_ERROR_EIO);
 }

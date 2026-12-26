@@ -21,7 +21,6 @@
 #include <time.h>
 #include <unistd.h>
 #include <pthread.h>
-#include <sys/mman.h>
 
 /* RAM of the AMC for PDIs, it is not part of the shared memory */
 #define AMC_PDI_BUFFER_SIZE     (96 * 1024 * 1024)
@@ -200,7 +199,7 @@ int ami_gcq_wait_response(gcq_metal_ctx *ctx, uint16_t expected_cid,
         if (elapsed_ms >= timeout_ms)
             return -1;
 
-        usleep(100);  /* Poll every 100us instead of 1ms for faster response */
+        usleep(1000);  /* Every poll is a PCIe read, a reply takes milliseconds */
     }
 }
 
@@ -334,8 +333,7 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
         return -1;
     }
 
-    /* Allocate response buffer (64KB) */
-    #define SDR_RESP_LEN (64 * 1024)
+    /* Allocate response buffer */
     sdr_buffer = (uint8_t *)malloc(SDR_RESP_LEN);
     if (!sdr_buffer) {
         fprintf(stderr, "[GET_SDR] ERROR: Failed to allocate SDR buffer\n");
@@ -411,7 +409,7 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
      * So we read from: BAR0 + AMC_SHARED_MEM_OFFSET + 0x32D4
      * Must use volatile reads like memcpy_fromio() to get fresh data!
      */
-    volatile uint8_t *src = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + response_offset,
+    volatile uint32_t *src = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + response_offset,
                                                   SDR_RESP_LEN);
     if (!src) {
         fprintf(stderr, "[GET_SDR] ERROR: Cannot get BAR0 pointer\n");
@@ -420,12 +418,12 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
         return -1;
     }
 
-    /* Use volatile reads to bypass cache
+    /* Use volatile reads to bypass cache, 32 bits each as every read is a PCIe round trip
      * Read from the SAME offset we told firmware to write to
      */
     __sync_synchronize();
-    for (int i = 0; i < SDR_RESP_LEN; i++) {
-        sdr_buffer[i] = src[i];
+    for (size_t i = 0; i < SDR_RESP_LEN / sizeof(*src); i++) {
+        ((uint32_t *)sdr_buffer)[i] = src[i];
     }
     __sync_synchronize();
 
@@ -784,6 +782,7 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
                                      uint32_t partition,
                                      const uint8_t *pdi_md5,
                                      uint32_t total_pdi_size,
+                                     bool settle,
                                      ami_event_handler progress_cb,
                                      void *cb_data)
 {
@@ -823,8 +822,8 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
      * CRITICAL: Use offset 0 for 6MB chunks (fits in 8MB buffer).
      * We write to: bar0 + AMC_SHARED_MEM_OFFSET + data_buffer_start
      * Firmware reads from: shared_mem_base + data_buffer_start
-     * All chunks overwrite the same buffer, so firmware MUST copy to DDR
-     * before next chunk arrives (hence all the wait_idle delays).
+     * All chunks overwrite the same buffer, so firmware MUST be done with one
+     * before the next one arrives (see @settle).
      */
     data_offset = data_buffer_start;
 
@@ -852,7 +851,6 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
         if (xfer_len > chunk_len)
             memset((uint8_t *)dest + chunk_len, 0, xfer_len - chunk_len);
         __sync_synchronize();
-        msync(dest, xfer_len, MS_SYNC);
     }
 
     cid = ami_gcq_allocate_cid(ctx);
@@ -960,25 +958,23 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
     }
 
     /*
-     * Pace APC work — legacy kernel driver blocked inside one ioctl per chunk.
-     * Live-load must let in_band run iAPC_PdiProgram before the next chunk.
-     *
-     * CRITICAL: All these delays are necessary for reliability. Each chunk writes
-     * to the SAME 8MB buffer (start=0x32D4), so firmware MUST finish copying chunk N
-     * to DDR before we send chunk N+1, or we get data corruption and boot failures.
+     * CRITICAL: Each chunk is written to the SAME 8MB buffer (start=0x32D4). If the
+     * AMC may reply before it is done with chunk N, only these delays keep chunk N+1
+     * from corrupting it. The image itself needs a moment to start after a live-load.
      */
     if (is_live_load) {
         (void)gcq_userspace_wait_idle(ctx, 120000);
         if (is_last_chunk)
             usleep(1000000);
-        else
+        else if (settle)
             usleep(200000);
-    } else if (chunk_num == 0) {
-        usleep(250000);
-    } else if (chunk_num >= 10 || chunk_len != req.pdi_payload.size) {
-        usleep(300000);  /* tail chunk / late OSPI */
-    } else {
-        usleep(150000);
+    } else if (settle) {
+        if (chunk_num == 0)
+            usleep(250000);
+        else if (chunk_num >= 10 || chunk_len != req.pdi_payload.size)
+            usleep(300000);  /* tail chunk / late OSPI */
+        else
+            usleep(150000);
     }
 
     (void)gcq_userspace_wait_idle(ctx, 60000);
@@ -1010,13 +1006,14 @@ int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx,
                                 uint32_t partition,
                                 const uint8_t *pdi_md5,
                                 uint32_t total_pdi_size,
+                                bool settle,
                                 ami_event_handler progress_cb,
                                 void *cb_data)
 {
     return ami_gcq_pdi_chunk_common(ctx, AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD,
                                     chunk_data, chunk_len, chunk_num, chunk_size_kb,
                                     is_last_chunk, boot_device, partition,
-                                    pdi_md5, total_pdi_size, progress_cb, cb_data);
+                                    pdi_md5, total_pdi_size, settle, progress_cb, cb_data);
 }
 
 /**
@@ -1035,6 +1032,7 @@ int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx,
                                uint32_t partition,
                                const uint8_t *pdi_md5,
                                uint32_t total_pdi_size,
+                               bool settle,
                                ami_event_handler progress_cb,
                                void *cb_data)
 {
@@ -1046,7 +1044,7 @@ int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx,
     return ami_gcq_pdi_chunk_common(ctx, AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD,
                                     chunk_data, chunk_len, chunk_num, chunk_size_kb,
                                     is_last_chunk, boot_device, partition,
-                                    pdi_md5, total_pdi_size, progress_cb, cb_data);
+                                    pdi_md5, total_pdi_size, settle, progress_cb, cb_data);
 }
 
 /**

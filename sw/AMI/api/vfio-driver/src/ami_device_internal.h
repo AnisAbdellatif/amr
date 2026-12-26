@@ -30,9 +30,15 @@
 #define AMI_SYSFS_STR_MAX	(256)
 
 /* Upper bound on cached SDR repositories (temp, voltage, current, power,
- * total_power, fpt). Sized with headroom so repo indices used by sensor
+ * total_power). Sized with headroom so repo indices used by sensor
  * reads always fit. */
 #define AMI_SDR_MAX_REPOS	(8)
+
+/* How long a fetched SDR repo is reused before a GET_SDR refresh. Bounds the
+ * staleness of a cached repo so one `sensors` dump issues a single GCQ fetch
+ * per repo instead of one per sensor value, and a list of the partitions a
+ * single one of the FPT. */
+#define SDR_REPO_CACHE_TTL_MS	(1000)
 
 /*****************************************************************************/
 /* Structs                                                                   */
@@ -87,7 +93,7 @@ struct ami_device {
 	bool                info_cached;        /* True if cached data is valid */
 	char                cached_uuid[33];    /* UUID string */
 	char                cached_state[33];   /* State string */
-	char                cached_name[33];    /* Device name */
+	char                cached_name[33];    /* Device name, UNKNOWN until it is read */
 
 	/* Cached AMC version from IDENTIFY (avoid repeated slow IDENTIFY calls).
 	 * IDENTIFY is expensive (~1s on some AMC firmware), so the result is
@@ -120,10 +126,20 @@ struct ami_device {
 	 * uuid, etc). Fetched once over GCQ then reused so mfg-info reads
 	 * don't re-hit the AMC on every field. Freed in ami_dev_delete(). */
 	struct sdr_repo    *bdinfo_cache;
-	bool                bdinfo_failed;  /* True once a BDINFO fetch failed;
-	                                     * avoids re-timing-out on a device
+	uint64_t            bdinfo_fail_ms; /* Monotonic ms of a failed BDINFO
+	                                     * fetch (or 0), not repeated for
+	                                     * SDR_REPO_CACHE_TTL_MS; avoids
+	                                     * re-timing-out on a device
 	                                     * whose AMC answers IDENTIFY but not
 	                                     * SDR reads (e.g. broken FPT). */
+	bool                flashing;       /* An image is being written: the reply
+	                                     * with the BDINFO would overwrite it
+	                                     * in the memory shared with the AMC. */
+
+	/* Cached FPT, reused like the sensor repos. Anything that may change
+	 * the FPT has to drop it with ami_dev_drop_fpt(). */
+	struct sdr_repo    *fpt_cache;
+	uint64_t            fpt_fetch_ms;   /* Monotonic ms of the GCQ fetch */
 
 	/* When true, gcq_userspace_open() will not block waiting for AMC ready.
 	 * Set by ami_dev_find_next() so that device enumeration never stalls. */
@@ -205,6 +221,33 @@ int ami_dev_open_addr(ami_device **dev, const struct ami_pci_addr *addr, bool wa
  * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
  */
 int ami_dev_open_ready(ami_device *dev);
+
+/**
+ * ami_dev_is_amc_responsive() - Ask the AMC for its version, at most once a second.
+ * @dev: Device handle.
+ *
+ * Return: True if the AMC answers, its version is in the handle then.
+ */
+bool ami_dev_is_amc_responsive(ami_device *dev);
+
+/**
+ * ami_dev_free_sensors() - Free the list of sensors of a device.
+ * @dev: Device handle.
+ */
+void ami_dev_free_sensors(ami_device *dev);
+
+/**
+ * ami_dev_drop_fpt() - Free the cached FPT, the next read gets it from the AMC.
+ * @dev: Device handle.
+ */
+void ami_dev_drop_fpt(ami_device *dev);
+
+/**
+ * ami_monotonic_ms() - Get the time for comparing the age of cached data.
+ *
+ * Return: Monotonic milliseconds (CLOCK_MONOTONIC).
+ */
+uint64_t ami_monotonic_ms(void);
 
 /**
  * ami_dev_bind_vfio() - Bind a device to vfio-pci again after a rescan.

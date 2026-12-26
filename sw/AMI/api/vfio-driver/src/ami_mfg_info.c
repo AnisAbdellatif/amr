@@ -49,25 +49,34 @@ static int get_mfg_field_from_gcq(ami_device *dev, enum ami_mfg_field field,
 static struct bd_info_record *get_cached_bdinfo(ami_device *dev)
 {
 	struct sdr_repo *repo = NULL;
+	int ret = 0;
 
 	if (dev->bdinfo_cache && dev->bdinfo_cache->bd_info)
 		return dev->bdinfo_cache->bd_info;
 
-	/* Don't re-attempt a fetch that already failed this handle — on a card
+	if (dev->flashing)
+		return NULL;
+
+	/* Don't re-attempt a fetch that has just failed — on a card
 	 * whose AMC answers IDENTIFY but not SDR reads, each attempt costs a
 	 * full GCQ timeout. */
-	if (dev->bdinfo_failed)
+	if (dev->bdinfo_fail_ms &&
+	    ((ami_monotonic_ms() - dev->bdinfo_fail_ms) < SDR_REPO_CACHE_TTL_MS))
 		return NULL;
 
 	repo = (struct sdr_repo *)calloc(1, sizeof(*repo));
 	if (!repo)
 		return NULL;
 
-	if (ami_gcq_get_sdr(dev->gcq_ctx, SDR_TYPE_BDINFO, repo) != 0 ||
-	    !repo->bd_info) {
+	/* The AMC may be slow here, and three missed heartbeats stop the GCQ */
+	gcq_userspace_pause_heartbeat(dev->gcq_ctx, true);
+	ret = ami_gcq_get_sdr(dev->gcq_ctx, SDR_TYPE_BDINFO, repo);
+	gcq_userspace_pause_heartbeat(dev->gcq_ctx, false);
+
+	if (ret != 0 || !repo->bd_info) {
 		ami_free_sdr_repo(repo);
 		free(repo);
-		dev->bdinfo_failed = true;
+		dev->bdinfo_fail_ms = ami_monotonic_ms();
 		return NULL;
 	}
 
@@ -214,7 +223,7 @@ static int get_mfg_field_from_gcq(ami_device *dev, enum ami_mfg_field field,
 			case 0: str = "75W"; break;
 			case 1: str = "150W"; break;
 			case 2: str = "225W"; break;
-			case 3: str = "300W"; break;
+			case 3: str = "350W"; break;
 			default: break;
 			}
 		}

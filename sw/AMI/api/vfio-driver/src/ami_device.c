@@ -72,7 +72,6 @@
 /* Local function declarations                                               */
 /*****************************************************************************/
 
-static uint64_t ami_monotonic_ms(void);
 static void ami_format_logic_uuid(const uint8_t uuid[16], char out[33]);
 static void cache_shared_mem_info(ami_device *dev);
 
@@ -651,7 +650,6 @@ int ami_open_cdev(ami_device *dev)
 	GCQCfg gcq_cfg;
 	struct ami_pci_addr addr = { 0 };
 	char bdf_str[AMI_PCI_NAME_MAX] = { 0 };
-	char product_name_buf[AMI_MFG_INFO_MAX_STR] = {0};
 
 	if (!dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
@@ -756,7 +754,11 @@ int ami_open_cdev(ami_device *dev)
 					dev->amc_ver_minor = amc_min;
 					dev->amc_ver_patch = amc_pat;
 					dev->amc_ver_cache_ms = ami_monotonic_ms();
+					dev->amc_probe_failed = false;
 					heartbeat = amr_amc_is_supported(amc_maj, amc_min);
+				} else {
+					dev->amc_probe_failed = true;
+					dev->amc_probe_fail_ms = ami_monotonic_ms();
 				}
 			}
 
@@ -770,21 +772,6 @@ int ami_open_cdev(ami_device *dev)
 			dev->cdev = 1;
 
 			/*
-			 * Read device name from EEPROM product_name.
-			 * Must be done AFTER dev->cdev is set, as ami_mfg_get_info() checks it.
-			 */
-			if (ami_mfg_get_info(dev, AMI_MFG_PRODUCT_NAME, product_name_buf) == AMI_STATUS_OK) {
-				strncpy(dev->cached_name, product_name_buf,
-					sizeof(dev->cached_name) - 1);
-			} else {
-				/* If BDINFO read fails, set to UNKNOWN */
-				strncpy(dev->cached_name, "UNKNOWN",
-					sizeof(dev->cached_name) - 1);
-			}
-
-			/*
-			 * Last, as three missed heartbeats stop the GCQ for good and
-			 * the AMC may be slow while it is asked for the board data.
 			 * Only after IDENTIFY and for a version in the compatibility
 			 * table (not in compat mode or quick_open enumeration).
 			 */
@@ -819,6 +806,8 @@ int ami_open_cdev(ami_device *dev)
  */
 int ami_close_cdev(ami_device *dev)
 {
+	int ret = AMI_LINUX_STATUS_ERROR;
+
 	if (!dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
@@ -838,10 +827,10 @@ int ami_close_cdev(ami_device *dev)
 		return AMI_STATUS_OK;  /* Device already closed */
 
 	/* Handle legacy kernel driver path */
-	if (close(dev->cdev) != AMI_LINUX_STATUS_ERROR)
-		return AMI_STATUS_OK;
+	ret = close(dev->cdev);
+	dev->cdev = AMI_INVALID_FD;  /* also after an error, Linux has closed it */
 
-	return AMI_API_ERROR(AMI_ERROR_EBADF);
+	return (ret != AMI_LINUX_STATUS_ERROR) ? AMI_STATUS_OK : AMI_API_ERROR(AMI_ERROR_EBADF);
 }
 
 /*
@@ -969,35 +958,24 @@ int ami_dev_bringup(const char *bdf, ami_device **dev)
 }
 
 /*
+ * Free the cached FPT.
+ */
+void ami_dev_drop_fpt(ami_device *dev)
+{
+	if (dev->fpt_cache) {
+		ami_free_sdr_repo(dev->fpt_cache);
+		free(dev->fpt_cache);
+		dev->fpt_cache = NULL;
+	}
+}
+
+/*
  * Free device memory.
  */
 void ami_dev_delete(ami_device **dev)
 {
 	if (dev && *dev) {
-		/* Free sensor data. */
-		if ((*dev)->sensors) {
-			struct ami_sensor *sensor = (*dev)->sensors;
-			struct ami_sensor *next = NULL;
-
-			while (sensor) {
-				next = sensor->next;
-
-				/* Free private data. */
-				free(sensor->sensor_data->temp);
-				free(sensor->sensor_data->power);
-				free(sensor->sensor_data->current);
-				free(sensor->sensor_data->voltage);
-				free(sensor->sensor_data);
-
-				/* Free sensor. */
-				free(sensor);
-				sensor = next;
-			}
-
-			(*dev)->num_sensors = 0;
-			(*dev)->num_total_sensors = 0;
-			(*dev)->sensors = NULL;
-		}
+		ami_dev_free_sensors(*dev);
 
 		/* Free the sensor repos. */
 		if ((*dev)->sdr_repos) {
@@ -1016,6 +994,8 @@ void ami_dev_delete(ami_device **dev)
 			free((*dev)->bdinfo_cache);
 			(*dev)->bdinfo_cache = NULL;
 		}
+
+		ami_dev_drop_fpt(*dev);
 
 		/* Cleanup device. */
 		ami_dev_deregister(*dev);
@@ -1619,7 +1599,7 @@ int ami_dev_get_pci_cpulist(ami_device *dev, char buf[AMI_PCI_CPULIST_SIZE])
 /*
  * Monotonic milliseconds (CLOCK_MONOTONIC) for cache-age comparisons.
  */
-static uint64_t ami_monotonic_ms(void)
+uint64_t ami_monotonic_ms(void)
 {
 	struct timespec ts = { 0 };
 
@@ -1817,13 +1797,20 @@ int ami_dev_get_name(ami_device *dev, char buf[AMI_DEV_NAME_SIZE])
 	if (!dev || !buf)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	/* If using VFIO, return cached name (read at device open time) */
+	/* If using VFIO, the name is the product name, read on the first call */
 	if (dev->use_userspace_gcq) {
-		if (dev->info_cached) {
-			snprintf(buf, AMI_DEV_NAME_SIZE, "%s", dev->cached_name);
-			return AMI_STATUS_OK;
-		}
-		return AMI_STATUS_ERROR;
+		char product_name[AMI_MFG_INFO_MAX_STR] = { 0 };
+
+		if (!dev->info_cached)
+			return AMI_STATUS_ERROR;
+
+		/* It stays UNKNOWN after a failure, so that a later call tries again */
+		if (!strcmp(dev->cached_name, "UNKNOWN") &&
+		    (ami_mfg_get_info(dev, AMI_MFG_PRODUCT_NAME, product_name) == AMI_STATUS_OK))
+			strncpy(dev->cached_name, product_name, sizeof(dev->cached_name) - 1);
+
+		snprintf(buf, AMI_DEV_NAME_SIZE, "%s", dev->cached_name);
+		return AMI_STATUS_OK;
 	}
 
 	/* Legacy sysfs path */

@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* External includes */
 #include "cmocka.h"
@@ -24,6 +25,7 @@
 #include "gcq_userspace.h"
 #include "ami_amc_shared_mem.h"
 #include "ami_gcq_common.h"
+#include "ami_ioctl.h"
 #include "ami_sdr.h"
 
 #define ARRAY_LEN(a)	(sizeof(a) / sizeof((a)[0]))
@@ -219,7 +221,7 @@ static void test_sdr_board_info(void **state)
 /*****************************************************************************/
 
 #define CTX		((gcq_metal_ctx *)&pending)
-#define BAR0_SIZE	(AMC_SHARED_MEM_OFFSET + 0x4000)
+#define BAR0_SIZE	(8 * 1024 * 1024)
 
 static struct gcq_pending_queue pending = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
@@ -231,6 +233,10 @@ static uint8_t *bar0;
 static struct amc_proxy_cmd_request last_request;
 static bool auto_reply;
 static uint32_t auto_rcode;
+static int n_requests;
+static bool heartbeat_paused;
+static uint64_t now_ms = 5000;
+static long slept_us;
 
 static void post_reply(uint16_t cid, uint32_t rcode)
 {
@@ -268,6 +274,7 @@ uint32_t gcq_userspace_write(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t s
 
 	assert_true(size >= sizeof(last_request));
 	memcpy(&last_request, data, sizeof(last_request));
+	n_requests++;
 	if (auto_reply)
 		post_reply(last_request.hdr.cid, auto_rcode);
 	return GCQ_ERRORS_NONE;
@@ -290,8 +297,13 @@ bool gcq_userspace_is_quick_open(gcq_metal_ctx *ctx)
 uint32_t gcq_userspace_pause_heartbeat(gcq_metal_ctx *ctx, bool pause)
 {
 	(void)ctx;
-	(void)pause;
+	heartbeat_paused = pause;
 	return GCQ_ERRORS_NONE;
+}
+
+uint64_t ami_monotonic_ms(void)
+{
+	return now_ms;
 }
 
 uint32_t gcq_userspace_wait_idle(gcq_metal_ctx *ctx, uint32_t timeout_ms)
@@ -299,6 +311,12 @@ uint32_t gcq_userspace_wait_idle(gcq_metal_ctx *ctx, uint32_t timeout_ms)
 	(void)ctx;
 	(void)timeout_ms;
 	return GCQ_ERRORS_NONE;
+}
+
+int __wrap_usleep(useconds_t usec)
+{
+	slept_us += usec;
+	return 0;
 }
 
 static int gcq_setup(void **state)
@@ -424,7 +442,7 @@ static void test_chunk_result(void **state)
 
 		auto_rcode = rcode;
 		ret = ami_gcq_pdi_download_chunk(CTX, chunk, sizeof(chunk), 0, 1, true, 0, 0,
-			md5, sizeof(chunk), NULL, NULL);
+			md5, sizeof(chunk), false, NULL, NULL);
 		assert_int_equal(ret, rcode ? -1 : 0);
 	}
 
@@ -433,10 +451,44 @@ static void test_chunk_result(void **state)
 	((struct amc_shared_mem *)&bar0[AMC_SHARED_MEM_OFFSET])->data.amc_data_start = 0xFFFFF000;
 	auto_rcode = AMC_PROXY_RESULT_SUCCESS;
 	assert_int_equal(ami_gcq_pdi_download_chunk(CTX, chunk, sizeof(chunk), 0, 1, true, 0, 0,
-		md5, sizeof(chunk), NULL, NULL), -1);
+		md5, sizeof(chunk), false, NULL, NULL), -1);
 
 	assert_int_equal(last_request.hdr.opcode, AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD);
 	assert_memory_equal(&bar0[AMC_SHARED_MEM_OFFSET + 0x1000], chunk, sizeof(chunk));
+}
+
+/* Time after the reply, for an AMC that may reply before the chunk is written */
+static void test_chunk_settle(void **state)
+{
+	const uint8_t md5[MD5_SIZE] = { 0 };
+	const uint8_t chunk[256] = { 0 };
+
+	(void)state;
+
+	auto_reply = true;
+	auto_rcode = AMC_PROXY_RESULT_SUCCESS;
+
+	for (uint32_t num = 0; num <= 10; num++) {
+		slept_us = 0;
+		assert_int_equal(ami_gcq_pdi_download_chunk(CTX, chunk, sizeof(chunk), num, 1,
+			num == 10, 0, 0, md5, 11 * 1024, false, NULL, NULL), 0);
+		assert_int_equal(slept_us, 0);
+		assert_int_equal(ami_gcq_pdi_download_chunk(CTX, chunk, sizeof(chunk), num, 1,
+			num == 10, 0, 0, md5, 11 * 1024, true, NULL, NULL), 0);
+		assert_true(slept_us >= 150000);
+	}
+
+	/* a live-loaded image always gets time to start */
+	for (int settle = 0; settle <= 1; settle++) {
+		slept_us = 0;
+		assert_int_equal(ami_gcq_pdi_program_chunk(CTX, chunk, sizeof(chunk), 0, 1, false,
+			0, AMI_IOC_PDI_PROGRAM_MAGIC, md5, 2048, settle, NULL, NULL), 0);
+		assert_int_equal(slept_us, settle ? 200000 : 0);
+		slept_us = 0;
+		assert_int_equal(ami_gcq_pdi_program_chunk(CTX, chunk, sizeof(chunk), 1, 1, true,
+			0, AMI_IOC_PDI_PROGRAM_MAGIC, md5, 2048, settle, NULL, NULL), 0);
+		assert_int_equal(slept_us, 1000000);
+	}
 }
 
 /* The size sent with a copy is the one of the buffer behind the address. */
@@ -455,6 +507,57 @@ static void test_partition_copy(void **state)
 
 	auto_rcode = 1;
 	assert_int_equal(ami_gcq_partition_copy(CTX, 0, 1, 1, 2), -1);
+}
+
+static void test_get_sdr(void **state)
+{
+	uint8_t *reply = &bar0[AMC_SHARED_MEM_OFFSET + 0x32D4 + SDR_TYPE_FPT * 0x4000];
+	struct sdr_repo repo = { 0 };
+
+	(void)state;
+
+	put_header(0xC1, 1);
+	put_record(1, "name", 4, 0xFF);
+	put("END", 3);
+	memcpy(&reply[1], sdr, sdr_len);
+	auto_reply = true;
+
+	reply[0] = 1;
+	assert_int_equal(ami_gcq_get_sdr(CTX, SDR_TYPE_FPT, &repo), 0);
+	assert_int_equal(last_request.sensor_payload.size, SDR_RESP_LEN);
+	assert_string_equal((const char *)repo.records[0].name, "name");
+	assert_int_equal(pending.cid_state[last_request.hdr.cid], GCQ_CID_FREE);
+	ami_free_sdr_repo(&repo);
+
+	/* The command worked, but there is no data */
+	reply[0] = 0;
+	assert_int_equal(ami_gcq_get_sdr(CTX, SDR_TYPE_FPT, &repo), -1);
+	assert_int_equal(pending.cid_state[last_request.hdr.cid], GCQ_CID_FREE);
+	assert_null(repo.records);
+}
+
+/* The firmware takes the address from the first 8 bytes, the request type from the last 4. */
+static void test_module_request(void **state)
+{
+	const uint8_t expected[] = {
+		0xD4, 0x32, 0x20, 0, 0, 0, 0, 0,  /* address in the shared memory */
+		1, 2, 3, 4,                       /* device, page, offset, length */
+		1, 0, 0, 0                        /* write */
+	};
+	uint8_t data[4] = { 0x11, 0x22, 0x33, 0x44 };
+	uint8_t copy[4] = { 0 };
+
+	(void)state;
+
+	auto_reply = true;
+	assert_int_equal(ami_gcq_module_write(CTX, 1, 2, 3, 4, data), 0);
+	assert_int_equal(last_request.hdr.opcode, AMC_PROXY_CMD_OPCODE_MODULE_READ_WRITE);
+	assert_memory_equal(last_request.raw_payload, expected, sizeof(expected));
+
+	assert_int_equal(ami_gcq_module_read(CTX, 1, 2, 3, 4, copy), 0);
+	assert_memory_equal(last_request.raw_payload, expected, 12);
+	assert_int_equal(last_request.raw_payload[12], 0);
+	assert_memory_equal(copy, data, sizeof(data));
 }
 
 /* Only a refusal is an error: the card may be gone before its answer is read. */
@@ -512,6 +615,51 @@ static void check_mfg(ami_device *dev, enum ami_mfg_field field, const char *exp
 	assert_string_equal(buf, expected);
 }
 
+/* The board data is read once. A failure is not repeated for a second. */
+static void test_board_data(void **state)
+{
+	uint8_t *reply = &bar0[AMC_SHARED_MEM_OFFSET + 0x32D4 + SDR_TYPE_BDINFO * 0x4000];
+	struct ami_device dev = { .use_userspace_gcq = true, .gcq_ctx = CTX, .cdev = 1 };
+	char buf[AMI_MFG_INFO_MAX_STR];
+	int i;
+
+	(void)state;
+
+	put_header(0xC0, 1);
+	for (i = 0; i < 17; i++) {
+		put_u8(3);
+		put_u8(1);
+		put_u8('a' + i);
+	}
+	put("END", 3);
+	reply[0] = 1;
+	memcpy(&reply[1], sdr, sdr_len);
+	auto_reply = true;
+	n_requests = 0;
+
+	/* The reply would end up in the image */
+	dev.flashing = true;
+	assert_int_equal(ami_mfg_get_info(&dev, AMI_MFG_PRODUCT_NAME, buf), AMI_STATUS_ERROR);
+	assert_int_equal(n_requests, 0);
+	dev.flashing = false;
+
+	auto_rcode = 1;
+	for (i = 0; i < 3; i++)
+		assert_int_equal(ami_mfg_get_info(&dev, AMI_MFG_PRODUCT_NAME, buf), AMI_STATUS_ERROR);
+	assert_int_equal(n_requests, 1);
+	assert_false(heartbeat_paused);
+
+	now_ms += 1000;
+	auto_rcode = AMC_PROXY_RESULT_SUCCESS;
+	check_mfg(&dev, AMI_MFG_PRODUCT_NAME, "b");
+	dev.flashing = true;
+	check_mfg(&dev, AMI_MFG_PRODUCT_NAME, "b");
+	assert_int_equal(n_requests, 2);
+
+	ami_free_sdr_repo(dev.bdinfo_cache);
+	free(dev.bdinfo_cache);
+}
+
 /* The strings have to be the ones of the kernel driver. */
 static void test_mfg_strings(void **state)
 {
@@ -558,6 +706,8 @@ static void test_mfg_strings(void **state)
 	check_mfg(&dev, AMI_MFG_CONFIG_MODE, "QSPIx4");
 	set_field(&info.power_mode, "\x00", 1);
 	check_mfg(&dev, AMI_MFG_POWER_MODE, "75W");
+	set_field(&info.power_mode, "\x03", 1);
+	check_mfg(&dev, AMI_MFG_POWER_MODE, "350W");
 
 	/* Longer than the buffer of the caller */
 	memset(name, 'n', sizeof(name));
@@ -577,8 +727,12 @@ int main(void)
 		gcq_test(test_cid_wrap),
 		gcq_test(test_late_reply),
 		gcq_test(test_chunk_result),
+		gcq_test(test_chunk_settle),
 		gcq_test(test_partition_copy),
+		gcq_test(test_get_sdr),
+		gcq_test(test_module_request),
 		gcq_test(test_device_boot),
+		gcq_test(test_board_data),
 		cmocka_unit_test(test_mfg_strings),
 	};
 

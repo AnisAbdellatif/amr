@@ -43,6 +43,7 @@
  * Shim path: provide a minimal metal_io_region compatible with libmetal.
  * ----------------------------------------------------------------------- */
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 

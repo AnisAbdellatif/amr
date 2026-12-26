@@ -86,15 +86,22 @@ static const char *fail_write; /* writes to paths with this fail */
 static int n_open;             /* open contexts */
 static int n_init;             /* references to the GCQ driver */
 static int amc_major;          /* AMC version */
+static int amc_minor;
 static bool dead;              /* the AMC does not answer */
 static bool dies;              /* the AMC does not survive a reset */
 static bool aved;                 /* the card is not an AMR card */
 static int late;               /* so many times, opening the device times out */
 static bool fail_boot;
 static bool fail_sensors;
+static bool fail_eeprom;
 static int fail_chunk;         /* writing this chunk fails */
 static uint32_t pdi_pos;       /* position of the PDI in the image */
 static int n_commands;         /* sent to the AMC, without IDENTIFY */
+static int n_fpt_reads;
+static int n_name_reads;
+static int n_identify;
+static int n_settle;           /* chunks sent with extra time */
+static bool fail_mfg;
 static long slept;
 static bool port_awake;        /* the library keeps the port awake */
 static bool port_may_sleep;    /* it did not during a removal or a rescan */
@@ -210,15 +217,19 @@ static int setup(void **state)
 	n_open = 0;
 	n_init = 0;
 	amc_major = 3;
+	amc_minor = 1;
 	dead = false;
 	dies = false;
 	aved = false;
 	late = 0;
 	fail_boot = false;
 	fail_sensors = false;
+	fail_eeprom = false;
 	fail_chunk = -1;
 	pdi_pos = 0;
 	n_commands = 0;
+	n_name_reads = 0;
+	fail_mfg = false;
 	slept = 0;
 	port_awake = false;
 	port_may_sleep = false;
@@ -548,6 +559,13 @@ uint32_t gcq_userspace_pause_heartbeat(gcq_metal_ctx *ctx, bool pause)
 	return GCQ_ERRORS_NONE;
 }
 
+uint32_t gcq_userspace_wait_idle(gcq_metal_ctx *ctx, uint32_t timeout_ms)
+{
+	(void)timeout_ms;
+	assert_true(ctx->open);
+	return GCQ_ERRORS_NONE;
+}
+
 void gcq_userspace_clear_log_index_for_bdf(const char *bdf)
 {
 	(void)bdf;
@@ -582,12 +600,13 @@ void ami_gcq_collect_replies(gcq_metal_ctx *ctx)
 int ami_gcq_send_identify(gcq_metal_ctx *ctx, uint8_t *major, uint8_t *minor, uint8_t *patch)
 {
 	assert_true(ctx->open);
+	n_identify++;
 
 	if (dead)
 		return -1;
 
 	*major = amc_major;
-	*minor = 1;
+	*minor = amc_minor;
 	*patch = 0;
 	return 0;
 }
@@ -595,14 +614,24 @@ int ami_gcq_send_identify(gcq_metal_ctx *ctx, uint8_t *major, uint8_t *minor, ui
 int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t type, struct sdr_repo *repo)
 {
 	(void)ctx;
-	(void)type;
-	(void)repo;
-	return -1;
+	if (type != SDR_TYPE_FPT)
+		return -1;
+
+	n_fpt_reads++;
+	repo->fpt.hdr_primary.num_entries = 1;
+	repo->fpt.partitions_primary = calloc(1, sizeof(*repo->fpt.partitions_primary));
+	return 0;
 }
 
 void ami_free_sdr_repo(struct sdr_repo *repo)
 {
-	(void)repo;
+	free(repo->fpt.partitions_primary);
+	repo->fpt.partitions_primary = NULL;
+}
+
+void ami_dev_free_sensors(ami_device *dev)
+{
+	dev->sensors = NULL;
 }
 
 int ami_gcq_device_boot(gcq_metal_ctx *ctx, uint32_t partition)
@@ -632,7 +661,7 @@ int ami_gcq_partition_copy(gcq_metal_ctx *ctx, uint32_t src_device, uint32_t src
 
 int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t len,
 	uint32_t num, uint32_t size_kb, bool last, uint32_t boot_device, uint32_t partition,
-	const uint8_t *md5, uint32_t total, ami_event_handler progress, void *cb_data)
+	const uint8_t *md5, uint32_t total, bool settle, ami_event_handler progress, void *cb_data)
 {
 	char what[64] = { 0 };
 
@@ -641,6 +670,7 @@ int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t
 		(num > 0) ? "" :
 		(*(const uint32_t *)&data[pdi_pos + 0x14] == 0xffffffff) ? "-notag" : "-tag",
 		last ? "-last" : "");
+	n_settle += settle;
 	if (progress)
 		progress(AMI_EVENT_STATUS_OK, len, cb_data);
 	if (fail_chunk == (int)num)
@@ -650,8 +680,9 @@ int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t
 
 int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t len,
 	uint32_t num, uint32_t size_kb, bool last, uint32_t boot_device, uint32_t partition,
-	const uint8_t *md5, uint32_t total, ami_event_handler progress, void *cb_data)
+	const uint8_t *md5, uint32_t total, bool settle, ami_event_handler progress, void *cb_data)
 {
+	n_settle += settle;
 	return flash("live");
 }
 
@@ -665,14 +696,15 @@ int ami_gcq_eeprom_read(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_t
 int ami_gcq_eeprom_write(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_t *data)
 {
 	n_commands++;
-	return 0;
+	return fail_eeprom ? -1 : 0;
 }
 
 int ami_mfg_get_info(ami_device *dev, enum ami_mfg_field field, char buf[AMI_MFG_INFO_MAX_STR])
 {
-	/* the AMC may be slow now, and a missed heartbeat stops the GCQ */
 	if (field == AMI_MFG_PRODUCT_NAME)
-		assert_false(dev->gcq_ctx->heartbeat);
+		n_name_reads++;
+	if (fail_mfg)
+		return AMI_STATUS_ERROR;
 	strcpy(buf, "ALVEO V80");
 	return AMI_STATUS_OK;
 }
@@ -903,7 +935,8 @@ static void test_device_boot(void **state)
 	assert_false(port_may_sleep);
 	assert_non_null(dev);
 	assert_true(dev->gcq_ctx->open);
-	assert_true(slept >= 30000);
+	/* the time of the POR, and nothing after the rescan */
+	assert_int_equal(slept, 1200 + 30000);
 	assert_false(is_locked(LOCK_EX));
 	ami_dev_delete(&dev);
 }
@@ -923,10 +956,19 @@ static void test_device_boot_late(void **state)
 	dev = find();
 	dev->quick_open = false;
 	dev->gcq_ctx->wait = true;
+	late = 1;
+	slept = 0;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
+	assert_string_equal(any_order(events), "boot - - rescan bind bind late");
+	assert_int_equal(slept, 1200 + 30000 + 5000);
+	assert_non_null(dev);
+
+	/* the second time in a row, it is removed again */
+	events[0] = '\0';
 	late = 2;
 	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
-	assert_string_equal(any_order(events), "boot - - rescan bind bind late "
-		"- - rescan bind bind late - - rescan bind bind");
+	assert_string_equal(any_order(events), "boot - - rescan bind bind late late "
+		"- - rescan bind bind");
 	assert_non_null(dev);
 	ami_dev_delete(&dev);
 }
@@ -994,6 +1036,37 @@ static void test_strings(void **state)
 	assert_string_equal(buf, "ALVEO V80");
 }
 
+/* The AMC is asked for the name when somebody wants it, once if it answers */
+static void test_name(void **state)
+{
+	char buf[AMI_DEV_NAME_SIZE] = { 0 };
+	ami_device *dev = find();
+
+	assert_int_equal(n_name_reads, 0);
+	fail_mfg = true;
+	assert_int_equal(ami_dev_get_name(dev, buf), AMI_STATUS_OK);
+	assert_string_equal(buf, "UNKNOWN");
+
+	fail_mfg = false;
+	for (int i = 0; i < 2; i++) {
+		assert_int_equal(ami_dev_get_name(dev, buf), AMI_STATUS_OK);
+		assert_string_equal(buf, "ALVEO V80");
+	}
+	assert_int_equal(n_name_reads, 2);
+	ami_dev_delete(&dev);
+}
+
+/* The number of a closed file can belong to another one soon */
+static void test_close_legacy(void **state)
+{
+	struct ami_device dev = { .cdev = dup(STDERR_FILENO) };
+
+	assert_int_not_equal(dev.cdev, AMI_INVALID_FD);
+	assert_int_equal(ami_close_cdev(&dev), AMI_STATUS_OK);
+	assert_int_equal(dev.cdev, AMI_INVALID_FD);
+	assert_int_equal(ami_close_cdev(&dev), AMI_STATUS_OK);
+}
+
 /* exported by this library only, no header has it */
 int ami_prog_set_fpt_flags(ami_device *dev, uint8_t boot_device, uint32_t num, uint32_t flags);
 
@@ -1047,6 +1120,10 @@ static void test_eeprom_range(void **state)
 	assert_int_equal(ami_eeprom_write(dev, 0xff, 1, buf), AMI_STATUS_OK);
 	assert_int_equal(ami_eeprom_write(dev, 0, 255, buf), AMI_STATUS_OK);
 	assert_int_equal(n_commands, 3);
+
+	fail_eeprom = true;
+	assert_int_equal(ami_eeprom_write(dev, 0, 1, buf), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
 	ami_dev_delete(&dev);
 }
 
@@ -1113,7 +1190,83 @@ static void test_flash_order(void **state)
 	ami_dev_delete(&dev);
 }
 
-/* Only a handle that waits for the AMC has a heartbeat, started last */
+/* Only an AMC that replies when a chunk is written gets the next one at once */
+static void test_flash_settle(void **state)
+{
+	static const struct {
+		int major;
+		int minor;
+		bool dead;
+		bool settle;
+	} amc[] = {
+		{ 3, 1, false, false },
+		{ 3, 2, false, false },
+		{ 4, 0, false, false },
+		{ 3, 0, false, true },
+		{ 2, 0, false, true },
+		{ 3, 1, true, true },
+	};
+	char image[PATH_MAX] = { 0 };
+
+	make_file("/run", "image", 1024 * 1024 + 100);
+	make_path(image, "/run/image");
+
+	for (size_t i = 0; i < sizeof(amc) / sizeof(amc[0]); i++) {
+		amc_major = amc[i].major;
+		amc_minor = amc[i].minor;
+		dead = amc[i].dead;
+		ami_device *dev = find();
+
+		n_settle = 0;
+		slept = 0;
+		assert_int_equal(ami_prog_download_pdi(dev, image, 0, 1, NULL), AMI_STATUS_OK);
+		assert_int_equal(n_settle, amc[i].settle ? 3 : 0);
+		assert_int_equal(slept, amc[i].settle ? 300 : 0);
+		ami_dev_delete(&dev);
+	}
+}
+
+/* One request for all partitions, but never an old FPT after a write */
+static void test_fpt_cache(void **state)
+{
+	struct ami_fpt_partition part = { 0 };
+	struct ami_fpt_header hdr = { 0 };
+	char image[PATH_MAX] = { 0 };
+	ami_device *dev = find();
+
+	n_fpt_reads = 0;
+	assert_int_equal(ami_prog_get_fpt_header(dev, 0, &hdr), AMI_STATUS_OK);
+	assert_int_equal(hdr.num_entries, 1);
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 0, &part), AMI_STATUS_OK);
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 1, &part), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EINVAL);
+	assert_int_equal(n_fpt_reads, 1);
+
+	/* too old */
+	dev->fpt_fetch_ms -= SDR_REPO_CACHE_TTL_MS;
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 0, &part), AMI_STATUS_OK);
+	assert_int_equal(n_fpt_reads, 2);
+
+	assert_int_equal(ami_prog_set_fpt_flags(dev, 0, 0, 0), AMI_STATUS_OK);
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 0, &part), AMI_STATUS_OK);
+	assert_int_equal(n_fpt_reads, 3);
+
+	assert_int_equal(ami_prog_copy_partition(dev, 0, 0, 0, 1, NULL), AMI_STATUS_OK);
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 0, &part), AMI_STATUS_OK);
+	assert_int_equal(n_fpt_reads, 4);
+
+	/* also if the write failed */
+	make_file("/run", "image", 256);
+	make_path(image, "/run/image");
+	fail_chunk = 0;
+	assert_int_equal(ami_prog_update_fpt(dev, image, 0, NULL), AMI_STATUS_ERROR);
+	fail_chunk = -1;
+	assert_int_equal(ami_prog_get_fpt_partition(dev, 0, 0, &part), AMI_STATUS_OK);
+	assert_int_equal(n_fpt_reads, 5);
+	ami_dev_delete(&dev);
+}
+
+/* Only a handle that waits for the AMC has a heartbeat */
 static void test_heartbeat(void **state)
 {
 	const struct ami_pci_addr addr = { 0, 0xc1, 0, 0 };
@@ -1124,6 +1277,22 @@ static void test_heartbeat(void **state)
 
 	assert_int_equal(ami_dev_open_addr(&dev, &addr, true), AMI_STATUS_OK);
 	assert_true(dev->gcq_ctx->heartbeat);
+	ami_dev_delete(&dev);
+}
+
+/* An AMC that does not answer is not asked again at once, that takes 5 s */
+static void test_no_answer(void **state)
+{
+	const struct ami_pci_addr addr = { 0, 0xc1, 0, 0 };
+	char buf[AMI_DEV_STATE_SIZE] = { 0 };
+	ami_device *dev = NULL;
+
+	dead = true;
+	n_identify = 0;
+	assert_int_equal(ami_dev_open_addr(&dev, &addr, true), AMI_STATUS_OK);
+	assert_int_equal(ami_dev_get_state(dev, buf), AMI_STATUS_OK);
+	assert_string_equal(buf, "NO_AMC");
+	assert_int_equal(n_identify, 1);
 	ami_dev_delete(&dev);
 }
 
@@ -1217,10 +1386,15 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_device_boot_late, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_device_boot_fails, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_strings, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_name, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_close_legacy, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_out_of_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_eeprom_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_flash_order, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_flash_settle, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_fpt_cache, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_heartbeat, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_no_answer, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_compat, setup, teardown),
 	};
 

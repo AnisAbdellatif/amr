@@ -34,7 +34,11 @@
 #define AMC_LOG_ADDR_OFF	(0)
 #define AMC_DATA_ADDR_OFF	(AMC_LOG_PAGE_SIZE * AMC_LOG_PAGE_NUM)
 
-#define SENSOR_RSP_LEN		(4096)
+/*
+ * The AMC refuses less than 512 bytes. The size in a reply with readings has
+ * 8 bits, so it is never longer than 258 bytes.
+ */
+#define SENSOR_RSP_LEN		(512)
 
 #define AMC_LOG_ENTRY_SIZE	(96)
 #define AMC_LOG_MAX_RECS	(50)

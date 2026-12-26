@@ -62,6 +62,8 @@
 #define CHECK_32BIT_ALIGNMENT(x)        (0 == ((x) & 0x3))
 
 #define AMC_READY_MAX_WAIT_SEC          60
+#define AMC_READY_POLL_MS               100
+#define AMC_RING_MAX_WAIT_MS            1000
 
 /* Firmware log ring buffer (matches legacy kernel driver constants) */
 #define AMC_LOG_ENTRY_SIZE              96   /* bytes per log record (char buff[96]) */
@@ -440,9 +442,11 @@ static bool gcq_read_amc_shared_mem(gcq_metal_ctx *ctx)
     if (sigsetjmp(s_sigbus_jmp, 1) != 0) {
         /* SIGBUS caught: PCIe device not responding at BAR0+AMC_SHARED_MEM_OFFSET */
         sigaction(SIGBUS, &sa_old, NULL);
-        fprintf(stderr,
-                "[GCQ] SIGBUS reading BAR0+AMC_SHARED_MEM_OFFSET — PCIe device not "
-                "responding (firmware not loaded or card needs cold reboot)\n");
+        /* once, not at every try */
+        if (ctx->amc_shared_mem.amc_magic_no != 0xffffffffU)
+            fprintf(stderr,
+                    "[GCQ] SIGBUS reading BAR0+AMC_SHARED_MEM_OFFSET — PCIe device not "
+                    "responding (firmware not loaded or card needs cold reboot)\n");
         memset(&ctx->amc_shared_mem, 0xff, sizeof(ctx->amc_shared_mem));
         pthread_mutex_unlock(&s_sigbus_lock);
         return false;
@@ -1134,7 +1138,8 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
 {
     void *status_addr;
     uint32_t amc_status;
-    uint32_t waited;
+    struct timespec start, now;
+    uint32_t waited;  /* ms */
     bool magic_ok;
     bool read_ok;
     uint32_t num_slots;
@@ -1263,10 +1268,11 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
 
     /* Step 5–6: Read AMC shared memory; wait for VMR0 after FW boot / POR */
     waited = 0;
+    clock_gettime(CLOCK_MONOTONIC, &start);
     magic_ok = false;
     read_ok = gcq_read_amc_shared_mem(ctx);
 
-    while (waited <= ctx->amc_wait_sec) {
+    for (;;) {
             if (read_ok &&
                 gcq_amc_magic_valid(ctx->amc_shared_mem.amc_magic_no)) {
                 magic_ok = true;
@@ -1281,11 +1287,11 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
                         ctx->amc_wait_sec);
             }
 
-            if (waited >= ctx->amc_wait_sec)
+            if (waited >= ctx->amc_wait_sec * 1000)
                 break;
 
             pthread_mutex_unlock(&ctx->lock);
-            sleep(1);
+            usleep(AMC_READY_POLL_MS * 1000);
             pthread_mutex_lock(&ctx->lock);
 
             if (ctx->state != GCQ_STATE_CLOSED) {
@@ -1294,7 +1300,9 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
             }
 
             read_ok = gcq_read_amc_shared_mem(ctx);
-            waited++;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            waited = (now.tv_sec - start.tv_sec) * 1000 +
+                     (now.tv_nsec - start.tv_nsec) / 1000000;
         }
 
     GCQ_DEBUG("AMC Shared Memory:\n");
@@ -1327,7 +1335,7 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
     if (waited > 0) {
         amc_boot_waited = waited;
         fprintf(stderr,
-                "[GCQ] AMC ready after %us (magic 0x%08x)\n",
+                "[GCQ] AMC ready after %u ms (magic 0x%08x)\n",
                 waited, ctx->amc_shared_mem.amc_magic_no);
     }
     GCQ_DEBUG("✓ AMC Magic Number found (0x%08x)\n", ctx->amc_shared_mem.amc_magic_no);
@@ -1390,6 +1398,15 @@ uint32_t gcq_userspace_open(gcq_metal_ctx *ctx, const GCQCfg *cfg)
             GCQ_DEBUG("gcq_ring_buf_base_virt_addr = %p "
                       "(fallback: firmware ring_buf_off=0x%x looked invalid)\n",
                       ctx->gcq_ring_buf_base_virt_addr, fw_ring_off);
+        }
+    }
+
+    /* An AMC that has just started writes the ring, its magic last, after the table */
+    if (amc_boot_waited > 0) {
+        for (waited = 0; waited < AMC_RING_MAX_WAIT_MS; waited += AMC_READY_POLL_MS) {
+            if (gcq_read32(ctx->gcq_ring_buf_base_virt_addr) == GCQ_ALLOC_MAGIC)
+                break;
+            usleep(AMC_READY_POLL_MS * 1000);
         }
     }
 

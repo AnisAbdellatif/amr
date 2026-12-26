@@ -650,7 +650,6 @@ int ami_open_cdev(ami_device *dev)
 	GCQCfg gcq_cfg;
 	struct ami_pci_addr addr = { 0 };
 	char bdf_str[AMI_PCI_NAME_MAX] = { 0 };
-	char product_name_buf[AMI_MFG_INFO_MAX_STR] = {0};
 
 	if (!dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
@@ -769,21 +768,6 @@ int ami_open_cdev(ami_device *dev)
 			dev->cdev = 1;
 
 			/*
-			 * Read device name from EEPROM product_name.
-			 * Must be done AFTER dev->cdev is set, as ami_mfg_get_info() checks it.
-			 */
-			if (ami_mfg_get_info(dev, AMI_MFG_PRODUCT_NAME, product_name_buf) == AMI_STATUS_OK) {
-				strncpy(dev->cached_name, product_name_buf,
-					sizeof(dev->cached_name) - 1);
-			} else {
-				/* If BDINFO read fails, set to UNKNOWN */
-				strncpy(dev->cached_name, "UNKNOWN",
-					sizeof(dev->cached_name) - 1);
-			}
-
-			/*
-			 * Last, as three missed heartbeats stop the GCQ for good and
-			 * the AMC may be slow while it is asked for the board data.
 			 * Only after IDENTIFY and for a version in the compatibility
 			 * table (not in compat mode or quick_open enumeration).
 			 */
@@ -1809,13 +1793,20 @@ int ami_dev_get_name(ami_device *dev, char buf[AMI_DEV_NAME_SIZE])
 	if (!dev || !buf)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
-	/* If using VFIO, return cached name (read at device open time) */
+	/* If using VFIO, the name is the product name, read on the first call */
 	if (dev->use_userspace_gcq) {
-		if (dev->info_cached) {
-			snprintf(buf, AMI_DEV_NAME_SIZE, "%s", dev->cached_name);
-			return AMI_STATUS_OK;
-		}
-		return AMI_STATUS_ERROR;
+		char product_name[AMI_MFG_INFO_MAX_STR] = { 0 };
+
+		if (!dev->info_cached)
+			return AMI_STATUS_ERROR;
+
+		/* It stays UNKNOWN after a failure, so that a later call tries again */
+		if (!strcmp(dev->cached_name, "UNKNOWN") &&
+		    (ami_mfg_get_info(dev, AMI_MFG_PRODUCT_NAME, product_name) == AMI_STATUS_OK))
+			strncpy(dev->cached_name, product_name, sizeof(dev->cached_name) - 1);
+
+		snprintf(buf, AMI_DEV_NAME_SIZE, "%s", dev->cached_name);
+		return AMI_STATUS_OK;
 	}
 
 	/* Legacy sysfs path */

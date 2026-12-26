@@ -93,7 +93,7 @@ struct ami_device {
 	bool                info_cached;        /* True if cached data is valid */
 	char                cached_uuid[33];    /* UUID string */
 	char                cached_state[33];   /* State string */
-	char                cached_name[33];    /* Device name */
+	char                cached_name[33];    /* Device name, UNKNOWN until it is read */
 
 	/* Cached AMC version from IDENTIFY (avoid repeated slow IDENTIFY calls).
 	 * IDENTIFY is expensive (~1s on some AMC firmware), so the result is
@@ -126,10 +126,15 @@ struct ami_device {
 	 * uuid, etc). Fetched once over GCQ then reused so mfg-info reads
 	 * don't re-hit the AMC on every field. Freed in ami_dev_delete(). */
 	struct sdr_repo    *bdinfo_cache;
-	bool                bdinfo_failed;  /* True once a BDINFO fetch failed;
-	                                     * avoids re-timing-out on a device
+	uint64_t            bdinfo_fail_ms; /* Monotonic ms of a failed BDINFO
+	                                     * fetch (or 0), not repeated for
+	                                     * SDR_REPO_CACHE_TTL_MS; avoids
+	                                     * re-timing-out on a device
 	                                     * whose AMC answers IDENTIFY but not
 	                                     * SDR reads (e.g. broken FPT). */
+	bool                flashing;       /* An image is being written: the reply
+	                                     * with the BDINFO would overwrite it
+	                                     * in the memory shared with the AMC. */
 
 	/* Cached FPT, reused like the sensor repos. Anything that may change
 	 * the FPT has to drop it with ami_dev_drop_fpt(). */

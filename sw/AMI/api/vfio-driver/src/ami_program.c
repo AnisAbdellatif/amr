@@ -385,8 +385,11 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 	ami_close_cdev(dev);
 
 	/* last error is set by ami_open_cdev */
-	if (ami_open_cdev(dev) == AMI_STATUS_OK)
+	if (ami_open_cdev(dev) == AMI_STATUS_OK) {
+		dev->flashing = true;
 		ret = do_image_download_gcq(dev, path, boot_device, partition, progress_handler);
+		dev->flashing = false;
+	}
 
 	ami_dev_drop_fpt(dev);
 	ami_pci_unlock();

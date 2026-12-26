@@ -97,6 +97,8 @@ static int fail_chunk;         /* writing this chunk fails */
 static uint32_t pdi_pos;       /* position of the PDI in the image */
 static int n_commands;         /* sent to the AMC, without IDENTIFY */
 static int n_fpt_reads;
+static int n_name_reads;
+static bool fail_mfg;
 static long slept;
 static bool port_awake;        /* the library keeps the port awake */
 static bool port_may_sleep;    /* it did not during a removal or a rescan */
@@ -222,6 +224,8 @@ static int setup(void **state)
 	fail_chunk = -1;
 	pdi_pos = 0;
 	n_commands = 0;
+	n_name_reads = 0;
+	fail_mfg = false;
 	slept = 0;
 	port_awake = false;
 	port_may_sleep = false;
@@ -683,9 +687,10 @@ int ami_gcq_eeprom_write(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_
 
 int ami_mfg_get_info(ami_device *dev, enum ami_mfg_field field, char buf[AMI_MFG_INFO_MAX_STR])
 {
-	/* the AMC may be slow now, and a missed heartbeat stops the GCQ */
 	if (field == AMI_MFG_PRODUCT_NAME)
-		assert_false(dev->gcq_ctx->heartbeat);
+		n_name_reads++;
+	if (fail_mfg)
+		return AMI_STATUS_ERROR;
 	strcpy(buf, "ALVEO V80");
 	return AMI_STATUS_OK;
 }
@@ -1007,6 +1012,26 @@ static void test_strings(void **state)
 	assert_string_equal(buf, "ALVEO V80");
 }
 
+/* The AMC is asked for the name when somebody wants it, once if it answers */
+static void test_name(void **state)
+{
+	char buf[AMI_DEV_NAME_SIZE] = { 0 };
+	ami_device *dev = find();
+
+	assert_int_equal(n_name_reads, 0);
+	fail_mfg = true;
+	assert_int_equal(ami_dev_get_name(dev, buf), AMI_STATUS_OK);
+	assert_string_equal(buf, "UNKNOWN");
+
+	fail_mfg = false;
+	for (int i = 0; i < 2; i++) {
+		assert_int_equal(ami_dev_get_name(dev, buf), AMI_STATUS_OK);
+		assert_string_equal(buf, "ALVEO V80");
+	}
+	assert_int_equal(n_name_reads, 2);
+	ami_dev_delete(&dev);
+}
+
 /* The number of a closed file can belong to another one soon */
 static void test_close_legacy(void **state)
 {
@@ -1181,7 +1206,7 @@ static void test_fpt_cache(void **state)
 	ami_dev_delete(&dev);
 }
 
-/* Only a handle that waits for the AMC has a heartbeat, started last */
+/* Only a handle that waits for the AMC has a heartbeat */
 static void test_heartbeat(void **state)
 {
 	const struct ami_pci_addr addr = { 0, 0xc1, 0, 0 };
@@ -1285,6 +1310,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_device_boot_late, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_device_boot_fails, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_strings, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_name, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_close_legacy, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_out_of_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_eeprom_range, setup, teardown),

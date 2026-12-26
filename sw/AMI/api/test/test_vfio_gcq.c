@@ -231,6 +231,9 @@ static uint8_t *bar0;
 static struct amc_proxy_cmd_request last_request;
 static bool auto_reply;
 static uint32_t auto_rcode;
+static int n_requests;
+static bool heartbeat_paused;
+static uint64_t now_ms = 5000;
 
 static void post_reply(uint16_t cid, uint32_t rcode)
 {
@@ -268,6 +271,7 @@ uint32_t gcq_userspace_write(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t s
 
 	assert_true(size >= sizeof(last_request));
 	memcpy(&last_request, data, sizeof(last_request));
+	n_requests++;
 	if (auto_reply)
 		post_reply(last_request.hdr.cid, auto_rcode);
 	return GCQ_ERRORS_NONE;
@@ -290,8 +294,13 @@ bool gcq_userspace_is_quick_open(gcq_metal_ctx *ctx)
 uint32_t gcq_userspace_pause_heartbeat(gcq_metal_ctx *ctx, bool pause)
 {
 	(void)ctx;
-	(void)pause;
+	heartbeat_paused = pause;
 	return GCQ_ERRORS_NONE;
+}
+
+uint64_t ami_monotonic_ms(void)
+{
+	return now_ms;
 }
 
 uint32_t gcq_userspace_wait_idle(gcq_metal_ctx *ctx, uint32_t timeout_ms)
@@ -563,6 +572,51 @@ static void check_mfg(ami_device *dev, enum ami_mfg_field field, const char *exp
 	assert_string_equal(buf, expected);
 }
 
+/* The board data is read once. A failure is not repeated for a second. */
+static void test_board_data(void **state)
+{
+	uint8_t *reply = &bar0[AMC_SHARED_MEM_OFFSET + 0x32D4 + SDR_TYPE_BDINFO * 0x4000];
+	struct ami_device dev = { .use_userspace_gcq = true, .gcq_ctx = CTX, .cdev = 1 };
+	char buf[AMI_MFG_INFO_MAX_STR];
+	int i;
+
+	(void)state;
+
+	put_header(0xC0, 1);
+	for (i = 0; i < 17; i++) {
+		put_u8(3);
+		put_u8(1);
+		put_u8('a' + i);
+	}
+	put("END", 3);
+	reply[0] = 1;
+	memcpy(&reply[1], sdr, sdr_len);
+	auto_reply = true;
+	n_requests = 0;
+
+	/* The reply would end up in the image */
+	dev.flashing = true;
+	assert_int_equal(ami_mfg_get_info(&dev, AMI_MFG_PRODUCT_NAME, buf), AMI_STATUS_ERROR);
+	assert_int_equal(n_requests, 0);
+	dev.flashing = false;
+
+	auto_rcode = 1;
+	for (i = 0; i < 3; i++)
+		assert_int_equal(ami_mfg_get_info(&dev, AMI_MFG_PRODUCT_NAME, buf), AMI_STATUS_ERROR);
+	assert_int_equal(n_requests, 1);
+	assert_false(heartbeat_paused);
+
+	now_ms += 1000;
+	auto_rcode = AMC_PROXY_RESULT_SUCCESS;
+	check_mfg(&dev, AMI_MFG_PRODUCT_NAME, "b");
+	dev.flashing = true;
+	check_mfg(&dev, AMI_MFG_PRODUCT_NAME, "b");
+	assert_int_equal(n_requests, 2);
+
+	ami_free_sdr_repo(dev.bdinfo_cache);
+	free(dev.bdinfo_cache);
+}
+
 /* The strings have to be the ones of the kernel driver. */
 static void test_mfg_strings(void **state)
 {
@@ -634,6 +688,7 @@ int main(void)
 		gcq_test(test_get_sdr),
 		gcq_test(test_module_request),
 		gcq_test(test_device_boot),
+		gcq_test(test_board_data),
 		cmocka_unit_test(test_mfg_strings),
 	};
 

@@ -110,6 +110,31 @@ static void test_read_hex_data(void **state)
 	assert_int_equal(read_lines("0x100\n", &values, &num), EXIT_FAILURE);
 }
 
+static void test_write_hex_data(void **state)
+{
+	char path[] = "/tmp/test_apputils_XXXXXX";
+	uint32_t values[2048] = { 0x12345678, 1 };
+	uint32_t *read = NULL;
+	uint32_t num = 0;
+	int fd = mkstemp(path);
+
+	assert_true(fd >= 0);
+	close(fd);
+	assert_int_equal(write_hex_data(path, values, 2, sizeof(uint32_t)), EXIT_SUCCESS);
+	assert_int_equal(read_hex_data(path, (void**)&read, &num, sizeof(uint32_t)),
+		EXIT_SUCCESS);
+	assert_int_equal(num, 2);
+	assert_memory_equal(read, values, sizeof(uint32_t) * 2);
+	free(read);
+	unlink(path);
+
+	/* a full disk is noticed when the file is closed, or earlier */
+	assert_int_equal(write_hex_data("/dev/full", values, 1, sizeof(uint32_t)),
+		EXIT_FAILURE);
+	assert_int_equal(write_hex_data("/dev/full", values, 2048, sizeof(uint32_t)),
+		EXIT_FAILURE);
+}
+
 static void test_snapshot_file(void **state)
 {
 	char path[] = "/tmp/test_apputils_XXXXXX";
@@ -208,6 +233,7 @@ int main(void)
 		cmocka_unit_test(test_calc_copy_time),
 		cmocka_unit_test(test_parse_number),
 		cmocka_unit_test(test_read_hex_data),
+		cmocka_unit_test(test_write_hex_data),
 		cmocka_unit_test(test_snapshot_file),
 		cmocka_unit_test(test_read_file_too_large),
 		cmocka_unit_test(test_find_logic_uuid),

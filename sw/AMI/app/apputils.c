@@ -467,7 +467,7 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 		switch (value_size) {
 			case sizeof(uint8_t):
 			{
-				int i = 0;
+				uint32_t i = 0;
 				uint8_t *v = (uint8_t*)malloc(n_lines_done * value_size);
 				if (!v)
 					goto exit;
@@ -481,7 +481,7 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 
 			case sizeof(uint16_t):
 			{
-				int i = 0;
+				uint32_t i = 0;
 				uint16_t *v = (uint16_t*)malloc(n_lines_done * value_size);
 				if (!v)
 					goto exit;
@@ -495,7 +495,7 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 
 			case sizeof(uint32_t):
 			{
-				int i = 0;
+				uint32_t i = 0;
 				uint32_t *v = (uint32_t*)malloc(n_lines_done * value_size);
 				if (!v)
 					goto exit;
@@ -543,7 +543,7 @@ int write_hex_data(const char *fname, void *values, uint32_t num_values,
 	file = fopen(fname, "w");
 
 	if (file) {
-		int i = 0;
+		uint32_t i = 0;
 		for (i = 0; i < num_values; i++) {
 			switch (value_size) {
 				case sizeof(uint8_t):
@@ -563,12 +563,14 @@ int write_hex_data(const char *fname, void *values, uint32_t num_values,
 			}
 		}
 
-		ret = EXIT_SUCCESS;
+		if (!ferror(file))
+			ret = EXIT_SUCCESS;
 	}
 
 exit:
-	if (file)
-		fclose(file);
+	/* this writes the rest, so it can fail too */
+	if (file && (fclose(file) != 0))
+		ret = EXIT_FAILURE;
 
 	return ret;
 }

@@ -171,6 +171,8 @@ static int do_cmd_eeprom_rd(struct app_option *options, int num_args, char **arg
 					printf("Data written to output file.\r\n");
 				} else {
 					APP_ERROR("could not write data to output file");
+					remove(opt->arg);
+					ret = EXIT_FAILURE;
 				}
 			} else {
 				print_hexdump(offset, buf, num, APP_HEXDUMP_GROUPS_8, sizeof(uint8_t));

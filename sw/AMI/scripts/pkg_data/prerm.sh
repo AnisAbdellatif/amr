@@ -19,6 +19,8 @@ echo "Removing ${MOD_NAME} ${MOD_VER_STR}"
 # Leave packaged sources and headers to the package manager.
 src="/usr/src/${MOD_NAME}-${MOD_VER_STR}"
 if [ "${MOD_NAME}" = "ami" ]; then
+    # First, as it may have a sensor file of the module open
+    bash "$src/logger/install.sh" --uninstall || echo "WARNING: could not remove the sensor logger" >&2
     if lsmod | grep -qE '^ami[[:space:]]+[0-9]+[[:space:]]+0([[:space:]]|$)'; then
         rmmod ami || echo "WARNING: could not unload ami" >&2
     fi

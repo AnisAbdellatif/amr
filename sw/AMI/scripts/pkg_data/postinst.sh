@@ -241,6 +241,10 @@ if [ "${MOD_NAME}" = "ami" ]; then
         fi
     done
 
+    # Sensor logger, off until the user enables it
+    bash "/usr/src/${MOD_NAME}-${MOD_VER_STR}/logger/install.sh" ||
+        echo "WARNING: could not install the sensor logger" >&2
+
     echo "SUCCESS: ${MOD_NAME} driver ${MOD_VER_STR} installed and loaded"
 
 elif [ "${MOD_NAME}" = "libami" ]; then

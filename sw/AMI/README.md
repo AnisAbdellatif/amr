@@ -112,11 +112,30 @@ The generated packages produce the following artifacts:
 
  * Driver source code at /usr/src/ami-\<version\>/driver
  * dkms config at /usr/src/ami-\<version\>
+ * Sensor logger at /usr/local/sbin/ami-logger (see below)
  * API header files at /usr/include/ami
  * ami_tool binary at /usr/local/bin
  * libami.so at /usr/local/lib
 
+## Sensor logger
+An optional service which logs the sensors of every card to CSV, one file per card and day, in `/var/log/v80`. It needs
+the kernel driver (with VFIO there are no hwmon sensors). The driver package installs it; with `insmod`, install it by
+hand:
+
+```
+sudo ./logger/install.sh                  # --uninstall removes it
+sudo systemctl enable --now ami-logger    # it is off by default
+```
+Set the interval, the storage limits and the directory in `/etc/default/ami-logger`, then run
+`sudo systemctl restart ami-logger`. The service runs as the user `ami-logger`; everyone can read the logs.
+
+If the older `v80-logger` runs on the host, first run `sudo systemctl disable --now v80-logger`. Its logs in
+`/var/log/v80` are continued.
+
 ## Testing
+
+### Sensor logger
+`./logger/test_ami_logger.sh` runs the logger on a fake sysfs.
 
 ### API
 

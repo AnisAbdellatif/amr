@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Log the sensors of Alveo cards (AMI driver)
+StartLimitIntervalSec=0
+
+[Service]
+User=ami-logger
+# creates /var/log/v80 owned by User= (kept across restarts and reboots)
+LogsDirectory=v80
+EnvironmentFile=/etc/default/ami-logger
+ExecStart=/usr/local/sbin/ami-logger
+Restart=always
+RestartSec=10
+# invalid setting
+RestartPreventExitStatus=78
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

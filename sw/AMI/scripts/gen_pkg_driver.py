@@ -259,6 +259,9 @@ def main(args):
                 if name.endswith(('.c', '.h', 'Makefile')):
 	                driver.append(join(path, name).split(PROJECT_DIR)[-1].split('/', 1)[-1])
 
+        # The sensor logger, installed by postinst.sh
+        driver += ['logger/' + f for f in ('ami_logger.sh', 'ami-logger.service', 'ami-logger.default', 'install.sh')]
+
         config['pkg']              =  {}
         config['pkg']['name']      =  'ami'
         config['pkg']['release']   =  opt.pkg_release

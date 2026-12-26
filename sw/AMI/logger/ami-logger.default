@@ -1,0 +1,12 @@
+# Settings of ami-logger.service. After a change: systemctl restart ami-logger
+
+# Seconds between two samples
+INTERVAL=10
+
+# Delete the oldest logs above this size of LOGDIR, or below this free space
+MAX_MB=1024
+MIN_FREE_MB=2048
+
+# Another directory must be used for nothing else, and the user ami-logger must
+# be able to write to it.
+LOGDIR=/var/log/v80

@@ -820,8 +820,8 @@ int ami_close_cdev(ami_device *dev)
 			gcq_userspace_close(dev->gcq_ctx);
 			gcq_userspace_destroy_context(dev->gcq_ctx);
 			dev->gcq_ctx = NULL;
+			gcq_userspace_deinit();
 		}
-		gcq_userspace_deinit();
 		dev->cdev = AMI_INVALID_FD;
 		return AMI_STATUS_OK;
 	}

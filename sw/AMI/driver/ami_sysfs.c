@@ -501,12 +501,7 @@ static ssize_t read_mfg_field(struct device		*dev,
 	if (!pf_dev)
 		return -ENODEV;
 
-	ret = mutex_lock_killable(&pf_dev->sensor_lock);
-	if (ret) {
-		put_pf_dev_entry(pf_dev);
-		return ret;
-	}
-
+	/* The board info never changes, so there is no need for `sensor_lock`. */
 	repo = find_sdr_repo(
 		pf_dev->sensor_repos,
 		pf_dev->num_sensor_repos,
@@ -514,7 +509,6 @@ static ssize_t read_mfg_field(struct device		*dev,
 	);
 
 	if (!repo || !(repo->num_records)) {
-		mutex_unlock(&pf_dev->sensor_lock);
 		put_pf_dev_entry(pf_dev);
 		return -EINVAL;
 	}
@@ -752,7 +746,7 @@ static ssize_t read_mfg_field(struct device		*dev,
 			break;
 
 		case MAX_POWER_MODE_350W:
-			ret = sprintf(buf, "%s\n", "300W");
+			ret = sprintf(buf, "%s\n", "350W");
 			break;
 
 		default:
@@ -793,7 +787,6 @@ static ssize_t read_mfg_field(struct device		*dev,
 		break;
 	}
 
-	mutex_unlock(&pf_dev->sensor_lock);
 	put_pf_dev_entry(pf_dev);
 	return ret;
 }

@@ -357,8 +357,8 @@ add_test(NAME test_ami_base
 
 # test_ami_driver.c test setup
 
-foreach(header cdev delay device eventfd fs idr kdev_t kernel list pci pid printk
-		semaphore types uaccess version)
+foreach(header cdev delay device eventfd fs idr kdev_t kernel list mutex pci pid printk
+		rwsem semaphore types uaccess version)
 	file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/kernel/linux/${header}.h "#include \"kernel_stub.h\"\n")
 endforeach()
 

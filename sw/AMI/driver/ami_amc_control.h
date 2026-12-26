@@ -34,7 +34,11 @@
 #define AMC_LOG_ADDR_OFF	(0)
 #define AMC_DATA_ADDR_OFF	(AMC_LOG_PAGE_SIZE * AMC_LOG_PAGE_NUM)
 
-#define SENSOR_RSP_LEN		(4096)
+/*
+ * The AMC refuses less than 512 bytes. The size in a reply with readings has
+ * 8 bits, so it is never longer than 258 bytes.
+ */
+#define SENSOR_RSP_LEN		(512)
 
 #define AMC_LOG_ENTRY_SIZE	(96)
 #define AMC_LOG_MAX_RECS	(50)
@@ -78,7 +82,7 @@
 #define SDR_THRESHOLD_MAX_LEN           (4)     /* max possible is uint32 */
 #define UNKNOWN_SENSOR_ID               (-EINVAL)
 
-#define NUM_SENSOR_REPOS                (7)  /* temp, voltage, current, power, total power, board info, fpt */
+#define NUM_SENSOR_REPOS                (6)  /* temp, voltage, current, power (SDR_POWER_TYPE), board info, fpt */
 
 /* note: configurable POWER repos: SDR_TYPE_POWER / SDR_TYPE_TOTAL_POWER */
 #define SDR_POWER_TYPE                  (SDR_TYPE_TOTAL_POWER)
@@ -553,6 +557,9 @@ struct bd_info_record {
  * @num_records: Number of records in this repo.
  * @size: Total repo size in multiples of 8
  * @last_update: Last update timestamp
+ * @last_error: Result of the last refresh of the readings, 0 if it was successful
+ * @last_failure: When this refresh failed
+ * @valid: Set by update_sdr(), cleared by commands which may change the repo
  * @records: List of SDR records - only for sensor repo types
  * @fpt: FPT data - only for FPT type
  * @bd_info: Board info data - only for bdinfo type
@@ -563,6 +570,9 @@ struct sdr_repo {
 	uint8_t		num_records;
 	uint16_t	size;
 	unsigned long	last_update;
+	int		last_error;
+	unsigned long	last_failure;
+	bool		valid;
 	union {
 		struct sdr_record	*records;
 		struct fpt_record	fpt;
@@ -606,6 +616,7 @@ struct amc_version {
  * @version: AMC version
  * @heartbeat_thread: thread that generates heartbest requests
  * @heartbeat_thread_created: flag used to determine if thread has been created
+ * @heartbeat_orphaned: a heartbeat timed out and the AMC has not answered it since
  * @event_cb: callback to be invoked when event occurs
  * @event_cb_data: private data to be passed into the event callback
  * @logging_thread: thead that handles AMC logs
@@ -634,6 +645,7 @@ struct amc_control_ctxt {
 	struct amc_version	version;
 	struct task_struct	*heartbeat_thread;
 	bool			heartbeat_thread_created;
+	bool			heartbeat_orphaned;
 	amc_event_callback	event_cb;
 	void			*event_cb_data;
 	struct task_struct	*logging_thread;

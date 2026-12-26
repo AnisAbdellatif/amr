@@ -66,6 +66,8 @@ static DEFINE_XARRAY_ALLOC(cid_xarray);
 #define HEARTBEAT_FAIL_THRESHOLD        (3)
 /* After the fatal event only every 20th interval is used, i.e. every 10 seconds */
 #define HEARTBEAT_RETRY_INTERVALS       (20)
+/* Give up on an unanswered heartbeat after 10 minutes, the AMC may have lost it in a reset */
+#define HEARTBEAT_GIVE_UP_INTERVALS     (1200)
 
 
 /*****************************************************************************/
@@ -295,7 +297,7 @@ static bool shared_mem_table_is_valid(struct amc_control_ctxt *amc_ctrl_ctxt)
  *
  * Wait for gcq service is fully ready after a reset.
  *
- * Return: None.
+ * Return: true if it is ready.
  */
 static bool gcq_device_is_ready(struct amc_control_ctxt *amc_ctrl_ctxt)
 {
@@ -305,7 +307,7 @@ static bool gcq_device_is_ready(struct amc_control_ctxt *amc_ctrl_ctxt)
 	uint8_t table[sizeof(struct amc_shared_mem)] = { 0 };
 
 	if (!amc_ctrl_ctxt)
-		return -EINVAL;
+		return false;
 
 	for (i = 0; i < retry; i++) {
 		msleep(interval);
@@ -525,6 +527,9 @@ static void release_gcq_cmd(struct amc_proxy_cmd_struct *amc_proxy_cmd)
 		up(&amc_proxy_cmd->cmd_page->sema);
 	}
 
+	if (amc_proxy_cmd->cmd_opcode == AMC_CMD_ID_HEARTBEAT)
+		WRITE_ONCE(((struct amc_control_ctxt *)amc_proxy_cmd->cmd_arg)->heartbeat_orphaned, false);
+
 	kfree(amc_proxy_cmd);
 }
 
@@ -540,6 +545,10 @@ static bool abandon_gcq_cmd(struct amc_proxy_cmd_struct *amc_proxy_cmd)
 	/* The page is still ours here; the release of the command clears this */
 	if (amc_proxy_cmd->cmd_page)
 		WRITE_ONCE(amc_proxy_cmd->cmd_page->orphaned, true);
+
+	/* The same for the heartbeat, as there is only one at a time */
+	if (amc_proxy_cmd->cmd_opcode == AMC_CMD_ID_HEARTBEAT)
+		WRITE_ONCE(((struct amc_control_ctxt *)amc_proxy_cmd->cmd_arg)->heartbeat_orphaned, true);
 
 	return amc_proxy_request_abort(amc_proxy_cmd);
 }
@@ -1154,6 +1163,20 @@ static void release_amc(struct amc_control_ctxt **amc_ctrl_ctxt)
 }
 
 /**
+ * thread_sleep() - sleep in a kernel thread.
+ * @msecs: how long.
+ *
+ * kthread_stop() ends the sleep, msleep_interruptible() would go on.
+ */
+static void thread_sleep(unsigned int msecs)
+{
+	set_current_state(TASK_INTERRUPTIBLE);
+	if (!kthread_should_stop())
+		schedule_timeout(msecs_to_jiffies(msecs));
+	__set_current_state(TASK_RUNNING);
+}
+
+/**
  * heartbeat_health_thread() - the heartbeat health thread
  *
  * @data: the data pointer to the amc control context
@@ -1185,8 +1208,13 @@ static int heartbeat_health_thread(void *data)
 
 	while (1) {
 		if (fatal_event_raised) {
-			/* The AMC may only have been busy, so check now and then if it is back */
-			if (amc_ctxt && (++skipped >= HEARTBEAT_RETRY_INTERVALS)) {
+			/*
+			 * The AMC may only have been busy, so check now and then if it is back.
+			 * It answers all old heartbeats first, so don't pile them up.
+			 */
+			if (amc_ctxt && (++skipped >= HEARTBEAT_RETRY_INTERVALS) &&
+				(!READ_ONCE(amc_ctxt->heartbeat_orphaned) ||
+				(skipped >= HEARTBEAT_GIVE_UP_INTERVALS))) {
 				skipped = 0;
 				ret = submit_gcq_command(amc_ctxt,
 							 GCQ_SUBMIT_CMD_GET_HEARTBEAT,
@@ -1248,7 +1276,7 @@ static int heartbeat_health_thread(void *data)
 			fatal_event_raised = true;
 		}
 
-		msleep_interruptible(HEARTBEAT_REQUEST_INTERVAL);
+		thread_sleep(HEARTBEAT_REQUEST_INTERVAL);
 
 		/* only exit from the thread is within the unset_amc context */
 		if (kthread_should_stop())
@@ -1297,7 +1325,7 @@ static int logging_thread(void *data)
 		if (logging_failed == false) {
 			dump_amc_log(amc_ctxt);
 		}
-		msleep_interruptible(LOGGING_SLEEP_INTERVAL);
+		thread_sleep(LOGGING_SLEEP_INTERVAL);
 
 		/* only exit from the thread is within the unset_amc context */
 		if (kthread_should_stop())

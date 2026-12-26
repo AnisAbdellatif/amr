@@ -41,10 +41,6 @@ extern bool ami_debug_enabled;
  * A domain may have up to 8 digits. */
 #define BDF_STR_LEN (16 + 1)
 
-/* One device-map line: "<BDF string> <minor> <hwmon_id>\n" + NUL.
- * minor/hwmon_id are ints (up to 11 chars each), so 64 is comfortably safe. */
-#define MAP_ENTRY_STR_LEN 64
-
 #define XILINX_ENDPOINT_NAME_SIZE	30
 
 typedef struct {

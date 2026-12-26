@@ -56,7 +56,9 @@
 static struct drv_cdev_struct driver_dev = { { 0 } };  /* Global device */
 
 /* Declared as extern in ami.h */
-bool ami_debug_enabled = true;
+bool ami_debug_enabled;
+module_param(ami_debug_enabled, bool, 0444);
+MODULE_PARM_DESC(ami_debug_enabled, "Print debug messages, also while the cards are probed (default: off)");
 
 /*
  * We need a global device mutex to fetch/delete device handles in situations
@@ -184,57 +186,6 @@ static void amc_event_cb(enum amc_event_id id, void *data)
 	}
 }
 
-/* helper functions */
-
-int my_krealloc(void **buf, int old_size, int new_size, gfp_t flags)
-{
-	void *new_buf = NULL;
-	int copy_size = 0;
-
-	if (!buf || (new_size <= 0) || (old_size < 0))
-		return -EINVAL;
-
-	if (!(*buf)) {
-		*buf = kmalloc(new_size, flags);
-		if (!(*buf))
-			return -ENOMEM;
-		return SUCCESS;
-	}
-
-	/* Allocate the new buffer before freeing the old one, so a failed
-	 * allocation leaves the caller's original buffer intact. */
-	new_buf = kmalloc(new_size, flags);
-	if (!new_buf)
-		return -ENOMEM;
-
-	copy_size = (old_size < new_size) ? old_size : new_size;
-	memcpy(new_buf, *buf, copy_size);
-
-	kfree(*buf);
-	*buf = new_buf;
-
-	return SUCCESS;
-}
-
-int strconcat(char **dst, char src[], int *size)
-{
-	int ret = SUCCESS;
-
-	if (!size || !dst || ((*size) < 0))
-		return -EINVAL;
-
-	ret = my_krealloc((void **)dst, *size, *size + strlen(src), GFP_KERNEL);
-	if (ret)
-		return ret;
-
-	if (!(*dst))
-		return -ENOMEM;
-
-	memcpy(*dst + *size - 1, src, strlen(src) + 1);
-	*size += strlen(src);
-	return SUCCESS;
-}
-
 /*
  * The below registration will export the pci_device_id structure to userspace
  * to allow the hot-plug and module loading system know what module works with
@@ -303,15 +254,15 @@ static void delete_pf_dev_data(struct pf_dev_struct *pf_dev)
 	remove_sysfs(&pf_dev->pci->dev);
 
 	/*
-	 * Wait for a running command. Those which come later fail because of the
+	 * Wait for the running commands. Those which come later fail because of the
 	 * PF_DEV_STATE_SHUTDOWN state.
 	 */
-	down(&pf_dev->ioctl_sema);
+	down_write(&pf_dev->ioctl_sema);
 	shutdown_pf_dev_services(pf_dev);
 	delete_sensors(pf_dev);
 	release_vsec_mem(&pf_dev->endpoints);
 	release_pcie_mem(&pf_dev->pcie_config);
-	up(&pf_dev->ioctl_sema);
+	up_write(&pf_dev->ioctl_sema);
 
 	mutex_lock(&pf_dev_lock);
 	/* This does nothing if the probe failed before there was a minor number. */
@@ -362,7 +313,8 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	pf_dev->pcie_bus_num = dev->bus->number;
 	pf_dev->pcie_device_num = PCI_SLOT(dev->devfn);
 	pf_dev->pcie_function_num = PCI_FUNC(dev->devfn);
-	sema_init(&pf_dev->ioctl_sema, 1);
+	init_rwsem(&pf_dev->ioctl_sema);
+	mutex_init(&pf_dev->ioctl_lock);
 	mutex_init(&pf_dev->app_lock);
 	mutex_init(&pf_dev->sensor_lock);
 	INIT_LIST_HEAD(&pf_dev->apps);
@@ -475,7 +427,7 @@ static int create_pf_dev_data(struct pci_dev *dev)
 		     discover_attempt++) {
 			empty_sdr_count = 0;
 			discover_ret = discover_sensors(pf_dev, &empty_sdr_count);
-			if (!discover_ret)
+			if (!discover_ret || is_amc_stuck(discover_ret))
 				break;
 
 			if (discover_attempt < (SENSOR_DISCOVERY_RETRY_COUNT - 1)) {
@@ -692,19 +644,6 @@ struct pf_dev_struct *get_pf_dev_entry(void *cache, enum pf_dev_cache_type cache
 	mutex_lock(&pf_dev_lock);
 
 	switch (cache_type) {
-	case PF_DEV_CACHE_PCI_DEV:
-	{
-		/*
-		 * The private data can't be used here because the PCI device
-		 * may be bound to another driver.
-		 */
-		int minor = 0;
-		idr_for_each_entry(&pf_dev_idr, entry, minor)
-			if (entry->pci == (struct pci_dev*)cache)
-				break;
-		break;
-	}
-
 	case PF_DEV_CACHE_FILP:
 	{
 		struct file *filp = (struct file*)cache;
@@ -865,127 +804,48 @@ int kill_pf_dev_apps(struct pf_dev_struct *pf_dev, int sig)
 }
 
 /**
- * create_map_str() - Create a device mapping string.
- * @map_str: Output parameter for the string - must be NULL
- * @map_str_sz: Output parameter for the string size - must be 0
+ * devices_show() - Sysfs read callback for 'devices' attribute.
+ * @drv: Driver that this attribute belongs to.
+ * @buf: Output character buffer.
  *
- * This function is used to allow the user to see what BDF numbers
+ * This attribute is used to allow the user to see what BDF numbers
  * correspond to which device files. For example, the string:
- *      2
- *      c1:00.0 1 3
- *      21:00.0 2 4
+ *	2
+ *	c1:00.0 1 3
+ *	21:00.0 2 4
  * ...means that there are two devices attached to the driver;
  * the device c1:00.0 has a character device file at /dev/ami1 and a hwmon tree
  * at /sys/class/hwmon3; the device 21:00.0 has a character device file at
  * /dev/ami2 and a hwmon tree at /sys/class/hwmon4. If the PCI domain of a
  * device is not 0, its number comes first, as in 0001:c1:00.0.
  *
- * Return: 0 or negative error code
- */
-static int create_map_str(char **map_str, int *map_str_sz)
-{
-	int ret = 0;
-	int num_entries = 0;
-	struct pci_dev *pci = NULL;
-	struct pf_dev_struct *pf_dev = NULL;
-	char temp[MAP_ENTRY_STR_LEN] = { 0 };
-	char *map = NULL;
-	int map_sz = 1;
-
-	if (!map_str || !map_str_sz || (*map_str) || (*map_str_sz != 0))
-		return -EINVAL;
-
-	map_sz = 1;
-	map = kzalloc(map_sz, GFP_KERNEL);
-
-	if (!map) {
-		ret = -ENOMEM;
-		goto fail;
-	}
-
-	while ((pci = pci_get_device(PCIE_VENDOR_ID, PCIE_DEVICE_ID, pci)) != NULL) {
-		pf_dev = get_pf_dev_entry(pci, PF_DEV_CACHE_PCI_DEV);
-
-		/* Not our device, or it is being probed or removed. */
-		if (!pf_dev)
-			continue;
-
-		snprintf(temp,
-			sizeof(temp),
-			"%s %d %d\n",
-			pf_dev->bdf_str,
-			MINOR(pf_dev->cdev.cdev_num),
-			pf_dev->hwmon_id);
-		put_pf_dev_entry(pf_dev);
-
-		if (strconcat(&map, temp, &map_sz)) {
-			pci_dev_put(pci);
-			ret = -ENOMEM;
-			goto fail;
-		}
-		num_entries++;
-	}
-
-	/* Add number of entries to top of map. */
-	*map_str_sz = 1;
-	*map_str = kzalloc(*map_str_sz, GFP_KERNEL);
-
-	if (!(*map_str)) {
-		ret = -ENOMEM;
-		goto fail;
-	}
-
-	snprintf(temp, sizeof(temp), "%d\n", num_entries);
-	if (strconcat(map_str, temp, map_str_sz)) {
-		ret = -ENOMEM;
-		goto fail;
-	}
-	if (strconcat(map_str, map, map_str_sz)) {
-		ret = -ENOMEM;
-		goto fail;
-	}
-	kfree(map);
-	return SUCCESS;
-
-fail:
-	if (*map_str) {
-		kfree(*map_str);
-		*map_str = NULL;
-		*map_str_sz = 0;
-	}
-
-	if (map)
-		kfree(map);
-
-	return ret;
-}
-
-/**
- * devices_show() - Sysfs read callback for 'devices' attribute.
- * @drv: Driver that this attribute belongs to.
- * @buf: Output character buffer.
- *
  * Return: Number of bytes written to output buffer.
  */
 static ssize_t devices_show(struct device_driver *drv, char *buf)
 {
-	int ret = 0;
-	char *map_str = NULL;
-	int map_str_sz = 0;
+	struct pf_dev_struct *pf_dev = NULL;
+	int minor = 0;
+	int num_entries = 0;
 	int n = 0;
 
 	if (!drv || !buf)
 		return 0;
 
-	ret = create_map_str(&map_str, &map_str_sz);
+	mutex_lock(&pf_dev_lock);
 
-	if (!ret && map_str) {
-		n = snprintf(buf, PAGE_SIZE, "%s", map_str);
-		if (n >= PAGE_SIZE)
-			n = PAGE_SIZE - 1;
-		kfree(map_str);
-	}
+	/* Devices which are being probed or removed are not enabled. */
+	idr_for_each_entry(&pf_dev_idr, pf_dev, minor)
+		if (pf_dev->enabled)
+			num_entries++;
 
+	n = scnprintf(buf, PAGE_SIZE, "%d\n", num_entries);
+
+	idr_for_each_entry(&pf_dev_idr, pf_dev, minor)
+		if (pf_dev->enabled)
+			n += scnprintf(buf + n, PAGE_SIZE - n, "%s %d %d\n",
+				pf_dev->bdf_str, minor, pf_dev->hwmon_id);
+
+	mutex_unlock(&pf_dev_lock);
 	return n;
 }
 static DRIVER_ATTR_RO(devices);
@@ -1087,7 +947,6 @@ static int __init vmc_entry(void)
 		goto remove_device_attr;
 
 	/* Create 'ami_debug_enabled' attribute - the user may write to it at once. */
-	ami_debug_enabled = false;
 	ret = driver_create_file(&pcie_driver_core.driver, &driver_attr_ami_debug_enabled);
 	if (ret)
 		goto remove_version_attr;

@@ -25,8 +25,8 @@
  * few hundred milliseconds, so wait here first, mirroring the budget used by
  * gcq_attach_consumer() for the equivalent problem later in bring-up.
  */
-#define VSEC_MAGIC_MAX_ATTEMPTS  (30)   /* Roughly 30 seconds */
-#define VSEC_MAGIC_RETRY_MS      (1000)
+#define VSEC_MAGIC_MAX_ATTEMPTS  (300)   /* Roughly 30 seconds */
+#define VSEC_MAGIC_RETRY_MS      (100)
 
 /* Xilinx VSEC in the PCIe extended configuration space */
 #define VSEC_HDR_OFFSET			0x04	/* Length [31:20] */

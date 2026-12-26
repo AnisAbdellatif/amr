@@ -11,7 +11,8 @@
 #include <linux/pci.h>
 #include <linux/pid.h>
 #include <linux/list.h>
-#include <linux/semaphore.h>
+#include <linux/mutex.h>
+#include <linux/rwsem.h>
 
 #include "ami.h"
 #include "ami_vsec.h"
@@ -70,8 +71,6 @@ struct pf_dev_application {
 
 /**
  * enum pf_dev_cache_type() - List of possible pf_dev_struct cache locations
- * @PF_DEV_CACHE_PCI_DEV: pf_dev is looked up by its struct pci_dev, which may be
- *   any PCI device
  * @PF_DEV_CACHE_FILP: pf_dev is stored in the pf_dev_application struct which is
  *   the private data of struct file
  * @PF_DEV_CACHE_INODE: pf_dev is stored inside cdev struct which is inside an inode
@@ -85,7 +84,6 @@ struct pf_dev_application {
  * The cache simply serves as a lookup for the actual pointer that should be used.
  */
 enum pf_dev_cache_type {
-	PF_DEV_CACHE_PCI_DEV,
 	PF_DEV_CACHE_FILP,
 	PF_DEV_CACHE_INODE,
 	PF_DEV_CACHE_DEV,
@@ -99,12 +97,19 @@ enum pf_dev_cache_type {
  * @pcie_config: PCI specific data
  * @endpoints: PCI endpoints (UUID, sGCQ, etc...)
  * @amc_ctrl_ctxt: AMC data struct.
- * @ioctl_sema: Semaphore used by the IOCTL handler. The remove callback takes it to
- *   wait for a running command.
+ * @ioctl_sema: Every IOCTL command holds it shared while it runs. The remove
+ *   callback takes it exclusively to wait for the running commands.
+ * @ioctl_lock: Mutex which allows only one IOCTL command at a time to use the flash,
+ *   the BARs, the EEPROM, the modules or the boot settings, see `dev_unlocked_ioctl`.
+ *   It is taken before @ioctl_sema: a command which waits here for a long flash
+ *   does not hold @ioctl_sema yet, so the remove callback only has to wait for the
+ *   commands which run. The remove callback never takes this mutex.
  * @sensor_refresh: Sensor update interval in milliseconds.
  * @num_sensor_repos: Number of discovered sensor repos.
  * @sensor_repos: Discovered sensor repos.
- * @sensor_lock: Mutex protecting the data cached in @sensor_repos. It is held
+ * @sensor_lock: Mutex protecting the readings and the FPT in @sensor_repos. All
+ *   else in there, such as labels, limits and board info, only changes before the
+ *   sysfs and hwmon attributes exist and may be read without it. It is held
  *   while a sGCQ command refreshes that data, which may take minutes if the AMC
  *   hangs, so take it with `mutex_lock_killable`. Nothing else may be locked and
  *   no signals may be sent while holding it.
@@ -137,7 +142,8 @@ struct pf_dev_struct {
 	pcie_config_struct         *pcie_config;
 	endpoints_struct           *endpoints;
 	struct amc_control_ctxt    *amc_ctrl_ctxt;  /* Only applicable for PF0 */
-	struct semaphore            ioctl_sema;
+	struct rw_semaphore         ioctl_sema;
+	struct mutex                ioctl_lock;
 	uint16_t                    sensor_refresh;
 	uint8_t                     num_sensor_repos;
 	struct sdr_repo            *sensor_repos;
@@ -216,9 +222,5 @@ struct pf_dev_struct *get_pf_dev_entry(void *cache, enum pf_dev_cache_type cache
  * Return: None
  */
 void put_pf_dev_entry(struct pf_dev_struct *pf_dev);
-
-/* helper functions */
-int my_krealloc(void **buf, int old_size, int new_size, gfp_t flags);
-int strconcat(char **dst, char src[], int *size);
 
 #endif /* AMI_TOP_H */

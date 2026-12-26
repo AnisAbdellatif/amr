@@ -138,6 +138,30 @@ static bool ioctl_needs_admin(unsigned int cmd)
 }
 
 /**
+ * ioctl_is_shared() - Check if an IOCTL command may run next to any other.
+ * @cmd: IOCTL command.
+ *
+ * These commands must not wait for a flash, which takes minutes. They only use
+ * data which has its own lock: `app_lock` or `sensor_lock`. The hwmon callbacks
+ * read the sensors in the same way, and they never waited for a command. A sensor
+ * request to the AMC does not use the shared memory of the other requests.
+ *
+ * Return: true if the command does not need `ioctl_lock`.
+ */
+static bool ioctl_is_shared(unsigned int cmd)
+{
+	switch (cmd) {
+	case AMI_IOC_APP_SETUP:
+	case AMI_IOC_GET_SENSOR_VALUE:
+	case AMI_IOC_SET_SENSOR_REFRESH:
+		return true;
+
+	default:
+		return false;
+	}
+}
+
+/**
  * check_bar_data() - Check a BAR request before allocating a buffer for it.
  * @dev: PCI device struct.
  * @data: Request passed in from userspace.
@@ -203,9 +227,14 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	/* This is is already reference counted  */
 	pf_dev = app->pf_dev;
 
-	/* Acquire semaphore */
-	if (down_interruptible(&(pf_dev->ioctl_sema)))
+	/* This order lets the device be removed while commands wait, see `ioctl_lock`. */
+	if (!ioctl_is_shared(cmd) && mutex_lock_interruptible(&pf_dev->ioctl_lock))
 		return -ERESTARTSYS;
+
+	/* This only waits if the device is being removed. */
+	ret = down_read_killable(&pf_dev->ioctl_sema);
+	if (ret)
+		goto unlock;
 
 	/*
 	 * Check device state. This must be done with the semaphore held because
@@ -328,10 +357,10 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		}
 
 		/*
-		 * Using kvzalloc because the PDI buffer will be too large
-		 * for kzalloc (around 4-6MB)
+		 * Using kvmalloc because the PDI buffer will be too large
+		 * for kmalloc (around 4-6MB)
 		 */
-		buf = kvzalloc(data.size, GFP_KERNEL);
+		buf = kvmalloc(data.size, GFP_KERNEL);
 
 		if (!buf) {
 			ret = -ENOMEM;
@@ -340,6 +369,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 		/* Read actual data buffer. `addr` is a pointer to uint8_t */
 		if (!copy_from_user(buf, (uint8_t*)data.addr, data.size)) {
+			expire_fpt(pf_dev);
 			if (data.partition == AMI_IOC_FPT_UPDATE_MAGIC)
 				ret = update_fpt(
 					pf_dev,
@@ -419,6 +449,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
+		expire_fpt(pf_dev);
 		ret = copy_partition(
 			pf_dev,
 			data.src_device,
@@ -486,7 +517,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 
 		/* Allocate memory for payload buffer. */
-		buf = kvzalloc(data.num * sizeof(uint32_t), GFP_KERNEL);
+		buf = kvmalloc(data.num * sizeof(uint32_t), GFP_KERNEL);
 
 		if (!buf) {
 			ret = -ENOMEM;
@@ -575,6 +606,10 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
+		ret = refresh_fpt(pf_dev);
+		if (ret)
+			goto done;
+
 		ret = read_fpt_hdr(pf_dev, data.boot_device, &hdr);
 		if (!ret) {
 				data.version = hdr.version;
@@ -604,21 +639,9 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			goto done;
 		}
 
-		/* Must update FPT SDR */
-		ret = update_sdr(pf_dev, SDR_TYPE_FPT);
-
-		if (ret) {
-			AMI_ERR(
-				pf_dev->amc_ctrl_ctxt,
-				"Could not update FPT SDR"
-			);
+		ret = refresh_fpt(pf_dev);
+		if (ret)
 			goto done;
-		}
-
-		AMI_WARN(
-			pf_dev->amc_ctrl_ctxt,
-			"Updated FPT SDR"
-		);
 
 		ret = read_fpt_partition(
 			pf_dev,
@@ -664,6 +687,7 @@ long dev_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		AMI_DBG(pf_dev->amc_ctrl_ctxt, "Set FPT partition 0x%X boot_device 0x%X type 0x%08X, base_addr 0x%08X, size 0x%08X flags 0x%08X",
 			data.partition, data.boot_device, data.type, data.base_addr, data.size, data.flags);
 
+		expire_fpt(pf_dev);
 		ret = submit_gcq_command(pf_dev->amc_ctrl_ctxt,
 				GCQ_SUBMIT_CMD_SET_FPT_PARTITION, 0, (uint8_t*)&data, sizeof(data));
 		if (ret)
@@ -890,7 +914,12 @@ done:
 	if (efd_ctx)
 		eventfd_ctx_put(efd_ctx);
 
-	up(&(pf_dev->ioctl_sema));
+	up_read(&pf_dev->ioctl_sema);
+
+unlock:
+	if (!ioctl_is_shared(cmd))
+		mutex_unlock(&pf_dev->ioctl_lock);
+
 	return ret;
 }
 

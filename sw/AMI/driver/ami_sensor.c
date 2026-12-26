@@ -470,7 +470,7 @@ static int parse_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
  * @repo_type: The repo type.
  * @repo: Pointer to sdr_repo struct which will hold the SDR records.
  *
- * Return: 0 or negative error code.
+ * Return: 0 or negative error code, see is_amc_stuck().
  */
 static int get_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 		enum gcq_sdr_repo_type	repo_type,
@@ -502,7 +502,8 @@ static int get_sdr(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				 SDR_RESP_LEN);
 	if (ret) {
 		AMI_ERR(amc_ctrl_ctxt, "Submit command failed");
-		ret = -EIO;
+		if (!is_amc_stuck(ret))
+			ret = -EIO;
 		goto done;
 	}
 
@@ -592,8 +593,7 @@ static enum gcq_sdr_repo_type discovery_repos[NUM_SENSOR_REPOS] = {
 	SDR_TYPE_TEMP,
 	SDR_TYPE_VOLTAGE,
 	SDR_TYPE_CURRENT,
-	SDR_TYPE_POWER,
-	SDR_TYPE_TOTAL_POWER,
+	SDR_POWER_TYPE,
 	SDR_TYPE_BDINFO,
 	SDR_TYPE_FPT,
 };
@@ -640,8 +640,9 @@ int discover_sensors(struct pf_dev_struct *pf_dev, int *empty_sdr_count)
 			if (ret && (ret != -ENODATA))
 				delete_repo_records(pf_dev, &pf_dev->sensor_repos[i]);
 
-			/* Success, legitimately empty, or OOM: no point retrying. */
-			if ((ret == SUCCESS) || (ret == -ENODATA) || (ret == -ENOMEM))
+			/* Success, legitimately empty, OOM or no answer: no point retrying. */
+			if ((ret == SUCCESS) || (ret == -ENODATA) || (ret == -ENOMEM) ||
+				is_amc_stuck(ret))
 				break;
 
 			if (attempt < (SDR_FETCH_RETRY_COUNT - 1)) {
@@ -762,6 +763,8 @@ int update_sdr(struct pf_dev_struct *pf_dev, enum gcq_sdr_repo_type repo_type)
 
 	if (!ret) {
 		delete_repo_records(pf_dev, repo);
+		new_repo->last_update = jiffies;
+		new_repo->valid = true;
 		memcpy(repo, new_repo, sizeof(struct sdr_repo));
 		mutex_unlock(&pf_dev->sensor_lock);
 	} else {
@@ -770,6 +773,47 @@ int update_sdr(struct pf_dev_struct *pf_dev, enum gcq_sdr_repo_type repo_type)
 
 	kfree(new_repo);
 	return ret;
+}
+
+/*
+ * Read the FPT again if the stored one is too old or was changed.
+ */
+int refresh_fpt(struct pf_dev_struct *pf_dev)
+{
+	int ret = 0;
+	struct sdr_repo *repo = NULL;
+
+	if (!pf_dev)
+		return -EINVAL;
+
+	repo = find_sdr_repo(pf_dev->sensor_repos,
+			     pf_dev->num_sensor_repos,
+			     SDR_TYPE_FPT);
+
+	if (repo && repo->valid && time_before(jiffies, repo->last_update + FPT_MAX_AGE))
+		return 0;
+
+	ret = update_sdr(pf_dev, SDR_TYPE_FPT);
+
+	if (ret)
+		AMI_ERR(pf_dev->amc_ctrl_ctxt, "Could not update FPT SDR");
+	else
+		AMI_DBG(pf_dev->amc_ctrl_ctxt, "Updated FPT SDR");
+
+	return ret;
+}
+
+/*
+ * Make the next refresh_fpt() read the FPT again.
+ */
+void expire_fpt(struct pf_dev_struct *pf_dev)
+{
+	struct sdr_repo *repo = find_sdr_repo(pf_dev->sensor_repos,
+					      pf_dev->num_sensor_repos,
+					      SDR_TYPE_FPT);
+
+	if (repo)
+		repo->valid = false;
 }
 
 /**
@@ -865,7 +909,8 @@ struct sdr_repo *find_sdr_repo(struct sdr_repo		*sensor_repos,
  * the values in the, already existing, sensor repos which are passed as an
  * argument.
  *
- * This function updates the `last_update` member of each SDR repo.
+ * This function updates the `last_update` member of each SDR repo, or
+ * `last_error` and `last_failure`.
  *
  * Return: 0 on success or negative error code.
  */
@@ -883,6 +928,7 @@ static int get_all_sensors(struct amc_control_ctxt	*amc_ctrl_ctxt,
 	uint8_t val_wire_len = 0;
 	int num_sensor = 0;
 	int buf_index = 0, rec_start_buf_index = 0;
+	bool interrupted = false;
 	struct sdr_record *rec = NULL;
 
 	if (!amc_ctrl_ctxt || !sensor_repo)
@@ -902,6 +948,7 @@ static int get_all_sensors(struct amc_control_ctxt	*amc_ctrl_ctxt,
 				 SENSOR_RSP_LEN);
 	if (ret) {
 		AMI_ERR(amc_ctrl_ctxt, "Submit command failed");
+		interrupted = (ret == -EINTR) || (ret == -ERESTARTSYS);
 		ret = -EIO;
 		goto done;
 	}
@@ -1004,11 +1051,31 @@ done:
 	if (ret == SUCCESS) {
 		AMI_DBG(amc_ctrl_ctxt, "Successfully fetched sensors");
 		sensor_repo->last_update = jiffies;
+		sensor_repo->last_error = 0;
 	} else {
 		AMI_ERR(amc_ctrl_ctxt, "Failed to fetch sensors");
+
+		/* A signal for this reader says nothing about the sensors */
+		if (!interrupted) {
+			sensor_repo->last_error = ret;
+			sensor_repo->last_failure = jiffies;
+		}
 	}
 
 	return ret;
+}
+
+/**
+ * is_stale() - Check if the sensor refresh interval has passed.
+ * @pf_dev: Pointer to top level PCI data struct.
+ * @stamp: Start of the interval.
+ *
+ * Return: true if the interval has passed or if there is none.
+ */
+static bool is_stale(struct pf_dev_struct *pf_dev, unsigned long stamp)
+{
+	return (pf_dev->sensor_refresh == 0) ||
+		((jiffies - stamp) * 1000 / HZ > pf_dev->sensor_refresh);
 }
 
 /**
@@ -1017,6 +1084,10 @@ done:
  * @pf_dev: Pointer to top level PCI data struct.
  * @gcq_cmd: The CMD code to submit; used to populate payload fields.
  * @fresh: boolean indicating if the value came from the cache or over sGCQ
+ *
+ * After a failure, this returns the same error until the refresh interval has
+ * passed. Otherwise reading all attributes of a card with an AMC which hangs
+ * would wait for one timeout per attribute.
  *
  * The caller must hold `sensor_lock`; this also applies to the
  * `read_*_sensors` functions below.
@@ -1027,8 +1098,6 @@ static int read_sensors(struct pf_dev_struct	*pf_dev,
 			enum gcq_submit_cmd_req gcq_cmd,
 			bool			*fresh)
 {
-	unsigned long stamp = 0;
-	unsigned long delta = 0;
 	struct sdr_repo *repo = NULL;
 	enum gcq_sdr_repo_type repo_type = SDR_TYPE_MAX;
 
@@ -1070,10 +1139,10 @@ static int read_sensors(struct pf_dev_struct	*pf_dev,
 	if (!repo)
 		return -ENODEV;
 
-	stamp = jiffies;
-	delta = (long)stamp - (long)repo->last_update;
+	if (repo->last_error && !is_stale(pf_dev, repo->last_failure))
+		return repo->last_error;
 
-	if ((pf_dev->sensor_refresh == 0) || ((delta * 1000 / HZ) > pf_dev->sensor_refresh)) {
+	if (is_stale(pf_dev, repo->last_update)) {
 		if (fresh)
 			*fresh = true;
 
@@ -1297,7 +1366,6 @@ unlock:
  */
 int read_board_info(struct pf_dev_struct *pf_dev, struct bd_info_record *bd_info)
 {
-	int ret = 0;
 	struct sdr_repo *repo = NULL;
 
 	if (!pf_dev || !bd_info)
@@ -1310,15 +1378,10 @@ int read_board_info(struct pf_dev_struct *pf_dev, struct bd_info_record *bd_info
 	if (!repo)
 		return -EINVAL;
 
-	ret = mutex_lock_killable(&pf_dev->sensor_lock);
-	if (ret)
-		return ret;
-
+	/* The board info never changes, so there is no need for `sensor_lock`. */
 	if (!(repo->num_records))
-		ret = -ENODATA;
-	else
-		*bd_info = *repo->bd_info;
+		return -ENODATA;
 
-	mutex_unlock(&pf_dev->sensor_lock);
-	return ret;
+	*bd_info = *repo->bd_info;
+	return 0;
 }

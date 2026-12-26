@@ -20,7 +20,9 @@
 /* Defines                                                                    */
 /******************************************************************************/
 
-#define AMI_TASK_SLEEP_MS (100)
+#define AMI_TASK_IDLE_MS         (5)
+#define AMI_TASK_MAX_BUSY_PASSES (8)
+#define AMI_REPLY_RETRY_MS       (100)
 
 #define AMI_NAME "AMI"
 
@@ -1498,20 +1500,31 @@ static void vProxyDriverTask(void* pvArgs)
 	AMIProxyMboxMsg xMBoxData   = { 0 };
 	AMI_CMD_REQUEST xCmdRequest = { { { { 0 } } } };
 	uint32_t ulStartMs          = 0;
+	uint8_t ucBusyPasses        = 0;
 
 	for (;;) {
 		ulStartMs                 = ulOSAL_GetUptimeMs();
 		uint32_t ulCmdRequestSize = sizeof(AMI_CMD_REQUEST);
+		uint32_t ulPendTimeoutMs  = AMI_TASK_IDLE_MS;
+		uint32_t ulPendStartMs    = 0;
+		int iPendStatus           = OSAL_ERRORS_NONE;
+		uint8_t ucFreeIndex       = 0;
 
-		/* Check on incoming FW_IF data (rx path) */
-		if (FW_IF_ERRORS_NONE ==
-			pxThis->pxFwIf->read(pxThis->pxFwIf,
-				(uint64_t)pxThis->ulFwIfPort,
-				(uint8_t*)&xCmdRequest,
-				&ulCmdRequestSize,
-				FW_IF_TIMEOUT_NO_WAIT)) {
+		/*
+		 * Check on incoming FW_IF data (rx path). A request without a free slot would be
+		 * lost, so it stays in the ring until there is one. Only this task changes ucInUse.
+		 */
+		if ((OK == iFindNextFreeRxDataIndex(&ucFreeIndex)) &&
+			(FW_IF_ERRORS_NONE ==
+				pxThis->pxFwIf->read(pxThis->pxFwIf,
+					(uint64_t)pxThis->ulFwIfPort,
+					(uint8_t*)&xCmdRequest,
+					&ulCmdRequestSize,
+					FW_IF_TIMEOUT_NO_WAIT))) {
 			int iStatus     = ERROR;
 			uint8_t ucIndex = 0;
+
+			ulPendTimeoutMs = OSAL_TIMEOUT_NO_WAIT;
 
 			/* Handle request based on opcode, Store data internally and raise event */
 			switch (xCmdRequest.xHdr.ulOpCode) {
@@ -1883,9 +1896,14 @@ static void vProxyDriverTask(void* pvArgs)
 			}
 		}
 
-		/* Check for new MBox data (tx path) */
-		if (OSAL_ERRORS_NONE ==
-			iOSAL_MBox_Pend(pxThis->pvOsalMBoxHdl, (void*)&xMBoxData, OSAL_TIMEOUT_NO_WAIT)) {
+		/* Check for new MBox data (tx path), an idle pass waits here */
+		ulPendStartMs = ulOSAL_GetUptimeMs();
+		iPendStatus = iOSAL_MBox_Pend(pxThis->pvOsalMBoxHdl, (void*)&xMBoxData, ulPendTimeoutMs);
+
+		/* Do not count the wait as task time */
+		ulStartMs += ulOSAL_GetUptimeMs() - ulPendStartMs;
+
+		if (OSAL_ERRORS_NONE == iPendStatus) {
 			AMIProxyCmdResp xCmdResponse = { { { { { { 0 } } } } } };
 			uint32_t xCmdResponseSize    = sizeof(AMIProxyCmdResp);
 			uint32_t ulValidMsg          = TRUE;
@@ -1966,6 +1984,17 @@ static void vProxyDriverTask(void* pvArgs)
                     (uint8_t*)&xCmdResponse,
                     xCmdResponseSize,
                     FW_IF_TIMEOUT_NO_WAIT);
+
+				/* The ring holds only a few replies, give the host time to read them */
+				for (int i = 0; (FW_IF_ERRORS_NONE != iStatus) && (i < AMI_REPLY_RETRY_MS); i++) {
+					iOSAL_Task_SleepMs(1);
+					iStatus = pxThis->pxFwIf->write(pxThis->pxFwIf,
+						(uint64_t)pxThis->ulFwIfPort,
+						(uint8_t*)&xCmdResponse,
+						xCmdResponseSize,
+						FW_IF_TIMEOUT_NO_WAIT);
+				}
+
 				if (FW_IF_ERRORS_NONE == iStatus) {
 					if (OSAL_ERRORS_NONE ==
 						iOSAL_Mutex_Take(pxThis->pvOsalMutexHdl, OSAL_TIMEOUT_WAIT_FOREVER)) {
@@ -1986,8 +2015,15 @@ static void vProxyDriverTask(void* pvArgs)
 				}
 			}
 		}
-		pxThis->pulStatCounters[AMI_PROXY_STATS_TASK_TIME_MS] =
-			UTIL_ELAPSED_TIME_MS(ulStartMs) iOSAL_Task_SleepMs(AMI_TASK_SLEEP_MS);
+		pxThis->pulStatCounters[AMI_PROXY_STATS_TASK_TIME_MS] = UTIL_ELAPSED_TIME_MS(ulStartMs)
+
+		/* Let tasks of the same and lower priority run during a burst of commands */
+		if ((OSAL_TIMEOUT_NO_WAIT != ulPendTimeoutMs) && (OSAL_ERRORS_NONE != iPendStatus)) {
+			ucBusyPasses = 0;
+		} else if (AMI_TASK_MAX_BUSY_PASSES <= ++ucBusyPasses) {
+			ucBusyPasses = 0;
+			iOSAL_Task_SleepMs(1);
+		}
 	}
 }
 

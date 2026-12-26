@@ -655,8 +655,7 @@ static inline bool gcq_can_consume(GCQRing *ring, void *base)
 static inline bool gcq_can_produce(GCQRing *ring, void *base)
 {
     uint32_t hw_consumed = gcq_read32((void *)ring->ullRingConsumedAddr);
-    uint32_t next_produced = ring->ulRingProduced + 1;
-    return (next_produced != hw_consumed);
+    return (ring->ulRingProduced - hw_consumed) < ring->ulRingNumSlots;
 }
 
 /* Unread CQ entries (monotonic produced/consumed counters, 4 slots in hardware). */

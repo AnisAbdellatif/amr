@@ -171,6 +171,23 @@ static void test_card_off_the_bus(void **state)
 	assert_false(gcq_can_consume(&ring, NULL));
 }
 
+/* Entries the firmware has not taken yet are not overwritten. */
+static void test_full_queue(void **state)
+{
+	uint32_t consumed = UINT32_MAX - 1;  /* the counters wrap around */
+	GCQRing ring = { .ullRingConsumedAddr = (uintptr_t)&consumed, .ulRingNumSlots = 4 };
+
+	(void)state;
+	for (uint32_t used = 0; used < 4; used++) {
+		ring.ulRingProduced = consumed + used;
+		assert_true(gcq_can_produce(&ring, NULL));
+	}
+	ring.ulRingProduced = consumed + 4;
+	assert_false(gcq_can_produce(&ring, NULL));
+	consumed++;
+	assert_true(gcq_can_produce(&ring, NULL));
+}
+
 /* Sessions start at different command IDs. All 4 are equal once in 2^48 runs. */
 static void test_random_first_cid(void **state)
 {
@@ -223,6 +240,7 @@ int main(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_bar0_size),
 		cmocka_unit_test(test_card_off_the_bus),
+		cmocka_unit_test(test_full_queue),
 		cmocka_unit_test(test_random_first_cid),
 		cmocka_unit_test(test_thread_signals),
 	};

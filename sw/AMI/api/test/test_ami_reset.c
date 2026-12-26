@@ -71,6 +71,9 @@ struct fake_func {
 	const char *base;
 };
 
+/* power control of a port while no card is being reset */
+#define PORT_POWER	"auto\n"
+
 static struct fake_func funcs[6];
 static int              n_funcs;
 static char             root[PATH_MAX];      /* the fake tree is below this */
@@ -86,6 +89,7 @@ static bool             list_domains;        /* the driver lists domains other t
 static bool             interrupt;           /* the user wants to stop the first removal */
 static uint32_t         skip_events;         /* progress events not sent */
 static uint64_t         progress_total;      /* bytes reported to the caller */
+static bool             port_awake;          /* the library keeps the port awake */
 static long             slept;               /* ms */
 static int              other_lock = -1;     /* the PCI lock of another process */
 static long             other_lock_ms;       /* how long it is held */
@@ -192,6 +196,9 @@ static void add_func(const char *name, const char *port, const char *state)
 	make_file("", 0, path);
 	snprintf(path, sizeof(path), "/sys/devices/%s/config", port);
 	make_file(config, sizeof(config), path);
+	make_dir("/sys/devices/%s/power", port, "");
+	snprintf(path, sizeof(path), "/sys/devices/%s/power/control", port);
+	make_file(PORT_POWER, strlen(PORT_POWER), path);
 	snprintf(target, sizeof(target), "../../../devices/%s", port);
 	make_path(path, "/sys/bus/pci/devices/%s", port);
 	unlink(path);
@@ -228,6 +235,7 @@ static int setup(void **state)
 	list_domains = false;
 	interrupt = false;
 	skip_events = 0;
+	port_awake = false;
 	slept = 0;
 
 	make_dir("/run", "", "");
@@ -247,6 +255,9 @@ static int remove_entry(const char *path, const struct stat *st, int type, struc
 
 static int teardown(void **state)
 {
+	/* every way out restores the port */
+	assert_false(port_awake);
+
 	return nftw(root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
 }
 
@@ -417,7 +428,13 @@ ssize_t __wrap_write(int fd, const void *buf, size_t size)
 			if (funcs[i].state)
 				funcs[i].state = (fail_probes > 0 && fail_probes--) ? "NO_AMC\n" : "READY\n";
 		}
+	} else if (!strcmp(file, "control")) {
+		port_awake = !port_awake;
+		assert_int_equal(size, strlen(port_awake ? "on" : PORT_POWER));
+		assert_memory_equal(buf, port_awake ? "on" : PORT_POWER, size);
 	} else if (!strcmp(file, "config")) {
+		/* a port that sleeps would lose the card here */
+		assert_true(port_awake);
 		event((*(const uint16_t*)buf & 0x40) ? "reset" : "release", "");
 		return __real_write(fd, buf, size);
 	}
@@ -474,6 +491,7 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 	}
 
 	if (request == AMI_IOC_DEVICE_BOOT) {
+		assert_true(port_awake);
 		assert_true(is_locked(LOCK_SH));
 		event("boot", "");
 	}
@@ -1066,6 +1084,44 @@ void test_hot_reset(void **state)
 	ami_dev_delete(&dev);
 }
 
+/* The port stays awake during a reset, which the fake kernel checks. */
+void test_port_power(void **state)
+{
+	ami_device *dev = find("c1:00.0");
+	char control[PATH_MAX] = { 0 };
+
+	/* restored while the lock is held, see __wrap_write() */
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_false(port_awake);
+
+	/* also if the card does not come back */
+	get_func("0000:c1:00.1")->lost = true;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_false(port_awake);
+	get_func("0000:c1:00.1")->lost = false;
+	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_OK);
+
+	/* it cannot be kept awake: nothing is touched */
+	events[0] = '\0';
+	fail_write = "/power/control";
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
+	assert_string_equal(events, "");
+	assert_non_null(dev);
+	fail_write = NULL;
+
+	/* no power management: nothing to do */
+	make_path(control, "/sys/devices/0000:c0:01.0/power/control");
+	assert_int_equal(unlink(control), 0);
+	port_awake = true;
+	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_OK);
+	assert_true(port_awake);
+	port_awake = false;
+	ami_dev_delete(&dev);
+}
+
 void test_hot_reset_errors(void **state)
 {
 	ami_device *dev = find("c1:00.0");
@@ -1558,6 +1614,7 @@ int main(void)
 		RESET_TEST(test_first_error),
 		RESET_TEST(test_scan_error),
 		RESET_TEST(test_hot_reset),
+		RESET_TEST(test_port_power),
 		RESET_TEST(test_hot_reset_errors),
 		RESET_TEST(test_hot_reset_aved),
 		RESET_TEST(test_boot),

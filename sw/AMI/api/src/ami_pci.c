@@ -54,6 +54,7 @@
 #define PCI_BRIDGE_CTL_BUS_RESET	(0x40)
 
 #define SYSFS_ENABLE			"1"
+#define SYSFS_POWER_ON			"on"
 #define SYSFS_PCI_DEVICES		"/sys/bus/pci/devices"
 #define SYSFS_PCI_DRIVERS		"/sys/bus/pci/drivers"
 #define SYSFS_PCI_RESCAN		"/sys/bus/pci/rescan"
@@ -68,7 +69,9 @@ static __thread struct {
 	int      depth;
 	bool     exclusive;
 	sigset_t signals;  /* mask to restore, if exclusive */
-} lock = { .fd = AMI_INVALID_FD };
+	int      port;     /* power control of a port kept awake, or invalid */
+	char     port_power[16];  /* what to restore there */
+} lock = { .fd = AMI_INVALID_FD, .port = AMI_INVALID_FD };
 
 /*****************************************************************************/
 /* Local function definitions                                                */
@@ -397,6 +400,13 @@ void ami_pci_unlock(void)
 	if ((lock.depth == 0) || (--lock.depth > 0))
 		return;
 
+	if (lock.port != AMI_INVALID_FD) {
+		/* if this fails, the port stays awake, which does no harm */
+		(void)!write(lock.port, lock.port_power, strlen(lock.port_power));
+		close(lock.port);
+		lock.port = AMI_INVALID_FD;
+	}
+
 	/* the file stays: removing it would let two processes lock two files */
 	if (lock.fd != AMI_INVALID_FD)
 		close(lock.fd);
@@ -406,6 +416,49 @@ void ami_pci_unlock(void)
 	/* last, a pending signal may end the process here */
 	if (lock.exclusive)
 		pthread_sigmask(SIG_SETMASK, &lock.signals, NULL);
+}
+
+/*
+ * Keep the port above a device awake.
+ */
+int ami_pci_keep_port_awake(const struct ami_pci_addr *addr)
+{
+	char port[AMI_PCI_NAME_MAX] = { 0 };
+	char path[PCI_PATH_MAX] = { 0 };
+	ssize_t len = 0;
+	int fd = AMI_INVALID_FD;
+
+	/* a boot may end in a hot reset of the same card */
+	if (lock.port != AMI_INVALID_FD)
+		return AMI_STATUS_OK;
+
+	if (ami_pci_port(addr, port) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
+	snprintf(path, PCI_PATH_MAX, SYSFS_PCI_DEVICES "/%s/power/control", port);
+	fd = open(path, O_RDWR | O_CLOEXEC);
+
+	if (fd == AMI_INVALID_FD) {
+		/* a kernel without power management does not suspend ports */
+		if (errno == ENOENT)
+			return AMI_STATUS_OK;
+
+		return AMI_API_ERROR_M(AMI_ERROR_EBADF, "%s: %s", path, strerror(errno));
+	}
+
+	errno = 0;
+	len = read(fd, lock.port_power, sizeof(lock.port_power) - 1);
+
+	if ((len <= 0) || (write(fd, SYSFS_POWER_ON, strlen(SYSFS_POWER_ON)) < 0)) {
+		int err = errno;
+
+		close(fd);
+		return AMI_API_ERROR_M(AMI_ERROR_EIO, "%s: %s", path, strerror(err));
+	}
+
+	lock.port_power[len] = '\0';
+	lock.port = fd;
+	return AMI_STATUS_OK;
 }
 
 /*

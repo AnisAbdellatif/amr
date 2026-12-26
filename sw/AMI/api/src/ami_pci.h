@@ -174,6 +174,21 @@ int ami_pci_lock(bool exclusive);
 void ami_pci_unlock(void);
 
 /**
+ * ami_pci_keep_port_awake() - Keep the port above a device awake.
+ * @addr: Full address of the device, which must still be in the PCI tree.
+ *
+ * With every function of a card removed, the kernel may suspend the port above
+ * it. The link of a suspended port does not come up again after a reset: the
+ * card boots, but stays off the bus. So call this before the first function is
+ * removed for a reset. ami_pci_unlock() restores the setting of the port.
+ *
+ * The exclusive lock must be held. Sudo/root permissions are required.
+ *
+ * Return: AMI_STATUS_OK or AMI_STATUS_ERROR.
+ */
+int ami_pci_keep_port_awake(const struct ami_pci_addr *addr);
+
+/**
  * ami_pci_remove() - Remove a device from the PCI tree.
  * @addr: Full address of the device.
  *

@@ -501,6 +501,9 @@ static int device_boot(struct ami_device **dev, uint32_t partition)
 	if (ami_pci_find_card(&addr, funcs, &n_funcs) != AMI_STATUS_OK)
 		return AMI_STATUS_ERROR;
 
+	if (ami_pci_keep_port_awake(&addr) != AMI_STATUS_OK)
+		return AMI_STATUS_ERROR;
+
 	for (int i = 0; i < n_funcs; i++)
 		bound[i] = ami_pci_bound(&funcs[i], "vfio-pci");
 

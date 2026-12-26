@@ -98,6 +98,7 @@ static uint32_t pdi_pos;       /* position of the PDI in the image */
 static int n_commands;         /* sent to the AMC, without IDENTIFY */
 static int n_fpt_reads;
 static int n_name_reads;
+static int n_identify;
 static bool fail_mfg;
 static long slept;
 static bool port_awake;        /* the library keeps the port awake */
@@ -589,6 +590,7 @@ void ami_gcq_collect_replies(gcq_metal_ctx *ctx)
 int ami_gcq_send_identify(gcq_metal_ctx *ctx, uint8_t *major, uint8_t *minor, uint8_t *patch)
 {
 	assert_true(ctx->open);
+	n_identify++;
 
 	if (dead)
 		return -1;
@@ -1220,6 +1222,22 @@ static void test_heartbeat(void **state)
 	ami_dev_delete(&dev);
 }
 
+/* An AMC that does not answer is not asked again at once, that takes 5 s */
+static void test_no_answer(void **state)
+{
+	const struct ami_pci_addr addr = { 0, 0xc1, 0, 0 };
+	char buf[AMI_DEV_STATE_SIZE] = { 0 };
+	ami_device *dev = NULL;
+
+	dead = true;
+	n_identify = 0;
+	assert_int_equal(ami_dev_open_addr(&dev, &addr, true), AMI_STATUS_OK);
+	assert_int_equal(ami_dev_get_state(dev, buf), AMI_STATUS_OK);
+	assert_string_equal(buf, "NO_AMC");
+	assert_int_equal(n_identify, 1);
+	ami_dev_delete(&dev);
+}
+
 /* An AMC of another version: flashing and booting only, as with the kernel driver */
 static void test_compat(void **state)
 {
@@ -1317,6 +1335,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_flash_order, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_fpt_cache, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_heartbeat, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_no_answer, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_compat, setup, teardown),
 	};
 

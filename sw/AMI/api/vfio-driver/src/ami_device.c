@@ -754,7 +754,11 @@ int ami_open_cdev(ami_device *dev)
 					dev->amc_ver_minor = amc_min;
 					dev->amc_ver_patch = amc_pat;
 					dev->amc_ver_cache_ms = ami_monotonic_ms();
+					dev->amc_probe_failed = false;
 					heartbeat = amr_amc_is_supported(amc_maj, amc_min);
+				} else {
+					dev->amc_probe_failed = true;
+					dev->amc_probe_fail_ms = ami_monotonic_ms();
 				}
 			}
 

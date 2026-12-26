@@ -365,6 +365,7 @@ int ami_gcq_device_boot(gcq_metal_ctx *ctx, uint32_t boot_device);
  * @partition: Target partition number
  * @pdi_md5: MD5 checksum of entire PDI file
  * @total_pdi_size: Total size of PDI file
+ * @settle: Wait after the reply, for an AMC that may reply before it is done
  * @progress_cb: Optional progress callback
  * @cb_data: Data passed to progress callback
  *
@@ -380,6 +381,7 @@ int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx,
                                 uint32_t partition,
                                 const uint8_t *pdi_md5,
                                 uint32_t total_pdi_size,
+                                bool settle,
                                 ami_event_handler progress_cb,
                                 void *cb_data);
 
@@ -395,6 +397,7 @@ int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx,
  * @partition: Target partition number (usually magic number for live-load type)
  * @pdi_md5: MD5 checksum of entire PDI file
  * @total_pdi_size: Total size of PDI file
+ * @settle: Wait after the reply, for an AMC that may reply before it is done
  * @progress_cb: Optional progress callback
  * @cb_data: Data passed to progress callback
  *
@@ -410,6 +413,7 @@ int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx,
                                uint32_t partition,
                                const uint8_t *pdi_md5,
                                uint32_t total_pdi_size,
+                               bool settle,
                                ami_event_handler progress_cb,
                                void *cb_data);
 

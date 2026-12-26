@@ -782,6 +782,7 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
                                      uint32_t partition,
                                      const uint8_t *pdi_md5,
                                      uint32_t total_pdi_size,
+                                     bool settle,
                                      ami_event_handler progress_cb,
                                      void *cb_data)
 {
@@ -821,8 +822,8 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
      * CRITICAL: Use offset 0 for 6MB chunks (fits in 8MB buffer).
      * We write to: bar0 + AMC_SHARED_MEM_OFFSET + data_buffer_start
      * Firmware reads from: shared_mem_base + data_buffer_start
-     * All chunks overwrite the same buffer, so firmware MUST copy to DDR
-     * before next chunk arrives (hence all the wait_idle delays).
+     * All chunks overwrite the same buffer, so firmware MUST be done with one
+     * before the next one arrives (see @settle).
      */
     data_offset = data_buffer_start;
 
@@ -957,25 +958,23 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
     }
 
     /*
-     * Pace APC work — legacy kernel driver blocked inside one ioctl per chunk.
-     * Live-load must let in_band run iAPC_PdiProgram before the next chunk.
-     *
-     * CRITICAL: All these delays are necessary for reliability. Each chunk writes
-     * to the SAME 8MB buffer (start=0x32D4), so firmware MUST finish copying chunk N
-     * to DDR before we send chunk N+1, or we get data corruption and boot failures.
+     * CRITICAL: Each chunk is written to the SAME 8MB buffer (start=0x32D4). If the
+     * AMC may reply before it is done with chunk N, only these delays keep chunk N+1
+     * from corrupting it. The image itself needs a moment to start after a live-load.
      */
     if (is_live_load) {
         (void)gcq_userspace_wait_idle(ctx, 120000);
         if (is_last_chunk)
             usleep(1000000);
-        else
+        else if (settle)
             usleep(200000);
-    } else if (chunk_num == 0) {
-        usleep(250000);
-    } else if (chunk_num >= 10 || chunk_len != req.pdi_payload.size) {
-        usleep(300000);  /* tail chunk / late OSPI */
-    } else {
-        usleep(150000);
+    } else if (settle) {
+        if (chunk_num == 0)
+            usleep(250000);
+        else if (chunk_num >= 10 || chunk_len != req.pdi_payload.size)
+            usleep(300000);  /* tail chunk / late OSPI */
+        else
+            usleep(150000);
     }
 
     (void)gcq_userspace_wait_idle(ctx, 60000);
@@ -1007,13 +1006,14 @@ int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx,
                                 uint32_t partition,
                                 const uint8_t *pdi_md5,
                                 uint32_t total_pdi_size,
+                                bool settle,
                                 ami_event_handler progress_cb,
                                 void *cb_data)
 {
     return ami_gcq_pdi_chunk_common(ctx, AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD,
                                     chunk_data, chunk_len, chunk_num, chunk_size_kb,
                                     is_last_chunk, boot_device, partition,
-                                    pdi_md5, total_pdi_size, progress_cb, cb_data);
+                                    pdi_md5, total_pdi_size, settle, progress_cb, cb_data);
 }
 
 /**
@@ -1032,6 +1032,7 @@ int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx,
                                uint32_t partition,
                                const uint8_t *pdi_md5,
                                uint32_t total_pdi_size,
+                               bool settle,
                                ami_event_handler progress_cb,
                                void *cb_data)
 {
@@ -1043,7 +1044,7 @@ int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx,
     return ami_gcq_pdi_chunk_common(ctx, AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD,
                                     chunk_data, chunk_len, chunk_num, chunk_size_kb,
                                     is_last_chunk, boot_device, partition,
-                                    pdi_md5, total_pdi_size, progress_cb, cb_data);
+                                    pdi_md5, total_pdi_size, settle, progress_cb, cb_data);
 }
 
 /**

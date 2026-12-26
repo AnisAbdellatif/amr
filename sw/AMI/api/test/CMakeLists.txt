@@ -119,6 +119,7 @@ target_include_directories(test_vfio_gcq PRIVATE
 target_link_libraries(test_vfio_gcq
 	cmocka
 	pthread
+	-Wl,--wrap=usleep
 )
 
 add_test(NAME test_vfio_gcq

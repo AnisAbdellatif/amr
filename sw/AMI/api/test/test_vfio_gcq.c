@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* External includes */
 #include "cmocka.h"
@@ -24,6 +25,7 @@
 #include "gcq_userspace.h"
 #include "ami_amc_shared_mem.h"
 #include "ami_gcq_common.h"
+#include "ami_ioctl.h"
 #include "ami_sdr.h"
 
 #define ARRAY_LEN(a)	(sizeof(a) / sizeof((a)[0]))
@@ -234,6 +236,7 @@ static uint32_t auto_rcode;
 static int n_requests;
 static bool heartbeat_paused;
 static uint64_t now_ms = 5000;
+static long slept_us;
 
 static void post_reply(uint16_t cid, uint32_t rcode)
 {
@@ -308,6 +311,12 @@ uint32_t gcq_userspace_wait_idle(gcq_metal_ctx *ctx, uint32_t timeout_ms)
 	(void)ctx;
 	(void)timeout_ms;
 	return GCQ_ERRORS_NONE;
+}
+
+int __wrap_usleep(useconds_t usec)
+{
+	slept_us += usec;
+	return 0;
 }
 
 static int gcq_setup(void **state)
@@ -433,7 +442,7 @@ static void test_chunk_result(void **state)
 
 		auto_rcode = rcode;
 		ret = ami_gcq_pdi_download_chunk(CTX, chunk, sizeof(chunk), 0, 1, true, 0, 0,
-			md5, sizeof(chunk), NULL, NULL);
+			md5, sizeof(chunk), false, NULL, NULL);
 		assert_int_equal(ret, rcode ? -1 : 0);
 	}
 
@@ -442,10 +451,44 @@ static void test_chunk_result(void **state)
 	((struct amc_shared_mem *)&bar0[AMC_SHARED_MEM_OFFSET])->data.amc_data_start = 0xFFFFF000;
 	auto_rcode = AMC_PROXY_RESULT_SUCCESS;
 	assert_int_equal(ami_gcq_pdi_download_chunk(CTX, chunk, sizeof(chunk), 0, 1, true, 0, 0,
-		md5, sizeof(chunk), NULL, NULL), -1);
+		md5, sizeof(chunk), false, NULL, NULL), -1);
 
 	assert_int_equal(last_request.hdr.opcode, AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD);
 	assert_memory_equal(&bar0[AMC_SHARED_MEM_OFFSET + 0x1000], chunk, sizeof(chunk));
+}
+
+/* Time after the reply, for an AMC that may reply before the chunk is written */
+static void test_chunk_settle(void **state)
+{
+	const uint8_t md5[MD5_SIZE] = { 0 };
+	const uint8_t chunk[256] = { 0 };
+
+	(void)state;
+
+	auto_reply = true;
+	auto_rcode = AMC_PROXY_RESULT_SUCCESS;
+
+	for (uint32_t num = 0; num <= 10; num++) {
+		slept_us = 0;
+		assert_int_equal(ami_gcq_pdi_download_chunk(CTX, chunk, sizeof(chunk), num, 1,
+			num == 10, 0, 0, md5, 11 * 1024, false, NULL, NULL), 0);
+		assert_int_equal(slept_us, 0);
+		assert_int_equal(ami_gcq_pdi_download_chunk(CTX, chunk, sizeof(chunk), num, 1,
+			num == 10, 0, 0, md5, 11 * 1024, true, NULL, NULL), 0);
+		assert_true(slept_us >= 150000);
+	}
+
+	/* a live-loaded image always gets time to start */
+	for (int settle = 0; settle <= 1; settle++) {
+		slept_us = 0;
+		assert_int_equal(ami_gcq_pdi_program_chunk(CTX, chunk, sizeof(chunk), 0, 1, false,
+			0, AMI_IOC_PDI_PROGRAM_MAGIC, md5, 2048, settle, NULL, NULL), 0);
+		assert_int_equal(slept_us, settle ? 200000 : 0);
+		slept_us = 0;
+		assert_int_equal(ami_gcq_pdi_program_chunk(CTX, chunk, sizeof(chunk), 1, 1, true,
+			0, AMI_IOC_PDI_PROGRAM_MAGIC, md5, 2048, settle, NULL, NULL), 0);
+		assert_int_equal(slept_us, 1000000);
+	}
 }
 
 /* The size sent with a copy is the one of the buffer behind the address. */
@@ -684,6 +727,7 @@ int main(void)
 		gcq_test(test_cid_wrap),
 		gcq_test(test_late_reply),
 		gcq_test(test_chunk_result),
+		gcq_test(test_chunk_settle),
 		gcq_test(test_partition_copy),
 		gcq_test(test_get_sdr),
 		gcq_test(test_module_request),

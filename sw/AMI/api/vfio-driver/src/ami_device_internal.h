@@ -223,6 +223,14 @@ int ami_dev_open_addr(ami_device **dev, const struct ami_pci_addr *addr, bool wa
 int ami_dev_open_ready(ami_device *dev);
 
 /**
+ * ami_dev_is_amc_responsive() - Ask the AMC for its version, at most once a second.
+ * @dev: Device handle.
+ *
+ * Return: True if the AMC answers, its version is in the handle then.
+ */
+bool ami_dev_is_amc_responsive(ami_device *dev);
+
+/**
  * ami_dev_free_sensors() - Free the list of sensors of a device.
  * @dev: Device handle.
  */

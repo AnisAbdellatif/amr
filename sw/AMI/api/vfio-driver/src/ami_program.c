@@ -112,6 +112,31 @@ close:
 	return ret;
 }
 
+/*
+ * True if a reply to a chunk means that it is in the flash and verified, or
+ * loaded. The firmware does so since 3.1, others may reply earlier.
+ */
+static bool replies_when_done(ami_device *dev)
+{
+	return ami_dev_is_amc_responsive(dev) &&
+		((dev->amc_ver_major > 3) ||
+		 ((dev->amc_ver_major == 3) && (dev->amc_ver_minor >= 1)));
+}
+
+/*
+ * Let the AMC finish what it was asked for and drop old replies. This always
+ * takes @msec with @settle, for an AMC that may reply before it is done.
+ */
+static void settle_gcq(ami_device *dev, bool settle, uint32_t msec)
+{
+	if (settle)
+		ami_msleep(msec);
+	else
+		(void)gcq_userspace_wait_idle(dev->gcq_ctx, msec);
+
+	ami_gcq_collect_replies(dev->gcq_ctx);
+}
+
 /**
  * do_image_download_vfio() - Perform image download via VFIO/GCQ (chunked transfer)
  * @dev: Device handle.
@@ -158,6 +183,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 	uint32_t chunk_num;
 	uint32_t bytes_sent = 0;
 	bool rewrite_boot_tag = false;
+	bool settle = false;
 
 	#define INVALID_BOOT_TAG       0xFFFFFFFF
 	#define BOOT_TAG_CHUNK          0
@@ -168,12 +194,14 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 	if (!dev->gcq_ctx)
 		return AMI_STATUS_ERROR;
 
+	/* This may send IDENTIFY, which starts the heartbeats again */
+	settle = !replies_when_done(dev);
+
 	/* Pause heartbeats — 4-slot CQ must not see HB completions mid-chunk */
 	gcq_userspace_pause_heartbeat(dev->gcq_ctx, true);
 
 	/* Brief settle after GCQ open (IDENTIFY optional; rcode 3 is non-fatal on some builds) */
-	usleep(200000);
-	ami_gcq_collect_replies(dev->gcq_ctx);
+	settle_gcq(dev, settle, 200);
 
 	/* Read entire file */
 	if (read_file(path, &img_data, &img_size) != AMI_STATUS_OK) {
@@ -234,6 +262,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 			partition,
 			pdi_md5,
 			img_size,
+			settle,
 			NULL,
 			NULL
 		);
@@ -276,6 +305,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 				partition,
 				pdi_md5,
 				img_size,
+				settle,
 				progress_handler,
 				progress_handler ? &progress : NULL
 			) :
@@ -290,6 +320,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 				partition,
 				pdi_md5,
 				img_size,
+				settle,
 				progress_handler,
 				progress_handler ? &progress : NULL
 			);
@@ -323,6 +354,7 @@ static int do_image_download_gcq(ami_device *dev, const char *path, uint8_t boot
 			partition,
 			pdi_md5,
 			img_size,
+			settle,
 			progress_handler,
 			progress_handler ? &progress : NULL
 		);
@@ -342,8 +374,7 @@ cleanup:
 		gcq_userspace_pause_heartbeat(dev->gcq_ctx, false);
 
 		/* Aggressive cleanup after flash to ensure clean state for subsequent BOOT_SEL */
-		ami_msleep(100);  /* Let AMC finish flash write operations */
-		ami_gcq_collect_replies(dev->gcq_ctx);
+		settle_gcq(dev, settle, 100);
 
 		fprintf(stderr, "[FLASH] Cleanup complete - GCQ state reset\n");
 	}
@@ -554,8 +585,7 @@ static int device_boot(struct ami_device **dev, uint32_t partition)
 	}
 
 	/* Drop any orphaned responses from the PDI download before BOOT_SEL */
-	ami_msleep(100);
-	ami_gcq_collect_replies((*dev)->gcq_ctx);
+	settle_gcq(*dev, !replies_when_done(*dev), 100);
 
 	if (ami_gcq_device_boot((*dev)->gcq_ctx, partition) != 0)
 		return AMI_API_ERROR(AMI_ERROR_EIO);

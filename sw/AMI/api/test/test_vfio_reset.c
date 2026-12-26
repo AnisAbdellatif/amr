@@ -86,6 +86,7 @@ static const char *fail_write; /* writes to paths with this fail */
 static int n_open;             /* open contexts */
 static int n_init;             /* references to the GCQ driver */
 static int amc_major;          /* AMC version */
+static int amc_minor;
 static bool dead;              /* the AMC does not answer */
 static bool dies;              /* the AMC does not survive a reset */
 static bool aved;                 /* the card is not an AMR card */
@@ -99,6 +100,7 @@ static int n_commands;         /* sent to the AMC, without IDENTIFY */
 static int n_fpt_reads;
 static int n_name_reads;
 static int n_identify;
+static int n_settle;           /* chunks sent with extra time */
 static bool fail_mfg;
 static long slept;
 static bool port_awake;        /* the library keeps the port awake */
@@ -215,6 +217,7 @@ static int setup(void **state)
 	n_open = 0;
 	n_init = 0;
 	amc_major = 3;
+	amc_minor = 1;
 	dead = false;
 	dies = false;
 	aved = false;
@@ -556,6 +559,13 @@ uint32_t gcq_userspace_pause_heartbeat(gcq_metal_ctx *ctx, bool pause)
 	return GCQ_ERRORS_NONE;
 }
 
+uint32_t gcq_userspace_wait_idle(gcq_metal_ctx *ctx, uint32_t timeout_ms)
+{
+	(void)timeout_ms;
+	assert_true(ctx->open);
+	return GCQ_ERRORS_NONE;
+}
+
 void gcq_userspace_clear_log_index_for_bdf(const char *bdf)
 {
 	(void)bdf;
@@ -596,7 +606,7 @@ int ami_gcq_send_identify(gcq_metal_ctx *ctx, uint8_t *major, uint8_t *minor, ui
 		return -1;
 
 	*major = amc_major;
-	*minor = 1;
+	*minor = amc_minor;
 	*patch = 0;
 	return 0;
 }
@@ -651,7 +661,7 @@ int ami_gcq_partition_copy(gcq_metal_ctx *ctx, uint32_t src_device, uint32_t src
 
 int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t len,
 	uint32_t num, uint32_t size_kb, bool last, uint32_t boot_device, uint32_t partition,
-	const uint8_t *md5, uint32_t total, ami_event_handler progress, void *cb_data)
+	const uint8_t *md5, uint32_t total, bool settle, ami_event_handler progress, void *cb_data)
 {
 	char what[64] = { 0 };
 
@@ -660,6 +670,7 @@ int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t
 		(num > 0) ? "" :
 		(*(const uint32_t *)&data[pdi_pos + 0x14] == 0xffffffff) ? "-notag" : "-tag",
 		last ? "-last" : "");
+	n_settle += settle;
 	if (progress)
 		progress(AMI_EVENT_STATUS_OK, len, cb_data);
 	if (fail_chunk == (int)num)
@@ -669,8 +680,9 @@ int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t
 
 int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx, const uint8_t *data, uint32_t len,
 	uint32_t num, uint32_t size_kb, bool last, uint32_t boot_device, uint32_t partition,
-	const uint8_t *md5, uint32_t total, ami_event_handler progress, void *cb_data)
+	const uint8_t *md5, uint32_t total, bool settle, ami_event_handler progress, void *cb_data)
 {
+	n_settle += settle;
 	return flash("live");
 }
 
@@ -1168,6 +1180,42 @@ static void test_flash_order(void **state)
 	ami_dev_delete(&dev);
 }
 
+/* Only an AMC that replies when a chunk is written gets the next one at once */
+static void test_flash_settle(void **state)
+{
+	static const struct {
+		int major;
+		int minor;
+		bool dead;
+		bool settle;
+	} amc[] = {
+		{ 3, 1, false, false },
+		{ 3, 2, false, false },
+		{ 4, 0, false, false },
+		{ 3, 0, false, true },
+		{ 2, 0, false, true },
+		{ 3, 1, true, true },
+	};
+	char image[PATH_MAX] = { 0 };
+
+	make_file("/run", "image", 1024 * 1024 + 100);
+	make_path(image, "/run/image");
+
+	for (size_t i = 0; i < sizeof(amc) / sizeof(amc[0]); i++) {
+		amc_major = amc[i].major;
+		amc_minor = amc[i].minor;
+		dead = amc[i].dead;
+		ami_device *dev = find();
+
+		n_settle = 0;
+		slept = 0;
+		assert_int_equal(ami_prog_download_pdi(dev, image, 0, 1, NULL), AMI_STATUS_OK);
+		assert_int_equal(n_settle, amc[i].settle ? 3 : 0);
+		assert_int_equal(slept, amc[i].settle ? 300 : 0);
+		ami_dev_delete(&dev);
+	}
+}
+
 /* One request for all partitions, but never an old FPT after a write */
 static void test_fpt_cache(void **state)
 {
@@ -1333,6 +1381,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_out_of_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_eeprom_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_flash_order, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_flash_settle, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_fpt_cache, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_heartbeat, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_no_answer, setup, teardown),

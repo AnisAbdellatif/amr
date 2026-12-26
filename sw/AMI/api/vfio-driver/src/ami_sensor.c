@@ -1061,7 +1061,7 @@ int ami_sensor_discover(ami_device *dev)
 						continue;
 					}
 
-					strncpy(sensor->name, sensor_name, AMI_SENSOR_MAX_STR - 1);
+					memcpy(sensor->name, sensor_name, strnlen(sensor_name, AMI_SENSOR_MAX_STR - 1));
 					sensor->next = NULL;
 
 					/* Add to linked list */

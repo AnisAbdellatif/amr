@@ -1269,7 +1269,7 @@ int ami_dev_read_uuid(ami_device *dev, char buf[AMI_LOGIC_UUID_SIZE])
 			return AMI_API_ERROR_M(AMI_ERROR_ERET, "no logic uuid");
 
 		memset(buf, 0x00, AMI_LOGIC_UUID_SIZE);
-		strncpy(buf, raw_buf, AMI_LOGIC_UUID_SIZE - 1);
+		memcpy(buf, raw_buf, strnlen(raw_buf, AMI_LOGIC_UUID_SIZE - 1));
 		ret = AMI_STATUS_OK;
 	}
 
@@ -1580,7 +1580,7 @@ int ami_dev_get_pci_cpulist(ami_device *dev, char buf[AMI_PCI_CPULIST_SIZE])
 		/* Strip newline */
 		raw_buf[strcspn(raw_buf, "\r\n")] = 0;
 		memset(buf, 0x00, AMI_PCI_CPULIST_SIZE);
-		strncpy(buf, raw_buf, AMI_PCI_CPULIST_SIZE - 1);
+		memcpy(buf, raw_buf, strnlen(raw_buf, AMI_PCI_CPULIST_SIZE - 1));
 		ret = AMI_STATUS_OK;
 	}
 
@@ -1779,7 +1779,7 @@ int ami_dev_get_state(ami_device *dev, char buf[AMI_DEV_STATE_SIZE])
 		/* Strip newline */
 		raw_buf[strcspn(raw_buf, "\r\n")] = 0;
 		memset(buf, 0x00, AMI_DEV_STATE_SIZE);
-		strncpy(buf, raw_buf, AMI_DEV_STATE_SIZE - 1);
+		memcpy(buf, raw_buf, strnlen(raw_buf, AMI_DEV_STATE_SIZE - 1));
 		ret = AMI_STATUS_OK;
 	}
 
@@ -1807,7 +1807,7 @@ int ami_dev_get_name(ami_device *dev, char buf[AMI_DEV_NAME_SIZE])
 		/* It stays UNKNOWN after a failure, so that a later call tries again */
 		if (!strcmp(dev->cached_name, "UNKNOWN") &&
 		    (ami_mfg_get_info(dev, AMI_MFG_PRODUCT_NAME, product_name) == AMI_STATUS_OK))
-			strncpy(dev->cached_name, product_name, sizeof(dev->cached_name) - 1);
+			snprintf(dev->cached_name, sizeof(dev->cached_name), "%s", product_name);
 
 		snprintf(buf, AMI_DEV_NAME_SIZE, "%s", dev->cached_name);
 		return AMI_STATUS_OK;
@@ -1818,7 +1818,7 @@ int ami_dev_get_name(ami_device *dev, char buf[AMI_DEV_NAME_SIZE])
 		/* Strip newline */
 		raw_buf[strcspn(raw_buf, "\r\n")] = 0;
 		memset(buf, 0x00, AMI_DEV_NAME_SIZE);
-		strncpy(buf, raw_buf, AMI_DEV_NAME_SIZE - 1);
+		memcpy(buf, raw_buf, strnlen(raw_buf, AMI_DEV_NAME_SIZE - 1));
 		ret = AMI_STATUS_OK;
 	}
 

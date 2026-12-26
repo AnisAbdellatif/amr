@@ -20,8 +20,7 @@ else ifeq ($(DRIVER_PROFILE),kernel)
     # Kernel driver (default)
     SRC_DIRS  := ./src
     INC_DIRS  := ./include ./src
-    # not for vfio-driver, where -O2 still finds strncpy truncations
-    CFLAGS_DRIVER := -O2
+    CFLAGS_DRIVER :=
     $(info Building kernel driver)
 else
     $(error Invalid DRIVER_PROFILE=$(DRIVER_PROFILE). Must be: kernel or userspace)
@@ -49,7 +48,7 @@ endif
 INC_FLAGS := $(addprefix -I,$(INC_DIRS))
 
 # The -MMD and -MP flags together generate Makefiles for us
-CFLAGS  := $(INC_FLAGS) -MMD -MP -Wall -Werror -fpic $(CFLAGS_DRIVER)
+CFLAGS  := $(INC_FLAGS) -MMD -MP -O2 -Wall -Werror -fpic $(CFLAGS_DRIVER)
 
 # LDFLAGS: -lpthread is only needed for VFIO userspace driver (GCQ logging thread)
 ifeq ($(DRIVER_PROFILE),userspace)

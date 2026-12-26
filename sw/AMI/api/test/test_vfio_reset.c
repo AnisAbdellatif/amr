@@ -94,6 +94,7 @@ static bool fail_sensors;
 static int fail_chunk;         /* writing this chunk fails */
 static int n_commands;         /* sent to the AMC, without IDENTIFY */
 static long slept;
+static bool port_awake;        /* the library keeps the port awake */
 
 static void event(const char *what, const char *name)
 {
@@ -214,6 +215,7 @@ static int setup(void **state)
 	fail_chunk = -1;
 	n_commands = 0;
 	slept = 0;
+	port_awake = false;
 
 	make_dir("/run");
 	make_dir("/sys/bus/pci/devices");
@@ -225,6 +227,9 @@ static int setup(void **state)
 	make_file("/sys/bus/pci/drivers/" VFIO, "unbind", 0);
 	make_file("/sys/bus/pci/drivers/qdma", "unbind", 0);
 	make_file("/sys/devices/" PORT, "config", 256);
+	make_dir("/sys/devices/" PORT "/power");
+	/* its content does not matter, but there must be some */
+	make_file("/sys/devices/" PORT "/power", "control", 5);
 	make_path(path, "/sys/bus/pci/devices/" PORT);
 	set_link(true, "../../../devices/" PORT, path);
 
@@ -244,7 +249,8 @@ static int remove_entry(const char *path, const struct stat *st, int type, struc
 static int teardown(void **state)
 {
 	(void)state;
-	/* every way out closes what it opened */
+	/* every way out restores the port and closes what it opened */
+	assert_false(port_awake);
 	assert_int_equal(n_open, 0);
 	assert_int_equal(n_init, 0);
 	return nftw(root, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
@@ -392,7 +398,11 @@ ssize_t __wrap_write(int fd, const void *buf, size_t size)
 		/* without a name: they come in the order of the directory */
 		event("bind", "");
 		f->driver = VFIO;
+	} else if (!strcmp(file, "control")) {
+		port_awake = !strcmp(text, "on");
 	} else if (!strcmp(file, "config")) {
+		/* a port that sleeps would lose the card here */
+		assert_true(port_awake);
 		event((*(const uint16_t*)buf & 0x40) ? "reset" : "release", "");
 		dead = dies;
 		return __real_write(fd, buf, size);
@@ -589,6 +599,7 @@ int ami_gcq_device_boot(gcq_metal_ctx *ctx, uint32_t partition)
 	/* the handle from ami_dev_find() does not wait for the AMC */
 	assert_true(ctx->open && ctx->wait);
 	assert_true(is_locked(LOCK_SH));
+	assert_true(port_awake);
 	if (fail_boot)
 		return -1;
 

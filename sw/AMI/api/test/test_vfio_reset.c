@@ -92,6 +92,7 @@ static bool aved;                 /* the card is not an AMR card */
 static int late;               /* so many times, opening the device times out */
 static bool fail_boot;
 static bool fail_sensors;
+static bool fail_eeprom;
 static int fail_chunk;         /* writing this chunk fails */
 static uint32_t pdi_pos;       /* position of the PDI in the image */
 static int n_commands;         /* sent to the AMC, without IDENTIFY */
@@ -216,6 +217,7 @@ static int setup(void **state)
 	late = 0;
 	fail_boot = false;
 	fail_sensors = false;
+	fail_eeprom = false;
 	fail_chunk = -1;
 	pdi_pos = 0;
 	n_commands = 0;
@@ -665,7 +667,7 @@ int ami_gcq_eeprom_read(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_t
 int ami_gcq_eeprom_write(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_t *data)
 {
 	n_commands++;
-	return 0;
+	return fail_eeprom ? -1 : 0;
 }
 
 int ami_mfg_get_info(ami_device *dev, enum ami_mfg_field field, char buf[AMI_MFG_INFO_MAX_STR])
@@ -1047,6 +1049,10 @@ static void test_eeprom_range(void **state)
 	assert_int_equal(ami_eeprom_write(dev, 0xff, 1, buf), AMI_STATUS_OK);
 	assert_int_equal(ami_eeprom_write(dev, 0, 255, buf), AMI_STATUS_OK);
 	assert_int_equal(n_commands, 3);
+
+	fail_eeprom = true;
+	assert_int_equal(ami_eeprom_write(dev, 0, 1, buf), AMI_STATUS_ERROR);
+	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
 	ami_dev_delete(&dev);
 }
 

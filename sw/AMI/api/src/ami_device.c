@@ -496,13 +496,19 @@ int ami_open_cdev(ami_device *dev)
  */
 int ami_close_cdev(ami_device *dev)
 {
+	int fd = AMI_INVALID_FD;
+
 	if (!dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (dev->cdev == AMI_INVALID_FD)
 		return AMI_STATUS_OK;  /* Device already closed */
 
-	if (close(dev->cdev) != AMI_LINUX_STATUS_ERROR)
+	/* closed even if close() reports an error */
+	fd = dev->cdev;
+	dev->cdev = AMI_INVALID_FD;
+
+	if (close(fd) != AMI_LINUX_STATUS_ERROR)
 		return AMI_STATUS_OK;
 
 	return AMI_API_ERROR(AMI_ERROR_EBADF);

@@ -1308,6 +1308,7 @@ void test_happy_close_cdev(void **state)
 		ami_close_cdev(&dev),
 		AMI_STATUS_OK
 	);
+	assert_int_equal(dev.cdev, AMI_INVALID_FD);
 }
 
 void test_fail_close_cdev(void **state)
@@ -1331,6 +1332,7 @@ void test_fail_close_cdev(void **state)
 		ami_close_cdev(&dev),
 		AMI_STATUS_ERROR
 	);
+	assert_int_equal(dev.cdev, AMI_INVALID_FD);
 }
 
 void test_fail_read_sysfs(void **state)

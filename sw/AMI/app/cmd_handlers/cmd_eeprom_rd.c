@@ -167,7 +167,7 @@ static int do_cmd_eeprom_rd(struct app_option *options, int num_args, char **arg
 			ret = EXIT_SUCCESS;
 
 			if ((opt = find_app_option('o', options))) {
-				if (write_hex_data(opt->arg, buf, num, sizeof(uint8_t)) == EXIT_SUCCESS) {
+				if (write_hex_data(opt->arg, buf, num, sizeof(uint8_t), false) == EXIT_SUCCESS) {
 					printf("Data written to output file.\r\n");
 				} else {
 					APP_ERROR("could not write data to output file");

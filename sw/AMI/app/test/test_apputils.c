@@ -120,7 +120,10 @@ static void test_write_hex_data(void **state)
 
 	assert_true(fd >= 0);
 	close(fd);
-	assert_int_equal(write_hex_data(path, values, 2, sizeof(uint32_t)), EXIT_SUCCESS);
+	assert_int_equal(write_hex_data(path, values, 1, sizeof(uint32_t), false),
+		EXIT_SUCCESS);
+	assert_int_equal(write_hex_data(path, values + 1, 1, sizeof(uint32_t), true),
+		EXIT_SUCCESS);
 	assert_int_equal(read_hex_data(path, (void**)&read, &num, sizeof(uint32_t)),
 		EXIT_SUCCESS);
 	assert_int_equal(num, 2);
@@ -129,9 +132,9 @@ static void test_write_hex_data(void **state)
 	unlink(path);
 
 	/* a full disk is noticed when the file is closed, or earlier */
-	assert_int_equal(write_hex_data("/dev/full", values, 1, sizeof(uint32_t)),
+	assert_int_equal(write_hex_data("/dev/full", values, 1, sizeof(uint32_t), false),
 		EXIT_FAILURE);
-	assert_int_equal(write_hex_data("/dev/full", values, 2048, sizeof(uint32_t)),
+	assert_int_equal(write_hex_data("/dev/full", values, 2048, sizeof(uint32_t), false),
 		EXIT_FAILURE);
 }
 

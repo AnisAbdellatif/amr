@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * test_cmds.c - Unit tests for commands that read or write a card
+ */
+
+/* Standard includes */
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <cmocka.h>
+
+/* API includes */
+#include "ami_device.h"
+#include "ami_mem_access.h"
+
+/* App includes */
+#include "commands.h"
+#include "apputils.h"
+#include "printer.h"
+
+#define PIECE		(256 * 1024)
+#define BAR_WORDS	(2 * PIECE + 6)
+#define ADDR		0x1000
+
+static int n_open;
+static uint32_t bar[BAR_WORDS];     /* registers from ADDR on */
+static uint32_t max_read;           /* most registers read at once */
+static uint32_t n_written;
+static uint32_t n_asked;            /* questions to the user */
+static char dir[] = "/tmp/test_cmds_XXXXXX";
+static char out_path[PATH_MAX];     /* stdout of a command */
+static char file_path[PATH_MAX];
+
+/* Fakes of what the commands call */
+
+struct app_option* find_app_option(const int val, struct app_option *opt)
+{
+	while (opt && (opt->val != val))
+		opt = opt->next;
+
+	return opt;
+}
+
+const char *ami_get_last_error(void)
+{
+	return "";
+}
+
+int ami_dev_find(const char *bdf, ami_device **dev)
+{
+	*dev = (ami_device*)&n_open;
+	n_open++;
+	return AMI_STATUS_OK;
+}
+
+void ami_dev_delete(ami_device **dev)
+{
+	*dev = NULL;
+	n_open--;
+}
+
+int ami_dev_get_pci_bdf(ami_device *dev, uint16_t *bdf)
+{
+	*bdf = 0xc100;
+	return AMI_STATUS_OK;
+}
+
+int ami_mem_bar_read_range(ami_device *dev, uint8_t idx, uint64_t offset,
+	uint32_t num, uint32_t *val)
+{
+	uint64_t first = (offset - ADDR) / sizeof(uint32_t);
+
+	if (num > max_read)
+		max_read = num;
+
+	if (first + num > BAR_WORDS)
+		return AMI_STATUS_ERROR;
+
+	memcpy(val, &bar[first], num * sizeof(uint32_t));
+	return AMI_STATUS_OK;
+}
+
+int ami_mem_bar_read(ami_device *dev, uint8_t idx, uint64_t offset, uint32_t *val)
+{
+	return ami_mem_bar_read_range(dev, idx, offset, 1, val);
+}
+
+bool __wrap_confirm_action(const char *prompt, const char yes, int attempts)
+{
+	n_asked++;
+	return true;
+}
+
+/* Send stdout to a file until end_capture() returns what was written. */
+static int start_capture(void)
+{
+	int saved = -1;
+
+	fflush(stdout);
+	saved = dup(STDOUT_FILENO);
+	assert_true(saved >= 0);
+	assert_non_null(freopen(out_path, "w", stdout));
+	return saved;
+}
+
+static char *read_text(const char *path)
+{
+	uint8_t *buf = NULL;
+	uint32_t size = 0;
+	char *text = NULL;
+
+	assert_int_equal(read_file(path, &buf, &size), EXIT_SUCCESS);
+	text = calloc(1, (size_t)size + 1);
+	assert_non_null(text);
+	memcpy(text, buf, size);
+	free(buf);
+	return text;
+}
+
+static char *end_capture(int saved)
+{
+	fflush(stdout);
+	assert_true(dup2(saved, STDOUT_FILENO) >= 0);
+	close(saved);
+	return read_text(out_path);
+}
+
+/* Run a command as main() does; the caller frees its output. */
+static int run(const struct app_cmd *cmd, const char *cmd_line, char **out)
+{
+	struct app_option options[16] = { 0 };
+	char *argv[32] = { "ami_tool" };
+	char *text = strdup(cmd_line);
+	char *arg = NULL;
+	int argc = 1;
+	int n = 0;
+	int saved = -1;
+	int ret = EXIT_FAILURE;
+
+	for (arg = strtok(text, " "); arg; arg = strtok(NULL, " "))
+		argv[argc++] = arg;
+
+	optind = 0;
+	while ((options[n].val = getopt_long(argc, argv, cmd->short_options,
+			cmd->long_options, NULL)) != -1) {
+		assert_int_not_equal(options[n].val, '?');
+		options[n].arg = optarg;
+		if (n)
+			options[n - 1].next = &options[n];
+		n++;
+	}
+
+	saved = start_capture();
+	ret = cmd->callback(options, 0, NULL);
+	*out = end_capture(saved);
+	free(text);
+	assert_int_equal(n_open, 0);
+	return ret;
+}
+
+static int setup(void **state)
+{
+	uint32_t i = 0;
+
+	for (i = 0; i < BAR_WORDS; i++)
+		bar[i] = i * 0x9e3779b9;
+
+	if (!mkdtemp(dir))
+		return -1;
+
+	snprintf(out_path, sizeof(out_path), "%s/stdout", dir);
+	snprintf(file_path, sizeof(file_path), "%s/file", dir);
+	return 0;
+}
+
+static int teardown(void **state)
+{
+	unlink(out_path);
+	unlink(file_path);
+	return rmdir(dir);
+}
+
+/* A long read is done in pieces, which must not show. */
+static void test_bar_rd(void **state)
+{
+	char cmd_line[PATH_MAX + 64] = { 0 };
+	char *out = NULL;
+	char *expected = NULL;
+	int saved = -1;
+
+	max_read = 0;
+	snprintf(cmd_line, sizeof(cmd_line), "-d c1:00.0 -b 0 -a 0x1000 -l %u", BAR_WORDS);
+	assert_int_equal(run(&cmd_bar_rd, cmd_line, &out), EXIT_SUCCESS);
+	assert_int_equal(max_read, PIECE);
+	saved = start_capture();
+	print_hexdump(ADDR, bar, BAR_WORDS, APP_HEXDUMP_GROUPS_32, sizeof(uint32_t));
+	expected = end_capture(saved);
+	assert_non_null(strchr(out, '['));
+	assert_true(strcmp(strchr(out, '['), expected) == 0);
+	free(expected);
+	free(out);
+
+	assert_int_equal(write_hex_data(file_path, bar, BAR_WORDS, sizeof(uint32_t), false),
+		EXIT_SUCCESS);
+	expected = read_text(file_path);
+	unlink(file_path);
+	snprintf(cmd_line, sizeof(cmd_line), "-d c1:00.0 -b 0 -a 0x1000 -l %u -o %s",
+		BAR_WORDS, file_path);
+	assert_int_equal(run(&cmd_bar_rd, cmd_line, &out), EXIT_SUCCESS);
+	assert_non_null(strstr(out, "Data written"));
+	free(out);
+	out = read_text(file_path);
+	assert_true(strcmp(out, expected) == 0);
+	free(expected);
+	free(out);
+	unlink(file_path);
+
+	/* the last piece fails: no file that looks complete */
+	snprintf(cmd_line, sizeof(cmd_line), "-d c1:00.0 -b 0 -a 0x1000 -l %u -o %s",
+		BAR_WORDS + 1, file_path);
+	assert_int_equal(run(&cmd_bar_rd, cmd_line, &out), EXIT_FAILURE);
+	assert_null(strstr(out, "Data written"));
+	assert_int_not_equal(access(file_path, F_OK), 0);
+	free(out);
+
+	assert_int_equal(run(&cmd_bar_rd, "-d c1:00.0 -b 0 -a 0x1004", &out), EXIT_SUCCESS);
+	assert_non_null(strstr(out, "[ 0x0000000000001004 ]\t 9e3779b9\r\n"));
+	free(out);
+}
+
+int main(void)
+{
+	const struct CMUnitTest tests[] = {
+		cmocka_unit_test(test_bar_rd),
+	};
+
+	return cmocka_run_group_tests(tests, setup, teardown);
+}

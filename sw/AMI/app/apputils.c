@@ -532,7 +532,7 @@ exit:
  * Write hex data to a file.
  */
 int write_hex_data(const char *fname, void *values, uint32_t num_values,
-	size_t value_size)
+	size_t value_size, bool append)
 {
 	int ret = EXIT_FAILURE;
 	FILE *file = NULL;
@@ -540,7 +540,7 @@ int write_hex_data(const char *fname, void *values, uint32_t num_values,
 	if (!fname || !values)
 		return EXIT_FAILURE;
 
-	file = fopen(fname, "w");
+	file = fopen(fname, append ? "a" : "w");
 
 	if (file) {
 		uint32_t i = 0;

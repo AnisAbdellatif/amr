@@ -559,8 +559,6 @@ static int get_single_sensor_val(ami_device *dev, int sid,
 	 * This matches kernel driver behavior where fresh GCQ reads show asterisk */
 	*fresh = false;
 	return AMI_STATUS_OK;
-
-	return ret;
 }
 
 /*

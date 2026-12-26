@@ -82,12 +82,14 @@ static char             cdev_path[PATH_MAX]; /* last device file opened */
 static const char      *fail_write;          /* writes to paths containing this fail */
 static int              fail_readdir;        /* directory reads until one fails, -1: none */
 static int              fail_probes;         /* bound functions coming back without AMC */
+static bool             late_ready;          /* ... and with AMC 5 s later */
 static bool             fail_sensors;
 static unsigned long    fail_ioctl;          /* this request fails */
 static int              n_cdev;              /* device files open */
 static bool             list_domains;        /* the driver lists domains other than 0 */
 static bool             interrupt;           /* the user wants to stop the first removal or pause */
 static uint32_t         skip_events;         /* progress events not sent */
+static uint32_t         aved_chunk;          /* chunk size of the driver for an AVED card */
 static uint64_t         progress_total;      /* bytes reported to the caller */
 static bool             port_awake;          /* the library keeps the port awake */
 static long             slept;               /* ms */
@@ -229,12 +231,14 @@ static int setup(void **state)
 	fail_write = NULL;
 	fail_readdir = -1;
 	fail_probes = 0;
+	late_ready = false;
 	fail_sensors = false;
 	fail_ioctl = 0;
 	n_cdev = 0;
 	list_domains = false;
 	interrupt = false;
 	skip_events = 0;
+	aved_chunk = 1024 * 1024;
 	port_awake = false;
 	slept = 0;
 
@@ -464,7 +468,7 @@ int __wrap_close(int fd)
 static void send_progress(const struct ami_ioc_data_payload *payload)
 {
 	const char *base = get_func("0000:c1:00.0")->base;
-	uint32_t chunk = (base && !strcmp(base, "aved\n")) ? 32 * 1024 : 6144 * 1024;
+	uint32_t chunk = (base && !strcmp(base, "aved\n")) ? aved_chunk : 6144 * 1024;
 	struct utsname uts = { 0 };
 	int major = 0, minor = 0;
 	uint32_t n = 0;
@@ -516,9 +520,18 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 	    request == AMI_IOC_SET_FPT_PARTITION)
 		event("flash", (is_locked(LOCK_EX) && !is_locked(LOCK_SH)) ? "" : "-unlocked");
 
-	if (request == AMI_IOC_DOWNLOAD_PDI &&
-	    ((struct ami_ioc_data_payload*)arg)->efd != AMI_INVALID_FD)
-		send_progress(arg);
+	if (request == AMI_IOC_DOWNLOAD_PDI) {
+		const struct ami_ioc_data_payload *payload = arg;
+		const uint8_t no_md5[sizeof(payload->pdi_md5)] = { 0 };
+		const char *base = get_func("0000:c1:00.0")->base;
+
+		/* only an AMR card gets the checksum */
+		assert_int_equal(!memcmp(payload->pdi_md5, no_md5, sizeof(no_md5)),
+			base && !strcmp(base, "aved\n"));
+
+		if (payload->efd != AMI_INVALID_FD)
+			send_progress(payload);
+	}
 
 	return 0;
 }
@@ -529,6 +542,10 @@ int __wrap_ami_msleep(long msec)
 	if (msec == 10000) {
 		send_signals();
 		event("settle", is_locked(LOCK_EX) ? "" : "-unlocked");
+	}
+	if (late_ready && msec == 5000) {
+		funcs[0].state = "READY\n";
+		update_tree();
 	}
 	if (other_lock >= 0 && slept >= other_lock_ms) {
 		__real_close(other_lock);
@@ -1253,13 +1270,26 @@ void test_boot(void **state)
 	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
 	assert_events("boot " REMOVED " rescan");
 	assert_non_null(dev);
+	assert_int_equal(slept, 15000);
 
 	/* back without AMC twice: removed again each time, or nothing would change */
 	events[0] = '\0';
+	slept = 0;
 	fail_probes = 2;
 	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
 	assert_events("boot " REMOVED " rescan " REMOVED " rescan " REMOVED " rescan");
 	assert_non_null(dev);
+	assert_int_equal(slept, 15000 + 2 * (5000 + 2000));
+
+	/* not ready at once, but without another rescan */
+	events[0] = '\0';
+	slept = 0;
+	fail_probes = 1;
+	late_ready = true;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
+	assert_events("boot " REMOVED " rescan");
+	assert_non_null(dev);
+	assert_int_equal(slept, 15000 + 5000);
 	ami_dev_delete(&dev);
 }
 
@@ -1389,7 +1419,7 @@ static uint64_t flash(ami_device *dev, off_t size, uint32_t skip)
 /* The progress adds up to the image size, whatever the driver's chunk size. */
 void test_progress(void **state)
 {
-	const uint32_t aved = 32 * 1024;
+	const uint32_t aved = 1024 * 1024;
 	const uint32_t amr = 6144 * 1024;
 	ami_device *dev = find("c1:00.0");
 
@@ -1400,10 +1430,14 @@ void test_progress(void **state)
 
 	set_base("aved\n");
 	dev = find("c1:00.0");
-	assert_int_equal(flash(dev, 300 * aved + 1, 0), 300 * aved + 1);
+	assert_int_equal(flash(dev, 30 * aved + 1, 0), 30 * aved + 1);
 	assert_int_equal(flash(dev, 100, 0), 100);
 	assert_int_equal(flash(dev, 4 * aved, 2), 2 * aved);
 	assert_int_equal(flash(dev, 4 * amr, 4 * amr / aved - 1), aved);
+
+	/* an older driver sends one event per 32 KiB: more events, but never more than the image */
+	aved_chunk = 32 * 1024;
+	assert_int_equal(flash(dev, 30 * aved + 1, 0), 30 * aved + 1);
 	ami_dev_delete(&dev);
 }
 
@@ -1509,7 +1543,7 @@ void test_lock(void **state)
 	assert_int_equal(ami_dev_pci_reload(NULL, "c1:00.0"), AMI_STATUS_ERROR);
 	assert_int_equal(ami_last_error, AMI_ERROR_EIO);
 	assert_non_null(strstr(ami_get_last_error(), "another process"));
-	assert_int_equal(slept, 120000);
+	assert_int_equal(slept, 300000);
 	assert_int_equal(ami_dev_pci_reload(&dev, NULL), AMI_STATUS_ERROR);
 	assert_int_equal(ami_dev_hot_reset(&dev), AMI_STATUS_ERROR);
 	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_ERROR);

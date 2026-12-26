@@ -1702,7 +1702,8 @@ static int populate_mfg_info_values(ami_device *dev, void *values,
 							sizeof(manufacturing_date_str)) != EXIT_SUCCESS)
 						return EXIT_FAILURE;
 				} else {
-					strncpy(manufacturing_date_str, eeprom_buf, META_MAX_STR_LEN - 1);
+					snprintf(manufacturing_date_str, sizeof(manufacturing_date_str),
+						"%s", eeprom_buf);
 				}
 
 				switch (fmt) {

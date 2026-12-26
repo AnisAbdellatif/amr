@@ -281,7 +281,7 @@ ssize_t __wrap_getline(char **restrict lineptr, size_t *restrict n,
 		*lineptr = __real_calloc(strlen(str) + 1, sizeof(char*));
 	} else {
 		*lineptr = realloc(*lineptr, strlen(str) + 1);
-		memset(*lineptr, 0x00, strlen(str));
+		memset(*lineptr, 0x00, strlen(str) + 1);
 	}
 
 	memcpy(*lineptr, str, strlen(str));
@@ -1308,6 +1308,7 @@ void test_happy_close_cdev(void **state)
 		ami_close_cdev(&dev),
 		AMI_STATUS_OK
 	);
+	assert_int_equal(dev.cdev, AMI_INVALID_FD);
 }
 
 void test_fail_close_cdev(void **state)
@@ -1331,6 +1332,7 @@ void test_fail_close_cdev(void **state)
 		ami_close_cdev(&dev),
 		AMI_STATUS_ERROR
 	);
+	assert_int_equal(dev.cdev, AMI_INVALID_FD);
 }
 
 void test_fail_read_sysfs(void **state)

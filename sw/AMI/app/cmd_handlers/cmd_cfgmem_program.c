@@ -211,6 +211,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	/* Private copy of the image: what gets checked is what gets flashed */
 	char snapshot[PATH_MAX] = { 0 };
 	int snapshot_fd = -1;
+	int programmed = AMI_STATUS_ERROR;
 
 	/* For UUID checks */
 	int found_current_uuid = AMI_STATUS_ERROR;
@@ -344,11 +345,17 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 		if (is_aved_card(dev))
 			printf(APP_AVED_SETTLE);
 
-		if (ami_prog_download_pdi(dev,
-					  snapshot,
-					  selected_boot_device,
-					  partition_number,
-					  progress_handler) == AMI_STATUS_OK) {
+		programmed = ami_prog_download_pdi(dev,
+						   snapshot,
+						   selected_boot_device,
+						   partition_number,
+						   progress_handler);
+
+		/* the copy is in memory and as large as the image */
+		close(snapshot_fd);
+		snapshot_fd = -1;
+
+		if (programmed == AMI_STATUS_OK) {
 			printf("\r\nImage programming complete.\r\n");
 
 			if ((NULL == find_app_option('q', options)) &&
@@ -390,6 +397,7 @@ static int do_cmd_cfgmem_program(struct app_option *options, int num_args, char 
 	}
 
 	ami_dev_delete(&dev);
-	close(snapshot_fd);
+	if (snapshot_fd >= 0)
+		close(snapshot_fd);
 	return ret;
 }

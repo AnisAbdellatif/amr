@@ -30,7 +30,7 @@
 
 /* Bytes per progress event: the driver's PDI chunk size for each kind of card */
 #define PDI_EVENT_BYTES_AMR	(6144 * 1024)
-#define PDI_EVENT_BYTES_AVED	(32 * 1024)
+#define PDI_EVENT_BYTES_AVED	(1024 * 1024)
 
 /* How long the AMC of an AVED card may need to finish after the last write */
 #define FLASH_SETTLE_MS		(10000)
@@ -176,7 +176,10 @@ static int do_image_download(ami_device *dev, const char *path, uint8_t boot_dev
 		return AMI_STATUS_ERROR;
 
 	if (read_file(path, &img_data, &img_size) == AMI_STATUS_OK) {
-		calculate_md5(img_data, img_size, payload.pdi_md5);
+		/* an AVED card has no use for it, the driver drops it */
+		if (dev->base != AMI_BASE_AVED)
+			calculate_md5(img_data, img_size, payload.pdi_md5);
+
 		payload.size = img_size;
 		payload.addr = (unsigned long)(&img_data[0]);
 		payload.pdi_size = img_size;
@@ -378,10 +381,13 @@ static int device_boot(struct ami_device **dev, uint32_t partition)
 		if (step != AMI_STATUS_OK)
 			break;
 
-		ami_msleep(POR_POST_RESCAN_MS);
-
 		/* the other functions may differ, this can be another image */
 		step = find_ready(dev, &addr);
+
+		if (step != AMI_STATUS_OK) {
+			ami_msleep(POR_POST_RESCAN_MS);
+			step = find_ready(dev, &addr);
+		}
 
 		if ((step == AMI_STATUS_OK) && (removed == AMI_STATUS_OK))
 			return AMI_STATUS_OK;

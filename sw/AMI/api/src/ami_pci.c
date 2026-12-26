@@ -41,8 +41,11 @@
 #define RESCAN_POLL_MS			(1000)
 #define RESCAN_RETRY_MS			(5000)
 
-/* How long to wait for another process that resets or flashes a card */
-#define LOCK_WAIT_MS			(120000)
+/*
+ * How long to wait for other processes that reset or flash a card. Booting 8
+ * cards takes them turn by turn, up to 36 s each with the VFIO backend.
+ */
+#define LOCK_WAIT_MS			(300000)
 #define LOCK_POLL_MS			(500)
 
 /* Only root can write to the directory, so nobody else can hold the lock */

@@ -59,7 +59,7 @@ void my_putc(const char c, FILE *stream)
 /*
  * Print a divider.
  */
-void print_divider(const char c, uint8_t len, FILE *stream)
+void print_divider(const char c, int len, FILE *stream)
 {
 	int i = 0;
 	for (i = 0; i < len; i++) {

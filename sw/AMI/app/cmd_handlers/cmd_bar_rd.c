@@ -24,6 +24,16 @@
 #include "printer.h"
 
 /*****************************************************************************/
+/* Defines                                                                   */
+/*****************************************************************************/
+
+/*
+ * Registers to read at once (1 MiB): other commands get a turn and Ctrl-C works
+ * in between. A multiple of APP_HEXDUMP_GROUPS_32, so that lines stay whole.
+ */
+#define BAR_RD_PIECE		(256 * 1024)
+
+/*****************************************************************************/
 /* Function declarations                                                     */
 /*****************************************************************************/
 
@@ -174,29 +184,45 @@ static int do_cmd_bar_rd(struct app_option *options, int num_args, char **args)
 		num, AMI_PCI_BUS(bdf), AMI_PCI_DEV(bdf), AMI_PCI_FUNC(bdf), bar, offset
 	);
 
-	buf = (uint32_t*)calloc(num, sizeof(uint32_t));
+	opt = find_app_option('o', options);
+	buf = (uint32_t*)calloc((num < BAR_RD_PIECE) ? num : BAR_RD_PIECE, sizeof(uint32_t));
 
 	if (buf) {
-		if (num == 1) {
-			ret = ami_mem_bar_read(dev, bar, offset, &buf[0]);
-		} else {
-			ret = ami_mem_bar_read_range(dev, bar, offset, num, buf);
+		uint32_t done = 0;
+		uint32_t n = 0;
+
+		for (done = 0; done < num; done += n) {
+			uint64_t addr = offset + ((uint64_t)done * sizeof(uint32_t));
+
+			n = ((num - done) < BAR_RD_PIECE) ? (num - done) : BAR_RD_PIECE;
+
+			if (num == 1) {
+				ret = ami_mem_bar_read(dev, bar, addr, &buf[0]);
+			} else {
+				ret = ami_mem_bar_read_range(dev, bar, addr, n, buf);
+			}
+
+			if (ret != AMI_STATUS_OK) {
+				APP_API_ERROR("could not read data");
+				ret = EXIT_FAILURE;
+				break;
+			}
+
+			if (!opt) {
+				print_hexdump(addr, buf, n, APP_HEXDUMP_GROUPS_32, sizeof(uint32_t));
+			} else if (write_hex_data(opt->arg, buf, n, sizeof(uint32_t),
+					(done != 0)) != EXIT_SUCCESS) {
+				APP_ERROR("could not write data to output file");
+				ret = EXIT_FAILURE;
+				break;
+			}
 		}
 
-		if (ret == AMI_STATUS_OK) {
-			ret = EXIT_SUCCESS;
-
-			if ((opt = find_app_option('o', options))) {
-				if (write_hex_data(opt->arg, buf, num, sizeof(uint32_t)) == EXIT_SUCCESS) {
-					printf("Data written to output file.\r\n");
-				} else {
-					APP_ERROR("could not write data to output file");
-				}
-			} else {
-				print_hexdump(offset, buf, num, APP_HEXDUMP_GROUPS_32, sizeof(uint32_t));
-			}
-		} else {
-			APP_API_ERROR("could not read data");
+		if (opt && (ret == EXIT_SUCCESS)) {
+			printf("Data written to output file.\r\n");
+		} else if (opt) {
+			/* a part of the data must not look like all of it */
+			remove(opt->arg);
 		}
 
 		free(buf);

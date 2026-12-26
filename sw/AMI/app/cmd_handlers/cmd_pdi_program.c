@@ -64,9 +64,11 @@ static void progress_handler(enum ami_event_status status, uint64_t ctr, void *d
  * d: Device
  * i: Image file
  * y: Skip user confirmation
- * q: Quit after programming
+ * q: Ignored, there is nothing to quit from (kept for existing scripts)
  * a: APU image (live-load targeting APU only)
  * r: RPU image (live-load targeting RPU only)
+ *
+ * a and r are mutually exclusive.
  */
 static const char short_options[] = "hd:i:yqar";
 
@@ -87,7 +89,6 @@ static const char help_msg[] = \
 	"\t-a                    APU image (load targeting APU subsystem only)\r\n"
 	"\t-r                    RPU image (load targeting RPU subsystem only)\r\n"
 	"\t-y                    Skip confirmation\r\n"
-	"\t-q                    Quit after programming\r\n"
 ;
 
 struct app_cmd cmd_pdi_program = {
@@ -171,6 +172,11 @@ static int do_cmd_pdi_program(struct app_option *options, int num_args, char **a
 	if (!device || !image) {
 		APP_USER_ERROR("not enough arguments", help_msg);
 		return AMI_STATUS_ERROR;
+	}
+
+	if (find_app_option('a', options) && find_app_option('r', options)) {
+		APP_USER_ERROR("Cannot specify -a and -r", help_msg);
+		return EXIT_FAILURE;
 	}
 
 	/* Check that the provided PDI image exists. */

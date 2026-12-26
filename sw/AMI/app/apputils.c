@@ -31,7 +31,7 @@
 /* Defines                                                                   */
 /*****************************************************************************/
 
-#define HEX_DATA_REALLOC_BUFFER	(100)
+#define HEX_DATA_FIRST_BUFFER	(100)
 #define USER_PROMPT_TIMEOUT_MS	(300000) /* 5 minutes */
 
 /*
@@ -179,14 +179,20 @@ int find_parent_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE])
 		return EXIT_FAILURE;
 	}
 
-	boot_hdr = (PdiBootHeader*)malloc(sizeof(PdiBootHeader));
+	boot_hdr = (PdiBootHeader*)calloc(1, sizeof(PdiBootHeader));
 	if (!boot_hdr) {
 		ret = EXIT_FAILURE;
 		goto exit;
 	}
 
-	/* Boot Header Table Extraction */
-	ret = fread(boot_hdr, 1, sizeof(PdiBootHeader), fp);
+	/* Boot Header Table Extraction (a small PDI can end before the padding does) */
+	if (fread(boot_hdr, 1, sizeof(PdiBootHeader), fp) == 0)
+	{
+		printf("Cannot read file %s", pdi);
+		ret = EXIT_FAILURE;
+		goto exit;
+	}
+
 	if ((boot_hdr->smapWords[0] == 0xDD000000) ||
 		(boot_hdr->smapWords[0] == 0x00DD0000) ||
 		(boot_hdr->smapWords[0] == 0x000000DD))
@@ -214,7 +220,14 @@ int find_parent_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE])
 			goto exit;
 		}
 
-		ret = fread(img_hdr_table, 1, sizeof(PdiImageHeaderTable), fp);
+		if (fread(img_hdr_table, 1, sizeof(PdiImageHeaderTable), fp) !=
+			sizeof(PdiImageHeaderTable))
+		{
+			printf("Error parsing %s Image Header Table", pdi);
+			ret = EXIT_FAILURE;
+			goto exit;
+		}
+
 		if ((img_hdr_table->version != VERSION_v1_00) &&
 			(img_hdr_table->version != VERSION_v2_00) &&
 			(img_hdr_table->version != VERSION_v3_00) &&
@@ -226,12 +239,6 @@ int find_parent_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE])
 			goto exit;
 		}
 
-		if (ret != sizeof(PdiImageHeaderTable))
-		{
-			printf("Error parsing %s Image Header Table", pdi);
-			ret = EXIT_FAILURE;
-			goto exit;
-		}
 
 		if (!((img_hdr_table->partitionTotalCount > 0) &&
 			(img_hdr_table->partitionTotalCount < 0xFF)))
@@ -251,7 +258,7 @@ int find_parent_uuid(const char pdi[PATH_MAX], char uuid[AMI_LOGIC_UUID_SIZE])
 	/* Image Header Extraction */
 	if (img_hdr_table->metaHdrKeySource == 0)
 	{
-		offset = img_hdr_table->firstImageHeaderWordOffset * 4;
+		offset = (uint64_t)img_hdr_table->firstImageHeaderWordOffset * 4;
 		img_hdr = (PdiImageHeader*)malloc(sizeof(PdiImageHeader));
 		if (!img_hdr) {
 			ret = EXIT_FAILURE;
@@ -412,12 +419,12 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 	uint32_t *buf = NULL;
 
 	uint32_t n_lines_done = 0;
-	uint32_t n_lines_allocated = HEX_DATA_REALLOC_BUFFER;
+	size_t n_lines_allocated = HEX_DATA_FIRST_BUFFER;
 
 	if (!fname || !values || !num_values)
 		return EXIT_FAILURE;
 
-	buf = (uint32_t*)malloc(HEX_DATA_REALLOC_BUFFER * sizeof(uint32_t));
+	buf = (uint32_t*)malloc(HEX_DATA_FIRST_BUFFER * sizeof(uint32_t));
 
 	if (!buf)
 		return EXIT_FAILURE;
@@ -429,7 +436,7 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 			if (n_lines_done == n_lines_allocated) {
 				uint32_t *tmp = (uint32_t*)realloc(
 					buf,
-					(n_lines_allocated + HEX_DATA_REALLOC_BUFFER) * sizeof(uint32_t)
+					2 * n_lines_allocated * sizeof(uint32_t)
 				);
 
 				if (!tmp)
@@ -437,7 +444,7 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 
 				buf = tmp;
 
-				n_lines_allocated += HEX_DATA_REALLOC_BUFFER;
+				n_lines_allocated *= 2;
 			}
 
 			char *start = line;
@@ -467,7 +474,7 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 		switch (value_size) {
 			case sizeof(uint8_t):
 			{
-				int i = 0;
+				uint32_t i = 0;
 				uint8_t *v = (uint8_t*)malloc(n_lines_done * value_size);
 				if (!v)
 					goto exit;
@@ -481,7 +488,7 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 
 			case sizeof(uint16_t):
 			{
-				int i = 0;
+				uint32_t i = 0;
 				uint16_t *v = (uint16_t*)malloc(n_lines_done * value_size);
 				if (!v)
 					goto exit;
@@ -495,7 +502,7 @@ int read_hex_data(const char *fname, void **values, uint32_t *num_values,
 
 			case sizeof(uint32_t):
 			{
-				int i = 0;
+				uint32_t i = 0;
 				uint32_t *v = (uint32_t*)malloc(n_lines_done * value_size);
 				if (!v)
 					goto exit;
@@ -532,7 +539,7 @@ exit:
  * Write hex data to a file.
  */
 int write_hex_data(const char *fname, void *values, uint32_t num_values,
-	size_t value_size)
+	size_t value_size, bool append)
 {
 	int ret = EXIT_FAILURE;
 	FILE *file = NULL;
@@ -540,10 +547,10 @@ int write_hex_data(const char *fname, void *values, uint32_t num_values,
 	if (!fname || !values)
 		return EXIT_FAILURE;
 
-	file = fopen(fname, "w");
+	file = fopen(fname, append ? "a" : "w");
 
 	if (file) {
-		int i = 0;
+		uint32_t i = 0;
 		for (i = 0; i < num_values; i++) {
 			switch (value_size) {
 				case sizeof(uint8_t):
@@ -563,12 +570,14 @@ int write_hex_data(const char *fname, void *values, uint32_t num_values,
 			}
 		}
 
-		ret = EXIT_SUCCESS;
+		if (!ferror(file))
+			ret = EXIT_SUCCESS;
 	}
 
 exit:
-	if (file)
-		fclose(file);
+	/* this writes the rest, so it can fail too */
+	if (file && (fclose(file) != 0))
+		ret = EXIT_FAILURE;
 
 	return ret;
 }
@@ -697,7 +706,8 @@ bool confirm_action(const char *prompt, char yes, int attempts)
 
 		/* Poll stdin before reading */
 		if (poll(&mypoll, 1, USER_PROMPT_TIMEOUT_MS)) {
-			scanf(" %c", &response);
+			if (scanf(" %c", &response) != 1)
+				response = 0;
 			fflush(stdin);
 			num_attempts++;
 		} else {

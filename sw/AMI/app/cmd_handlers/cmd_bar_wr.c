@@ -23,6 +23,13 @@
 #include "printer.h"
 
 /*****************************************************************************/
+/* Defines                                                                   */
+/*****************************************************************************/
+
+/* Registers to show before the user is asked */
+#define BAR_WR_SHOWN		(256)
+
+/*****************************************************************************/
 /* Function declarations                                                     */
 /*****************************************************************************/
 
@@ -50,10 +57,11 @@ static int do_cmd_bar_wr(struct app_option *options, int num_args, char **args);
  * a: Offset
  * i: Input value
  * I: Input file
+ * F: Skip user confirmation
  *
  * i and I are mutually exclusive.
  */
-static const char short_options[] = "hd:b:a:i:I:";
+static const char short_options[] = "hd:b:a:i:I:F";
 
 static const struct option long_options[] = {
 	{ "help", no_argument, NULL, 'h' },  /* help screen */
@@ -72,6 +80,7 @@ static const char help_msg[] = \
 	"\t-a <addr>          Specify the offset to write to\r\n"
 	"\t-i <value>         Register value to write\r\n"
 	"\t-I <file>          File to write\r\n"
+	"\t-F                 Skip confirmation\r\n"
 ;
 
 struct app_cmd cmd_bar_wr = {
@@ -185,7 +194,10 @@ static int do_cmd_bar_wr(struct app_option *options, int num_args, char **args)
 		" and BAR %d at offset 0x%016" PRIx64 "\r\n\r\n",
 		AMI_PCI_BUS(bdf), AMI_PCI_DEV(bdf), AMI_PCI_FUNC(bdf), bar, offset
 	);
-	print_hexdump(offset, buf, num, APP_HEXDUMP_GROUPS_32, sizeof(uint32_t));
+	print_hexdump(offset, buf, (num < BAR_WR_SHOWN) ? num : BAR_WR_SHOWN,
+		APP_HEXDUMP_GROUPS_32, sizeof(uint32_t));
+	if (num > BAR_WR_SHOWN)
+		printf("... and %u more register(s)\r\n", num - BAR_WR_SHOWN);
 	printf("\r\n");
 
 	if ((NULL != find_app_option('F', options)) ||

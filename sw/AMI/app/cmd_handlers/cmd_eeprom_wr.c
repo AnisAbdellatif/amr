@@ -43,10 +43,11 @@ static int do_cmd_eeprom_wr(struct app_option *options, int num_args, char **arg
  * a: Offset
  * i: Input value
  * I: Input file
+ * F: Skip user confirmation
  *
  * i and I are mutually exclusive.
  */
-static const char short_options[] = "hd:a:i:I:";
+static const char short_options[] = "hd:a:i:I:F";
 
 static const struct option long_options[] = {
 	{ "help", no_argument, NULL, 'h' },  /* help screen */
@@ -64,6 +65,7 @@ static const char help_msg[] = \
 	"\t-a <addr>          Specify the offset to write to\r\n"
 	"\t-i <value>         Register value to write\r\n"
 	"\t-I <file>          File to write\r\n"
+	"\t-F                 Skip confirmation\r\n"
 ;
 
 struct app_cmd cmd_eeprom_wr = {

@@ -36,7 +36,8 @@
 
 #define UNIT_MOD_BASE		(10)
 #define UNIT_STR_SIZE		(2 + 1)
-#define LIMIT_STR_SIZE		(7 + 1)  /* xxx.xxx + NULL */
+#define LIMIT_STR_WIDTH		(7)   /* xxx.xxx, a limit of a power sensor can be longer */
+#define LIMIT_STR_MAX		(32)
 #define AUX_CABLE_CONNECTED_THRESHOLD_MV	(10.0)
 
 /*****************************************************************************/
@@ -368,7 +369,7 @@ static void get_all_sensor_values(ami_device *dev, const char *sensor,
 		if ((extra_fields & EXTRA_FIELDS_MAX) && ((values->max_r) == AMI_STATUS_OK))
 			values->max = (double)m * pow(UNIT_MOD_BASE, (double)modifier);
 
-		if ((extra_fields & EXTRA_FIELDS_AVG) && ((values->max_r) == AMI_STATUS_OK))
+		if ((extra_fields & EXTRA_FIELDS_AVG) && ((values->avg_r) == AMI_STATUS_OK))
 			values->avg = (double)a * pow(UNIT_MOD_BASE, (double)modifier);
 
 		if (extra_fields & EXTRA_FIELDS_LIMITS) {
@@ -462,36 +463,37 @@ static int mk_sensor_row(ami_device *dev, const char *sensor,
 					(values.limit_f_r != AMI_STATUS_OK)) {
 			sprintf(row[col++], "%s", "N/A");
 		} else {
-			char limit_w_str[LIMIT_STR_SIZE] = { 0 };
-			char limit_c_str[LIMIT_STR_SIZE] = { 0 };
-			char limit_f_str[LIMIT_STR_SIZE] = { 0 };
+			char limit_w_str[LIMIT_STR_MAX] = { 0 };
+			char limit_c_str[LIMIT_STR_MAX] = { 0 };
+			char limit_f_str[LIMIT_STR_MAX] = { 0 };
 
 			/* Warning limit */
 			if (values.limit_w_r == AMI_STATUS_OK)
-				sprintf(limit_w_str, "%.3f", values.limit_w);
+				snprintf(limit_w_str, sizeof(limit_w_str), "%.3f", values.limit_w);
 			else
-				sprintf(limit_w_str, "%s", "N/A");
+				snprintf(limit_w_str, sizeof(limit_w_str), "%s", "N/A");
 
 			/* Critical limit */
 			if (values.limit_c_r == AMI_STATUS_OK)
-				sprintf(limit_c_str, "%.3f", values.limit_c);
+				snprintf(limit_c_str, sizeof(limit_c_str), "%.3f", values.limit_c);
 			else
-				sprintf(limit_c_str, "%s", "N/A");
+				snprintf(limit_c_str, sizeof(limit_c_str), "%s", "N/A");
 
 			/* Fatal limit */
 			if (values.limit_f_r == AMI_STATUS_OK)
-				sprintf(limit_f_str, "%.3f", values.limit_f);
+				snprintf(limit_f_str, sizeof(limit_f_str), "%.3f", values.limit_f);
 			else
-				sprintf(limit_f_str, "%s", "N/A");
+				snprintf(limit_f_str, sizeof(limit_f_str), "%s", "N/A");
 
-			sprintf(
+			snprintf(
 				row[col++],
+				TABLE_FIELD_MAX,
 				"%*s, %*s, %*s",
-				LIMIT_STR_SIZE - 1,
+				LIMIT_STR_WIDTH,
 				limit_w_str,
-				LIMIT_STR_SIZE - 1,
+				LIMIT_STR_WIDTH,
 				limit_c_str,
-				LIMIT_STR_SIZE - 1,
+				LIMIT_STR_WIDTH,
 				limit_f_str
 			);
 		}
@@ -874,6 +876,9 @@ static int populate_sensor_values(ami_device *dev, void *values,
 		current_sensor = current_sensor->next;
 	}
 
+	/* the row for the AUX cables is only used if the card has that sensor */
+	*n_rows = j;
+
 	if (sensor_data->sensor)
 		free(sensors);
 
@@ -926,10 +931,9 @@ static int print_sensor_data(ami_device *dev, int extra_fields,
 
 		n_rows = num;
 
-		/* Add extra row for AUX cable count (table format only) */
-		if (fmt == APP_OUT_FORMAT_TABLE) {
+		/* Add extra row for AUX cable count: a table is printed for every format */
+		if (n_rows > 0)
 			n_rows++;
-		}
 	}
 
 	if (n_rows == 0)

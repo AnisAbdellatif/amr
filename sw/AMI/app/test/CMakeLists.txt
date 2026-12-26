@@ -216,6 +216,49 @@ add_test(NAME test_aved
 	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
 )
 
+add_executable(test_cmds
+	test_cmds.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_bar_rd.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_bar_wr.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_eeprom_wr.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_cfgmem_copy.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_cfgmem_flags_rd.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_pdi_program.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_sensors.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../apputils.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../json.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../printer.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../sensors.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../table.c
+)
+
+target_include_directories(test_cmds PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}
+	${CMAKE_CURRENT_SOURCE_DIR}/../
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers
+	${CMAKE_CURRENT_SOURCE_DIR}/../../test
+	${CMAKE_CURRENT_SOURCE_DIR}/../../api/include
+	${CMAKE_CURRENT_SOURCE_DIR}/../../ext/CMocka/include
+)
+
+# Drop what the commands do not use and what needs libami.
+target_compile_options(test_cmds PRIVATE
+	-ffunction-sections
+	-fdata-sections
+)
+
+target_link_libraries(test_cmds
+	m
+	cmocka
+	-Wl,--gc-sections
+	-Wl,--wrap=confirm_action
+)
+
+add_test(NAME test_cmds
+	COMMAND test_cmds
+	WORKING_DIRECTORY ${UNIT_TEST_BIN_OUTPUT_DIR}
+)
+
 if (COVERAGE_ENABLE)
 	include(${CMAKE_CURRENT_SOURCE_DIR}/../../test/CodeCoverage.cmake)
 	append_coverage_compiler_flags()
@@ -226,6 +269,7 @@ if (COVERAGE_ENABLE)
 		test_sensors.c
 		test_apputils.c
 		test_aved.c
+		test_cmds.c
 	)
 
 	SETUP_TARGET_FOR_COVERAGE_LCOV(

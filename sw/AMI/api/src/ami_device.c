@@ -496,13 +496,19 @@ int ami_open_cdev(ami_device *dev)
  */
 int ami_close_cdev(ami_device *dev)
 {
+	int fd = AMI_INVALID_FD;
+
 	if (!dev)
 		return AMI_API_ERROR(AMI_ERROR_EINVAL);
 
 	if (dev->cdev == AMI_INVALID_FD)
 		return AMI_STATUS_OK;  /* Device already closed */
 
-	if (close(dev->cdev) != AMI_LINUX_STATUS_ERROR)
+	/* closed even if close() reports an error */
+	fd = dev->cdev;
+	dev->cdev = AMI_INVALID_FD;
+
+	if (close(fd) != AMI_LINUX_STATUS_ERROR)
 		return AMI_STATUS_OK;
 
 	return AMI_API_ERROR(AMI_ERROR_EBADF);
@@ -895,7 +901,7 @@ int ami_dev_read_uuid(ami_device *dev, char buf[AMI_LOGIC_UUID_SIZE])
 			return AMI_API_ERROR_M(AMI_ERROR_ERET, "no logic uuid");
 
 		memset(buf, 0x00, AMI_LOGIC_UUID_SIZE);
-		strncpy(buf, raw_buf, AMI_LOGIC_UUID_SIZE - 1);
+		memcpy(buf, raw_buf, strnlen(raw_buf, AMI_LOGIC_UUID_SIZE - 1));
 		ret = AMI_STATUS_OK;
 	}
 
@@ -1091,7 +1097,7 @@ int ami_dev_get_pci_cpulist(ami_device *dev, char buf[AMI_PCI_CPULIST_SIZE])
 		/* Strip newline */
 		raw_buf[strcspn(raw_buf, "\r\n")] = 0;
 		memset(buf, 0x00, AMI_PCI_CPULIST_SIZE);
-		strncpy(buf, raw_buf, AMI_PCI_CPULIST_SIZE - 1);
+		memcpy(buf, raw_buf, strnlen(raw_buf, AMI_PCI_CPULIST_SIZE - 1));
 		ret = AMI_STATUS_OK;
 	}
 
@@ -1113,7 +1119,7 @@ int ami_dev_get_state(ami_device *dev, char buf[AMI_DEV_STATE_SIZE])
 		/* Strip newline */
 		raw_buf[strcspn(raw_buf, "\r\n")] = 0;
 		memset(buf, 0x00, AMI_DEV_STATE_SIZE);
-		strncpy(buf, raw_buf, AMI_DEV_STATE_SIZE - 1);
+		memcpy(buf, raw_buf, strnlen(raw_buf, AMI_DEV_STATE_SIZE - 1));
 		ret = AMI_STATUS_OK;
 	}
 
@@ -1135,7 +1141,7 @@ int ami_dev_get_name(ami_device *dev, char buf[AMI_DEV_NAME_SIZE])
 		/* Strip newline */
 		raw_buf[strcspn(raw_buf, "\r\n")] = 0;
 		memset(buf, 0x00, AMI_DEV_NAME_SIZE);
-		strncpy(buf, raw_buf, AMI_DEV_NAME_SIZE - 1);
+		memcpy(buf, raw_buf, strnlen(raw_buf, AMI_DEV_NAME_SIZE - 1));
 		ret = AMI_STATUS_OK;
 	}
 

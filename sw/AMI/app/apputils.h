@@ -169,11 +169,12 @@ int format_mfg_date(long mins, char *str, size_t len);
  * @values: Buffer containing values which were read.
  * @num_values: Number of values which were read.
  * @value_size: Size of a single value in the data buffer.
+ * @append: Add the values to the end of the file instead of replacing it.
  *
  * Return: EXIT_SUCCESS or EXIT_FAILURE.
  */
 int write_hex_data(const char *fname, void *values, uint32_t num_values,
-	size_t value_size);
+	size_t value_size, bool append);
 
 /**
  * parse_output_options() - Parse output related options.

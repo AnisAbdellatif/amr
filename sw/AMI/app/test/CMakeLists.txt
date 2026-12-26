@@ -220,9 +220,11 @@ add_executable(test_cmds
 	test_cmds.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_bar_rd.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_bar_wr.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../cmd_handlers/cmd_sensors.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../apputils.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../json.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../printer.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../sensors.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../table.c
 )
 
@@ -242,6 +244,7 @@ target_compile_options(test_cmds PRIVATE
 )
 
 target_link_libraries(test_cmds
+	m
 	cmocka
 	-Wl,--gc-sections
 	-Wl,--wrap=confirm_action

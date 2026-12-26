@@ -17,6 +17,7 @@
 /* API includes */
 #include "ami_device.h"
 #include "ami_mem_access.h"
+#include "ami_sensor.h"
 
 /* App includes */
 #include "commands.h"
@@ -32,6 +33,11 @@ static uint32_t bar[BAR_WORDS];     /* registers from ADDR on */
 static uint32_t max_read;           /* most registers read at once */
 static uint32_t n_written;
 static uint32_t n_asked;            /* questions to the user */
+static struct ami_sensor card_sensors[3] = {
+	{ .name = "12V_AUX1", .next = &card_sensors[1] },
+	{ .name = "pcb", .next = &card_sensors[2] },
+	{ .name = "vccint" },
+};
 static char dir[] = "/tmp/test_cmds_XXXXXX";
 static char out_path[PATH_MAX];     /* stdout of a command */
 static char file_path[PATH_MAX];
@@ -104,6 +110,73 @@ int ami_mem_bar_write(ami_device *dev, uint8_t idx, uint64_t offset, uint32_t va
 	n_written++;
 	return AMI_STATUS_OK;
 }
+
+int ami_dev_find_next(ami_device **dev, int b, int d, int f, ami_device *prev)
+{
+	return AMI_STATUS_ERROR;
+}
+
+int ami_sensor_discover(ami_device *dev)
+{
+	return AMI_STATUS_OK;
+}
+
+int ami_sensor_get_num_total(ami_device *dev, int *num)
+{
+	*num = 4;
+	return AMI_STATUS_OK;
+}
+
+int ami_sensor_get_sensors(ami_device *dev, struct ami_sensor **sensors, int *num)
+{
+	*sensors = card_sensors;
+	*num = ARRAY_SIZE(card_sensors);
+	return AMI_STATUS_OK;
+}
+
+int ami_sensor_get_type(ami_device *dev, const char *sensor_name, uint32_t *type)
+{
+	*type = !strcmp(sensor_name, "pcb") ? AMI_SENSOR_TYPE_TEMP :
+		!strcmp(sensor_name, "vccint") ? (AMI_SENSOR_TYPE_VOLTAGE | AMI_SENSOR_TYPE_CURRENT) :
+		AMI_SENSOR_TYPE_VOLTAGE;
+	return AMI_STATUS_OK;
+}
+
+/* Every sensor shows 12, an average of 11, no maximum and three limits. */
+#define FAKE_SENSOR(type) \
+int ami_sensor_get_##type##_value(ami_device *dev, const char *name, long *val, \
+	enum ami_sensor_status *status) \
+{ \
+	*val = 12000; \
+	*status = AMI_SENSOR_STATUS_OK; \
+	return AMI_STATUS_OK; \
+} \
+int ami_sensor_get_##type##_unit_mod(ami_device *dev, const char *name, \
+	enum ami_sensor_unit_mod *mod) \
+{ \
+	*mod = AMI_SENSOR_UNIT_MOD_MILLI; \
+	return AMI_STATUS_OK; \
+} \
+int ami_sensor_get_##type##_uptime_max(ami_device *dev, const char *name, long *val) \
+{ \
+	return AMI_STATUS_ERROR; \
+} \
+int ami_sensor_get_##type##_uptime_average(ami_device *dev, const char *name, long *val) \
+{ \
+	*val = 11000; \
+	return AMI_STATUS_OK; \
+} \
+int ami_sensor_get_##type##_limit(ami_device *dev, const char *name, \
+	enum ami_sensor_limit limit, long *val) \
+{ \
+	*val = (limit == AMI_SENSOR_LIMIT_WARN) ? 1234567890 : 85000; \
+	return AMI_STATUS_OK; \
+}
+
+FAKE_SENSOR(temp)
+FAKE_SENSOR(power)
+FAKE_SENSOR(current)
+FAKE_SENSOR(voltage)
 
 bool __wrap_confirm_action(const char *prompt, const char yes, int attempts)
 {
@@ -275,11 +348,46 @@ static void test_bar_wr(void **state)
 	unlink(file_path);
 }
 
+static void test_sensors(void **state)
+{
+	char cmd_line[PATH_MAX + 64] = { 0 };
+	char *table = NULL;
+	char *out = NULL;
+
+	/* no maximum does not mean no average, and a long limit is not cut */
+	assert_int_equal(run(&cmd_sensors, "-d c1:00.0 -v", &table), EXIT_SUCCESS);
+	assert_non_null(strstr(table, "# of 12V_AUX cables connected |        1 | valid"));
+	assert_non_null(strstr(table, "| 12.000 C | valid  | N/A | 11.000 C | 1234567.890,  85.000,  85.000\r\n"));
+	assert_non_null(strstr(table, "\r\nvccint "));
+	assert_non_null(strstr(table, "| 12.000 V | valid  | N/A | 11.000 V | 1234567.890,  85.000,  85.000\r\n\r\n"));
+
+	/* the table is the same if there is a file too */
+	snprintf(cmd_line, sizeof(cmd_line), "-d c1:00.0 -v -f json -o %s", file_path);
+	assert_int_equal(run(&cmd_sensors, cmd_line, &out), EXIT_SUCCESS);
+	assert_int_equal(strncmp(out, table, strlen(table)), 0);
+	free(out);
+	free(table);
+	out = read_text(file_path);
+	assert_non_null(strstr(out, "\"aux_cable_count\""));
+	assert_non_null(strstr(out, "\"vccint\""));
+	free(out);
+	unlink(file_path);
+
+	/* a card without AUX cables has no row for them, not even an empty one */
+	strcpy(card_sensors[0].name, "12v_pex");
+	assert_int_equal(run(&cmd_sensors, "-d c1:00.0", &table), EXIT_SUCCESS);
+	assert_null(strstr(table, "cables connected"));
+	assert_non_null(strstr(table, "| 12.000 V | valid \r\n\r\n"));
+	assert_non_null(strstr(table, "\r\n12v_pex "));
+	free(table);
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_bar_rd),
 		cmocka_unit_test(test_bar_wr),
+		cmocka_unit_test(test_sensors),
 	};
 
 	return cmocka_run_group_tests(tests, setup, teardown);

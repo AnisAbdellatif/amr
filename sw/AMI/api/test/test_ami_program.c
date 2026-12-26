@@ -44,6 +44,37 @@ static struct wrapper w_fclose = { REAL, REAL, 0, 0 };
 /* Redefinitions/Wrapping                                                    */
 /*****************************************************************************/
 
+/* The rest of the API, which always succeeds here */
+
+volatile __thread enum ami_error ami_last_error;
+static int n_locks;
+
+int ami_pci_lock(bool exclusive) { n_locks++; return AMI_STATUS_OK; }
+void ami_pci_unlock(void) { n_locks--; }
+int ami_pci_find_card(struct ami_pci_addr *addr,
+	struct ami_pci_addr funcs[AMI_PCI_FUNCS_MAX], int *n) { return AMI_STATUS_OK; }
+int ami_pci_keep_port_awake(const struct ami_pci_addr *addr) { return AMI_STATUS_OK; }
+bool ami_pci_present(const struct ami_pci_addr *addr) { return true; }
+int ami_pci_remove(const struct ami_pci_addr *addr) { return AMI_STATUS_OK; }
+int ami_pci_rescan(void) { return AMI_STATUS_OK; }
+int ami_msleep(long msec) { return AMI_STATUS_OK; }
+int ami_dev_check_state(const struct ami_pci_addr *addr, bool ready) { return AMI_STATUS_OK; }
+void ami_dev_delete(ami_device **dev) { }
+int ami_dev_find_addr(ami_device **dev, const struct ami_pci_addr *addr) { return AMI_STATUS_OK; }
+struct ami_pci_addr ami_dev_get_addr(const ami_device *dev) { return (struct ami_pci_addr){ 0 }; }
+const char *ami_get_last_error(void) { return ""; }
+int ami_watch_driver_events(struct ami_event_data *event_data,
+	ami_event_handler callback, void *data) { return AMI_STATUS_OK; }
+int ami_stop_watching_events(struct ami_event_data *event_data) { return AMI_STATUS_OK; }
+void calculate_md5(const uint8_t *data, uint32_t len, uint8_t *md5_out) { }
+
+/* Every path must release the lock */
+static int check_unlocked(void **state)
+{
+	assert_int_equal(n_locks, 0);
+	return 0;
+}
+
 int __wrap_ami_dev_hot_reset(ami_device **dev)
 {
 	return AMI_STATUS_OK;
@@ -259,7 +290,7 @@ void test_happy_ami_prog_download_pdi(void **state)
 	WRAPPER_ACTION(OK, fclose);
 	will_return(__wrap_ioctl, AMI_LINUX_STATUS_OK);
 	assert_int_equal(
-		ami_prog_download_pdi(&dev, "a", 0),
+		ami_prog_download_pdi(&dev, "a", 0, 0, NULL),
 		AMI_STATUS_OK
 	);
 }
@@ -273,7 +304,7 @@ void test_fail_ami_prog_download_pdi(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
 	assert_int_equal(
-		ami_prog_download_pdi(NULL, "a", 0),
+		ami_prog_download_pdi(NULL, "a", 0, 0, NULL),
 		AMI_STATUS_ERROR
 	);
 
@@ -281,7 +312,7 @@ void test_fail_ami_prog_download_pdi(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
 	assert_int_equal(
-		ami_prog_download_pdi(&dev, NULL, 0),
+		ami_prog_download_pdi(&dev, NULL, 0, 0, NULL),
 		AMI_STATUS_ERROR
 	);
 
@@ -298,14 +329,14 @@ void test_fail_ami_prog_download_pdi(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
 	assert_int_equal(
-		ami_prog_download_pdi(&dev, "a", 0),
+		ami_prog_download_pdi(&dev, "a", 0, 0, NULL),
 		AMI_STATUS_ERROR
 	);
 
 	/* Failure path - ami_open_cdev fails */
 	will_return(__wrap_ami_open_cdev, AMI_STATUS_ERROR);
 	assert_int_equal(
-		ami_prog_download_pdi(&dev, "a", 0),
+		ami_prog_download_pdi(&dev, "a", 0, 0, NULL),
 		AMI_STATUS_ERROR
 	);
 
@@ -315,7 +346,7 @@ void test_fail_ami_prog_download_pdi(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EBADF);
 	assert_int_equal(
-		ami_prog_download_pdi(&dev, "a", 0),
+		ami_prog_download_pdi(&dev, "a", 0, 0, NULL),
 		AMI_STATUS_ERROR
 	);
 
@@ -327,7 +358,7 @@ void test_fail_ami_prog_download_pdi(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
 	assert_int_equal(
-		ami_prog_download_pdi(&dev, "a", 0),
+		ami_prog_download_pdi(&dev, "a", 0, 0, NULL),
 		AMI_STATUS_ERROR
 	);
 
@@ -340,7 +371,7 @@ void test_fail_ami_prog_download_pdi(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
 	assert_int_equal(
-		ami_prog_download_pdi(&dev, "a", 0),
+		ami_prog_download_pdi(&dev, "a", 0, 0, NULL),
 		AMI_STATUS_ERROR
 	);
 
@@ -354,7 +385,7 @@ void test_fail_ami_prog_download_pdi(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_ENOMEM);
 	assert_int_equal(
-		ami_prog_download_pdi(&dev, "a", 0),
+		ami_prog_download_pdi(&dev, "a", 0, 0, NULL),
 		AMI_STATUS_ERROR
 	);
 
@@ -368,7 +399,7 @@ void test_fail_ami_prog_download_pdi(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
 	assert_int_equal(
-		ami_prog_download_pdi(&dev, "a", 0),
+		ami_prog_download_pdi(&dev, "a", 0, 0, NULL),
 		AMI_STATUS_ERROR
 	);
 	w_fseek.current = fseek_orig;
@@ -386,7 +417,7 @@ void test_fail_ami_prog_download_pdi(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
 	assert_int_equal(
-		ami_prog_download_pdi(&dev, "a", 0),
+		ami_prog_download_pdi(&dev, "a", 0, 0, NULL),
 		AMI_STATUS_ERROR
 	);
 }
@@ -444,7 +475,7 @@ void test_happy_ami_prog_copy_partition(void **state)
 	will_return(__wrap_ami_open_cdev, AMI_STATUS_OK);
 	will_return(__wrap_ioctl, AMI_LINUX_STATUS_OK);
 	assert_int_equal(
-		ami_prog_copy_partition(&dev, 0, 1),
+		ami_prog_copy_partition(&dev, 0, 0, 0, 1, NULL),
 		AMI_STATUS_OK
 	);
 }
@@ -457,7 +488,7 @@ void test_fail_ami_prog_copy_partition(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
 	assert_int_equal(
-		ami_prog_copy_partition(NULL, 0, 1),
+		ami_prog_copy_partition(NULL, 0, 0, 0, 1, NULL),
 		AMI_STATUS_ERROR
 	);
 
@@ -467,14 +498,14 @@ void test_fail_ami_prog_copy_partition(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
 	assert_int_equal(
-		ami_prog_copy_partition(&dev, 0, 1),
+		ami_prog_copy_partition(&dev, 0, 0, 0, 1, NULL),
 		AMI_STATUS_ERROR
 	);
 
 	/* Failure path - ami_open_cdev fails */
 	will_return(__wrap_ami_open_cdev, AMI_STATUS_ERROR);
 	assert_int_equal(
-		ami_prog_copy_partition(&dev, 0, 1),
+		ami_prog_copy_partition(&dev, 0, 0, 0, 1, NULL),
 		AMI_STATUS_ERROR
 	);
 }
@@ -488,7 +519,7 @@ void test_happy_ami_prog_get_fpt_header(void **state)
 	will_return(__wrap_ami_open_cdev, AMI_STATUS_OK);
 	will_return(__wrap_ioctl, AMI_LINUX_STATUS_OK);
 	assert_int_equal(
-		ami_prog_get_fpt_header(&dev, &header),
+		ami_prog_get_fpt_header(&dev, 0, &header),
 		AMI_STATUS_OK
 	);
 }
@@ -502,7 +533,7 @@ void test_fail_ami_prog_get_fpt_header(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
 	assert_int_equal(
-		ami_prog_get_fpt_header(NULL, &header),
+		ami_prog_get_fpt_header(NULL, 0, &header),
 		AMI_STATUS_ERROR
 	);
 
@@ -510,7 +541,7 @@ void test_fail_ami_prog_get_fpt_header(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
 	assert_int_equal(
-		ami_prog_get_fpt_header(&dev, NULL),
+		ami_prog_get_fpt_header(&dev, 0, NULL),
 		AMI_STATUS_ERROR
 	);
 
@@ -520,14 +551,14 @@ void test_fail_ami_prog_get_fpt_header(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
 	assert_int_equal(
-		ami_prog_get_fpt_header(&dev, &header),
+		ami_prog_get_fpt_header(&dev, 0, &header),
 		AMI_STATUS_ERROR
 	);
 
 	/* Failure path - ami_open_cdev fails */
 	will_return(__wrap_ami_open_cdev, AMI_STATUS_ERROR);
 	assert_int_equal(
-		ami_prog_get_fpt_header(&dev, &header),
+		ami_prog_get_fpt_header(&dev, 0, &header),
 		AMI_STATUS_ERROR
 	);
 }
@@ -541,7 +572,7 @@ void test_happy_ami_prog_get_fpt_partition(void **state)
 	will_return(__wrap_ami_open_cdev, AMI_STATUS_OK);
 	will_return(__wrap_ioctl, AMI_LINUX_STATUS_OK);
 	assert_int_equal(
-		ami_prog_get_fpt_partition(&dev, 0, &part),
+		ami_prog_get_fpt_partition(&dev, 0, 0, &part),
 		AMI_STATUS_OK
 	);
 }
@@ -555,7 +586,7 @@ void test_fail_ami_prog_get_fpt_partition(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
 	assert_int_equal(
-		ami_prog_get_fpt_partition(NULL, 0, &part),
+		ami_prog_get_fpt_partition(NULL, 0, 0, &part),
 		AMI_STATUS_ERROR
 	);
 
@@ -563,7 +594,7 @@ void test_fail_ami_prog_get_fpt_partition(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EINVAL);
 	assert_int_equal(
-		ami_prog_get_fpt_partition(&dev, 0, NULL),
+		ami_prog_get_fpt_partition(&dev, 0, 0, NULL),
 		AMI_STATUS_ERROR
 	);
 
@@ -573,14 +604,14 @@ void test_fail_ami_prog_get_fpt_partition(void **state)
 	expect_function_call(__wrap_ami_set_last_error);
 	expect_value(__wrap_ami_set_last_error, err, AMI_ERROR_EIO);
 	assert_int_equal(
-		ami_prog_get_fpt_partition(&dev, 0, &part),
+		ami_prog_get_fpt_partition(&dev, 0, 0, &part),
 		AMI_STATUS_ERROR
 	);
 
 	/* Failure path - ami_open_cdev fails */
 	will_return(__wrap_ami_open_cdev, AMI_STATUS_ERROR);
 	assert_int_equal(
-		ami_prog_get_fpt_partition(&dev, 0, &part),
+		ami_prog_get_fpt_partition(&dev, 0, 0, &part),
 		AMI_STATUS_ERROR
 	);
 }
@@ -590,16 +621,16 @@ void test_fail_ami_prog_get_fpt_partition(void **state)
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
-		cmocka_unit_test(test_happy_ami_prog_download_pdi),
-		cmocka_unit_test(test_fail_ami_prog_download_pdi),
-		cmocka_unit_test(test_happy_ami_prog_device_boot),
-		cmocka_unit_test(test_fail_ami_prog_device_boot),
-		cmocka_unit_test(test_happy_ami_prog_copy_partition),
-		cmocka_unit_test(test_fail_ami_prog_copy_partition),
-		cmocka_unit_test(test_happy_ami_prog_get_fpt_header),
-		cmocka_unit_test(test_fail_ami_prog_get_fpt_header),
-		cmocka_unit_test(test_happy_ami_prog_get_fpt_partition),
-		cmocka_unit_test(test_fail_ami_prog_get_fpt_partition),
+		cmocka_unit_test_teardown(test_happy_ami_prog_download_pdi, check_unlocked),
+		cmocka_unit_test_teardown(test_fail_ami_prog_download_pdi, check_unlocked),
+		cmocka_unit_test_teardown(test_happy_ami_prog_device_boot, check_unlocked),
+		cmocka_unit_test_teardown(test_fail_ami_prog_device_boot, check_unlocked),
+		cmocka_unit_test_teardown(test_happy_ami_prog_copy_partition, check_unlocked),
+		cmocka_unit_test_teardown(test_fail_ami_prog_copy_partition, check_unlocked),
+		cmocka_unit_test_teardown(test_happy_ami_prog_get_fpt_header, check_unlocked),
+		cmocka_unit_test_teardown(test_fail_ami_prog_get_fpt_header, check_unlocked),
+		cmocka_unit_test_teardown(test_happy_ami_prog_get_fpt_partition, check_unlocked),
+		cmocka_unit_test_teardown(test_fail_ami_prog_get_fpt_partition, check_unlocked),
 	};
 
 	return cmocka_run_group_tests(tests, NULL, NULL);

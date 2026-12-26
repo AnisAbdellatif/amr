@@ -114,6 +114,38 @@ void *__wrap_calloc(size_t nmemb, size_t size)
 	return ret;
 }
 
+const char *ami_get_last_error(void) { return ""; }
+
+/* Limit getters */
+
+int ami_sensor_get_temp_limit(ami_device *dev, const char *sensor_name,
+	enum ami_sensor_limit limit_type, long *val)
+{
+	*val = 1;
+	return AMI_STATUS_OK;
+}
+
+int ami_sensor_get_voltage_limit(ami_device *dev, const char *sensor_name,
+	enum ami_sensor_limit limit_type, long *val)
+{
+	*val = 1;
+	return AMI_STATUS_OK;
+}
+
+int ami_sensor_get_current_limit(ami_device *dev, const char *sensor_name,
+	enum ami_sensor_limit limit_type, long *val)
+{
+	*val = 1;
+	return AMI_STATUS_OK;
+}
+
+int ami_sensor_get_power_limit(ami_device *dev, const char *sensor_name,
+	enum ami_sensor_limit limit_type, long *val)
+{
+	*val = 1;
+	return AMI_STATUS_OK;
+}
+
 /* Status getters */
 
 int __wrap_ami_sensor_get_temp_status(ami_device *dev, const char *sensor_name,
@@ -701,6 +733,7 @@ void test_fail_report_sensors(void **state)
 	will_return_count(__wrap_find_app_option, NULL, 2);
 	will_return(__wrap_ami_dev_get_pci_bdf, AMI_STATUS_OK);
 	will_return(__wrap_ami_dev_find_next, AMI_STATUS_OK);
+	will_return(__wrap_ami_dev_find_next, AMI_STATUS_ERROR);
 	will_return(__wrap_ami_sensor_discover, AMI_STATUS_ERROR);
 	assert_int_not_equal(
 		report_sensors(NULL),
@@ -1082,206 +1115,59 @@ void test_fail_static_populate_sensor_header(void **state)
 void test_happy_static_get_all_sensor_values(void **state)
 {
 	ami_device *dev = (ami_device*)1;
-	const char *sensor = "foo";
-	double value = 0, max = 0, avg = 0;
-	enum ami_sensor_unit_mod mod = 0;
-	enum ami_sensor_status status = 0;
-	int max_ret = 1, avg_ret = 1;
+	const int types[] = {
+		AMI_SENSOR_TYPE_TEMP,
+		AMI_SENSOR_TYPE_POWER,
+		AMI_SENSOR_TYPE_CURRENT,
+		AMI_SENSOR_TYPE_VOLTAGE
+	};
+	int i = 0;
 
-	/* Happy path - temperature */
-	get_all_sensor_values(
-		dev, sensor,
-		AMI_SENSOR_TYPE_TEMP, EXTRA_FIELDS_ALL,
-		&value, &status,
-		&mod,
-		&max_ret, &max,
-		&avg_ret, &avg
-	);
-	ASSERT_NE_AND_SET(value, 0);
-	ASSERT_NE_AND_SET(status, 0);
-	ASSERT_NE_AND_SET(mod, 0);
-	ASSERT_NE_AND_SET(max_ret, 1);
-	ASSERT_NE_AND_SET(max, 0);
-	ASSERT_NE_AND_SET(avg_ret, 1);
-	ASSERT_NE_AND_SET(avg, 0);
+	/* Happy path - every sensor type, with and without converted units */
+	for (i = 0; i < 8; i++) {
+		struct sensor_values values = { .max_r = 1, .avg_r = 1 };
+		bool convert = (i >= 4);
 
-	/* Happy path - power */
-	get_all_sensor_values(
-		dev, sensor,
-		AMI_SENSOR_TYPE_POWER, EXTRA_FIELDS_ALL,
-		&value, &status,
-		&mod,
-		&max_ret, &max,
-		&avg_ret, &avg
-	);
-	ASSERT_NE_AND_SET(value, 0);
-	ASSERT_NE_AND_SET(status, 0);
-	ASSERT_NE_AND_SET(mod, 0);
-	ASSERT_NE_AND_SET(max_ret, 1);
-	ASSERT_NE_AND_SET(max, 0);
-	ASSERT_NE_AND_SET(avg_ret, 1);
-	ASSERT_NE_AND_SET(avg, 0);
-
-	/* Happy path - current */
-	get_all_sensor_values(
-		dev, sensor,
-		AMI_SENSOR_TYPE_CURRENT, EXTRA_FIELDS_ALL,
-		&value, &status,
-		&mod,
-		&max_ret, &max,
-		&avg_ret, &avg
-	);
-	ASSERT_NE_AND_SET(value, 0);
-	ASSERT_NE_AND_SET(status, 0);
-	ASSERT_NE_AND_SET(mod, 0);
-	ASSERT_NE_AND_SET(max_ret, 1);
-	ASSERT_NE_AND_SET(max, 0);
-	ASSERT_NE_AND_SET(avg_ret, 1);
-	ASSERT_NE_AND_SET(avg, 0);
-
-	/* Happy path - voltage */
-	get_all_sensor_values(
-		dev, sensor,
-		AMI_SENSOR_TYPE_VOLTAGE, EXTRA_FIELDS_ALL,
-		&value, &status,
-		&mod,
-		&max_ret, &max,
-		&avg_ret, &avg
-	);
-	ASSERT_NE_AND_SET(value, 0);
-	ASSERT_NE_AND_SET(status, 0);
-	ASSERT_NE_AND_SET(mod, 0);
-	ASSERT_NE_AND_SET(max_ret, 1);
-	ASSERT_NE_AND_SET(max, 0);
-	ASSERT_NE_AND_SET(avg_ret, 1);
-	ASSERT_NE_AND_SET(avg, 0);
-
-	/* Happy path - omit `mod` argument */
-	get_all_sensor_values(
-		dev, sensor,
-		AMI_SENSOR_TYPE_VOLTAGE, EXTRA_FIELDS_ALL,
-		&value, &status,
-		NULL,
-		&max_ret, &max,
-		&avg_ret, &avg
-	);
-	ASSERT_NE_AND_SET(value, 0);
-	ASSERT_NE_AND_SET(status, 0);
-	ASSERT_NE_AND_SET(max_ret, 1);
-	ASSERT_NE_AND_SET(max, 0);
-	ASSERT_NE_AND_SET(avg_ret, 1);
-	ASSERT_NE_AND_SET(avg, 0);
+		get_all_sensor_values(
+			dev, "foo",
+			types[i % 4], EXTRA_FIELDS_MAX | EXTRA_FIELDS_AVG,
+			&values, convert
+		);
+		assert_true(values.value != 0);
+		assert_int_not_equal(values.status, 0);
+		if (convert)
+			assert_int_equal(values.mod, AMI_SENSOR_UNIT_MOD_NONE);
+		else
+			assert_int_not_equal(values.mod, AMI_SENSOR_UNIT_MOD_NONE);
+		assert_int_equal(values.max_r, AMI_STATUS_OK);
+		assert_true(values.max != 0);
+		assert_int_equal(values.avg_r, AMI_STATUS_OK);
+		assert_true(values.avg != 0);
+	}
 }
 
 void test_fail_static_get_all_sensor_values(void **state)
 {
 	/* Note: this is a void function so no errors are returned. */
 	ami_device *dev = (ami_device*)1;
-	const char *sensor = "foo";
-	double value = 0, max = 0, avg = 0;
-	enum ami_sensor_unit_mod mod = 0;
-	enum ami_sensor_status status = 0;
-	int max_ret = 0, avg_ret = 0;
+	struct sensor_values values = { 0 };
 
-	/* Failure path - invalid `dev` argument */
-	get_all_sensor_values(
-		NULL, sensor,
-		0, 0,
-		&value, &status,
-		&mod,
-		&max_ret, &max,
-		&avg_ret, &avg
-	);
-
-	/* Failure path - invalid `sensor` argument */
-	get_all_sensor_values(
-		dev, NULL,
-		0, 0,
-		&value, &status,
-		&mod,
-		&max_ret, &max,
-		&avg_ret, &avg
-	);
-
-	/* Failure path - invalid `value` argument */
-	get_all_sensor_values(
-		dev, sensor,
-		0, 0,
-		NULL, &status,
-		&mod,
-		&max_ret, &max,
-		&avg_ret, &avg
-	);
-
-	/* Failure path - invalid `status` argument */
-	get_all_sensor_values(
-		dev, sensor,
-		0, 0,
-		&value, NULL,
-		&mod,
-		&max_ret, &max,
-		&avg_ret, &avg
-	);
-
-	/* Failure path - invalid `max_ret` argument */
-	get_all_sensor_values(
-		dev, sensor,
-		0, 0,
-		&value, &status,
-		&mod,
-		NULL, &max,
-		&avg_ret, &avg
-	);
-
-	/* Failure path - invalid `max` argument */
-	get_all_sensor_values(
-		dev, sensor,
-		0, 0,
-		&value, &status,
-		&mod,
-		&max_ret, NULL,
-		&avg_ret, &avg
-	);
-
-	/* Failure path - invalid `avg_ret` argument */
-	get_all_sensor_values(
-		dev, sensor,
-		0, 0,
-		&value, &status,
-		&mod,
-		&max_ret, &max,
-		NULL, &avg
-	);
-
-	/* Failure path - invalid `avg` argument */
-	get_all_sensor_values(
-		dev, sensor,
-		0, 0,
-		&value, &status,
-		&mod,
-		&max_ret, &max,
-		&avg_ret, NULL
-	);
+	/* Failure path - invalid `values` argument */
+	get_all_sensor_values(dev, "foo", AMI_SENSOR_TYPE_TEMP, 0, NULL, false);
 
 	/* Failure path - invalid sensor type */
-	get_all_sensor_values(
-		dev, sensor,
-		-1, 0,
-		&value, &status,
-		&mod,
-		&max_ret, &max,
-		&avg_ret, &avg
-	);
+	get_all_sensor_values(dev, "foo", -1, 0, &values, false);
+	assert_true(values.value == 0);
 }
 
 void test_happy_static_mk_sensor_row(void **state)
 {
 	int i = 0;
 	ami_device *dev = (ami_device*)1;
-	char *row[5] = { 0 };
+	char *row[6] = { 0 };
 
-	for (i = 0; i < 5; i++) {
-		row[i] = calloc(10, sizeof(char));
+	for (i = 0; i < 6; i++) {
+		row[i] = calloc(TABLE_FIELD_MAX, sizeof(char));
 		assert_non_null(row[i]);
 	}
 
@@ -1294,7 +1180,7 @@ void test_happy_static_mk_sensor_row(void **state)
 	/* Happy path - make_unit_string fails, get_all_sensor_values fails */
 	mk_sensor_row(dev, "foo", -1, 0, EXTRA_FIELDS_ALL, row);
 
-	for (i = 0; i < 5; i++)
+	for (i = 0; i < 6; i++)
 		free(row[i]);
 }
 
@@ -1524,17 +1410,18 @@ void test_fail_static_construct_sensor_json(void **state)
 void test_happy_static_populate_sensor_values(void **state)
 {
 	int i = 0;
+	int n_rows = 1, n_fields = 6;
 	ami_device *dev = (ami_device*)1;
 	struct app_sensor_data data = { EXTRA_FIELDS_ALL, "foo" };
 	struct app_sensor_data data_no_name = { EXTRA_FIELDS_ALL, NULL };
 	/* Table data */
-	char *row[5] = { 0 };
+	char *row[6] = { 0 };
 	char ***values = NULL;
 	/* JSON data */
 	JsonNode node = { 0 };
 
-	for (i = 0; i < 5; i++) {
-		row[i] = calloc(10, sizeof(char));
+	for (i = 0; i < 6; i++) {
+		row[i] = calloc(TABLE_FIELD_MAX, sizeof(char));
 		assert_non_null(row[i]);
 	}
 
@@ -1548,8 +1435,8 @@ void test_happy_static_populate_sensor_values(void **state)
 	populate_sensor_values(
 		dev,
 		values,
-		1,
-		5,
+		&n_rows,
+		&n_fields,
 		APP_OUT_FORMAT_TABLE,
 		(void*)&data
 	);
@@ -1559,9 +1446,9 @@ void test_happy_static_populate_sensor_values(void **state)
 	will_return(__wrap_ami_sensor_get_type, AMI_STATUS_OK);
 	populate_sensor_values(
 		dev,
-		values,
-		1,
-		5,
+		&node,
+		&n_rows,
+		&n_fields,
 		APP_OUT_FORMAT_JSON,
 		(void*)&data
 	);
@@ -1571,9 +1458,9 @@ void test_happy_static_populate_sensor_values(void **state)
 	will_return(__wrap_ami_sensor_get_type, AMI_STATUS_OK);
 	populate_sensor_values(
 		dev,
-		values,
-		1,
-		5,
+		&node,
+		&n_rows,
+		&n_fields,
 		APP_OUT_FORMAT_JSON,
 		(void*)&data
 	);
@@ -1583,9 +1470,9 @@ void test_happy_static_populate_sensor_values(void **state)
 	will_return(__wrap_ami_sensor_get_type, AMI_STATUS_OK);
 	populate_sensor_values(
 		dev,
-		values,
-		1,
-		5,
+		&node,
+		&n_rows,
+		&n_fields,
 		APP_OUT_FORMAT_JSON,
 		(void*)&data
 	);
@@ -1595,9 +1482,9 @@ void test_happy_static_populate_sensor_values(void **state)
 	will_return(__wrap_ami_sensor_get_type, AMI_STATUS_OK);
 	populate_sensor_values(
 		dev,
-		values,
-		1,
-		5,
+		&node,
+		&n_rows,
+		&n_fields,
 		APP_OUT_FORMAT_JSON,
 		(void*)&data
 	);
@@ -1609,13 +1496,13 @@ void test_happy_static_populate_sensor_values(void **state)
 	populate_sensor_values(
 		dev,
 		values,
-		1,
-		5,
+		&n_rows,
+		&n_fields,
 		APP_OUT_FORMAT_TABLE,
 		(void*)&data_no_name
 	);
 
-	for (i = 0; i < 5; i++)
+	for (i = 0; i < 6; i++)
 		free(row[i]);
 
 	free(values);
@@ -1623,7 +1510,7 @@ void test_happy_static_populate_sensor_values(void **state)
 
 void test_fail_static_populate_sensor_values(void **state)
 {
-	int i = 0;
+	int n_rows = 1, n_fields = 5;
 	ami_device *dev = (ami_device*)1;
 	char *placeholder = "foo";
 	struct app_sensor_data data = { EXTRA_FIELDS_ALL, "foo" };
@@ -1634,8 +1521,8 @@ void test_fail_static_populate_sensor_values(void **state)
 		populate_sensor_values(
 			dev,
 			NULL,
-			0,
-			0,
+			&n_rows,
+			&n_fields,
 			APP_OUT_FORMAT_TABLE,
 			&data
 		),
@@ -1647,8 +1534,8 @@ void test_fail_static_populate_sensor_values(void **state)
 		populate_sensor_values(
 			dev,
 			(void*)placeholder,
-			0,
-			0,
+			&n_rows,
+			&n_fields,
 			APP_OUT_FORMAT_TABLE,
 			NULL
 		),
@@ -1660,8 +1547,8 @@ void test_fail_static_populate_sensor_values(void **state)
 		populate_sensor_values(
 			NULL,
 			(void*)placeholder,
-			0,
-			0,
+			&n_rows,
+			&n_fields,
 			APP_OUT_FORMAT_TABLE,
 			&data
 		),
@@ -1674,8 +1561,8 @@ void test_fail_static_populate_sensor_values(void **state)
 		populate_sensor_values(
 			dev,
 			(void*)placeholder,
-			0,
-			0,
+			&n_rows,
+			&n_fields,
 			APP_OUT_FORMAT_TABLE,
 			&data
 		),
@@ -1688,8 +1575,8 @@ void test_fail_static_populate_sensor_values(void **state)
 		populate_sensor_values(
 			dev,
 			(void*)placeholder,
-			0,
-			0,
+			&n_rows,
+			&n_fields,
 			APP_OUT_FORMAT_TABLE,
 			&data_no_name
 		),
@@ -1702,8 +1589,8 @@ void test_fail_static_populate_sensor_values(void **state)
 		populate_sensor_values(
 			dev,
 			(void*)placeholder,
-			1,
-			1,
+			&n_rows,
+			&n_fields,
 			-1,
 			&data_no_name
 		),

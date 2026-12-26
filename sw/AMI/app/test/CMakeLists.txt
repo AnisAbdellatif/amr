@@ -62,6 +62,7 @@ target_include_directories(test_printer PRIVATE
 )
 
 target_link_libraries(test_printer
+	m
 	cmocka
 	-Wl,--wrap=print_table
 	-Wl,--wrap=json_mkobject

@@ -72,7 +72,7 @@ void *__wrap_calloc(size_t num, size_t size)
 void test_happy_print_table_row(void **state)
 {
 	char *values[] = { "a", "b" };
-	int col_widths[] = { 2 };
+	int col_widths[] = { 2, 2 };
 	int right_align[] = { TABLE_ALIGN_RIGHT, TABLE_ALIGN_RIGHT };
 	int left_align[] = { TABLE_ALIGN_LEFT, TABLE_ALIGN_LEFT };
 

@@ -199,7 +199,7 @@ int ami_gcq_wait_response(gcq_metal_ctx *ctx, uint16_t expected_cid,
         if (elapsed_ms >= timeout_ms)
             return -1;
 
-        usleep(100);  /* Poll every 100us instead of 1ms for faster response */
+        usleep(1000);  /* Every poll is a PCIe read, a reply takes milliseconds */
     }
 }
 

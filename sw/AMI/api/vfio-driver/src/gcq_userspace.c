@@ -1596,6 +1596,8 @@ uint32_t gcq_userspace_start_heartbeat(gcq_metal_ctx *ctx)
  */
 uint32_t gcq_userspace_close(gcq_metal_ctx *ctx)
 {
+    bool hb_running;
+
     if (!ctx) {
         return GCQ_ERRORS_INVALID_HANDLE;
     }
@@ -1605,16 +1607,17 @@ uint32_t gcq_userspace_close(gcq_metal_ctx *ctx)
      * The heartbeat thread calls gcq_userspace_write() which takes ctx->lock;
      * joining while holding the lock would deadlock.
      * The log thread accesses bar0 directly — join it before we unmap BAR0.
+     * Tell both to stop before waiting for one, so that they end together.
      */
-    if (ctx->hb_running) {
-        ctx->hb_running = false;
-        pthread_join(ctx->hb_thread, NULL);
-    }
+    hb_running = ctx->hb_running;
+    ctx->hb_running = false;
     if (ctx->log_running) {
         (void)gcq_userspace_stop_logging(ctx);
         dump_amc_log(ctx);
         gcq_log_save_index(ctx);
     }
+    if (hb_running)
+        pthread_join(ctx->hb_thread, NULL);
 
     pthread_mutex_lock(&ctx->lock);
 

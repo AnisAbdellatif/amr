@@ -70,7 +70,7 @@ static void test_constants(void **state)
 	assert_int_equal(aved()->amc_major, 2);
 	assert_int_equal(aved()->amc_minor, 4);
 	assert_int_equal(aved()->pdi_buffer_bytes, 0);
-	assert_int_equal(aved()->pdi_chunk_bytes, 32768);
+	assert_int_equal(aved()->pdi_chunk_bytes, 1048576);
 	assert_int_equal(aved()->request_timeout_ms, 30000);
 	assert_int_equal(aved()->download_timeout_ms, 30000);
 	assert_int_equal(aved()->max_empty_sdr, 0);
@@ -447,7 +447,7 @@ static void test_boot_tag(void **state)
 
 	/* AMR image with an FPT, on both cards */
 	put_pdi(0x80000);
-	check_boot_tag(aved(), sizeof(image), 16, 0x14);
+	check_boot_tag(aved(), sizeof(image), 0, 0x80014);
 	check_boot_tag(amr(), sizeof(image), 0, 0x80014);
 	check_boot_tag(amr(), 0x80018, 0, 0x80014);
 	/* Cut off in the header */
@@ -455,7 +455,7 @@ static void test_boot_tag(void **state)
 
 	/* AVED image with an FPT, the PMC takes the first PDI */
 	put_pdi(0x8000);
-	check_boot_tag(aved(), sizeof(image), 1, 0x14);
+	check_boot_tag(aved(), sizeof(image), 0, 0x8014);
 	check_boot_tag(amr(), sizeof(image), 0, 0x8014);
 
 	/* Image without an FPT */

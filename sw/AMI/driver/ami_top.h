@@ -11,7 +11,8 @@
 #include <linux/pci.h>
 #include <linux/pid.h>
 #include <linux/list.h>
-#include <linux/semaphore.h>
+#include <linux/mutex.h>
+#include <linux/rwsem.h>
 
 #include "ami.h"
 #include "ami_vsec.h"
@@ -99,8 +100,13 @@ enum pf_dev_cache_type {
  * @pcie_config: PCI specific data
  * @endpoints: PCI endpoints (UUID, sGCQ, etc...)
  * @amc_ctrl_ctxt: AMC data struct.
- * @ioctl_sema: Semaphore used by the IOCTL handler. The remove callback takes it to
- *   wait for a running command.
+ * @ioctl_sema: Every IOCTL command holds it shared while it runs. The remove
+ *   callback takes it exclusively to wait for the running commands.
+ * @ioctl_lock: Mutex which allows only one IOCTL command at a time to use the flash,
+ *   the BARs, the EEPROM, the modules or the boot settings, see `dev_unlocked_ioctl`.
+ *   It is taken before @ioctl_sema: a command which waits here for a long flash
+ *   does not hold @ioctl_sema yet, so the remove callback only has to wait for the
+ *   commands which run. The remove callback never takes this mutex.
  * @sensor_refresh: Sensor update interval in milliseconds.
  * @num_sensor_repos: Number of discovered sensor repos.
  * @sensor_repos: Discovered sensor repos.
@@ -137,7 +143,8 @@ struct pf_dev_struct {
 	pcie_config_struct         *pcie_config;
 	endpoints_struct           *endpoints;
 	struct amc_control_ctxt    *amc_ctrl_ctxt;  /* Only applicable for PF0 */
-	struct semaphore            ioctl_sema;
+	struct rw_semaphore         ioctl_sema;
+	struct mutex                ioctl_lock;
 	uint16_t                    sensor_refresh;
 	uint8_t                     num_sensor_repos;
 	struct sdr_repo            *sensor_repos;

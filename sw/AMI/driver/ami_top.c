@@ -303,15 +303,15 @@ static void delete_pf_dev_data(struct pf_dev_struct *pf_dev)
 	remove_sysfs(&pf_dev->pci->dev);
 
 	/*
-	 * Wait for a running command. Those which come later fail because of the
+	 * Wait for the running commands. Those which come later fail because of the
 	 * PF_DEV_STATE_SHUTDOWN state.
 	 */
-	down(&pf_dev->ioctl_sema);
+	down_write(&pf_dev->ioctl_sema);
 	shutdown_pf_dev_services(pf_dev);
 	delete_sensors(pf_dev);
 	release_vsec_mem(&pf_dev->endpoints);
 	release_pcie_mem(&pf_dev->pcie_config);
-	up(&pf_dev->ioctl_sema);
+	up_write(&pf_dev->ioctl_sema);
 
 	mutex_lock(&pf_dev_lock);
 	/* This does nothing if the probe failed before there was a minor number. */
@@ -362,7 +362,8 @@ static int create_pf_dev_data(struct pci_dev *dev)
 	pf_dev->pcie_bus_num = dev->bus->number;
 	pf_dev->pcie_device_num = PCI_SLOT(dev->devfn);
 	pf_dev->pcie_function_num = PCI_FUNC(dev->devfn);
-	sema_init(&pf_dev->ioctl_sema, 1);
+	init_rwsem(&pf_dev->ioctl_sema);
+	mutex_init(&pf_dev->ioctl_lock);
 	mutex_init(&pf_dev->app_lock);
 	mutex_init(&pf_dev->sensor_lock);
 	INIT_LIST_HEAD(&pf_dev->apps);

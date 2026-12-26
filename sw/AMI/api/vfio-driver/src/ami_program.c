@@ -544,11 +544,12 @@ int ami_prog_update_fpt(ami_device *dev, const char *path, uint8_t boot_device,
  *   5. Rescan the PCI bus and bind the PFs to vfio-pci again
  *   6. Re-acquire the device handle, which waits for the AMC
  *
- * If the card is not back and READY then, start again at step 3.
+ * If the card is not back and READY then, bind and open it once more after a
+ * while. If that fails too, start again at step 3.
  */
 #define POR_AMC_DELAY_MS		(1200)   /* Wait after BOOT_SEL before recovery */
 #define POR_OSPI_WAIT_MS		(30000)  /* Wait for OSPI boot and firmware init */
-#define POR_POST_RESCAN_MS		(5000)   /* Wait after PCI rescan */
+#define POR_POST_RESCAN_MS		(5000)   /* Wait before the second try to open */
 #define POR_REACQUIRE_RETRY_COUNT	(3)
 #define POR_REACQUIRE_RETRY_DELAY_MS	(2000)
 
@@ -621,19 +622,27 @@ static int device_boot(struct ami_device **dev, uint32_t partition)
 		if (step != AMI_STATUS_OK)
 			break;
 
-		ami_msleep(POR_POST_RESCAN_MS);
+		for (int try = 0; try < 2; try++) {
+			if (try > 0) {
+				ami_dev_delete(dev);
+				ami_msleep(POR_POST_RESCAN_MS);
+			}
 
-		/*
-		 * The other functions may differ, this can be another image. If one
-		 * that is there cannot be bound, opening the device shows whether
-		 * that matters.
-		 */
-		for (int i = 0; i < n_funcs; i++) {
-			if (bound[i] && ami_pci_present(&funcs[i]))
-				ami_dev_bind_vfio(&funcs[i]);
+			/*
+			 * The other functions may differ, this can be another image. If
+			 * one that is there cannot be bound, opening the device shows
+			 * whether that matters.
+			 */
+			for (int i = 0; i < n_funcs; i++) {
+				if (bound[i] && ami_pci_present(&funcs[i]))
+					ami_dev_bind_vfio(&funcs[i]);
+			}
+
+			step = ami_dev_reopen(dev, &addr, true);
+
+			if (step == AMI_STATUS_OK)
+				break;
 		}
-
-		step = ami_dev_reopen(dev, &addr, true);
 
 		if ((step == AMI_STATUS_OK) && (removed == AMI_STATUS_OK))
 			return AMI_STATUS_OK;

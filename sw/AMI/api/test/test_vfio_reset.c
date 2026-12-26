@@ -935,7 +935,8 @@ static void test_device_boot(void **state)
 	assert_false(port_may_sleep);
 	assert_non_null(dev);
 	assert_true(dev->gcq_ctx->open);
-	assert_true(slept >= 30000);
+	/* the time of the POR, and nothing after the rescan */
+	assert_int_equal(slept, 1200 + 30000);
 	assert_false(is_locked(LOCK_EX));
 	ami_dev_delete(&dev);
 }
@@ -955,10 +956,19 @@ static void test_device_boot_late(void **state)
 	dev = find();
 	dev->quick_open = false;
 	dev->gcq_ctx->wait = true;
+	late = 1;
+	slept = 0;
+	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
+	assert_string_equal(any_order(events), "boot - - rescan bind bind late");
+	assert_int_equal(slept, 1200 + 30000 + 5000);
+	assert_non_null(dev);
+
+	/* the second time in a row, it is removed again */
+	events[0] = '\0';
 	late = 2;
 	assert_int_equal(ami_prog_device_boot(&dev, 1), AMI_STATUS_OK);
-	assert_string_equal(any_order(events), "boot - - rescan bind bind late "
-		"- - rescan bind bind late - - rescan bind bind");
+	assert_string_equal(any_order(events), "boot - - rescan bind bind late late "
+		"- - rescan bind bind");
 	assert_non_null(dev);
 	ami_dev_delete(&dev);
 }

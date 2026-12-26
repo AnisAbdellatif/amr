@@ -338,6 +338,26 @@ static void test_random_first_cid(void **state)
 	assert_int_equal(gcq_userspace_deinit(), GCQ_ERRORS_NONE);
 }
 
+/* An IDENTIFY inside of a flash must not start the heartbeats again. */
+static void test_nested_pause(void **state)
+{
+	gcq_metal_ctx *ctx = NULL;
+
+	(void)state;
+	assert_int_equal(gcq_userspace_init(), GCQ_ERRORS_NONE);
+	assert_int_equal(gcq_userspace_create_context(&ctx, 7, false), GCQ_ERRORS_NONE);
+
+	gcq_userspace_pause_heartbeat(ctx, true);
+	gcq_userspace_pause_heartbeat(ctx, true);
+	gcq_userspace_pause_heartbeat(ctx, false);
+	assert_int_equal(ctx->hb_paused, 1);
+	gcq_userspace_pause_heartbeat(ctx, false);
+	assert_int_equal(ctx->hb_paused, 0);
+
+	assert_int_equal(gcq_userspace_destroy_context(ctx), GCQ_ERRORS_NONE);
+	assert_int_equal(gcq_userspace_deinit(), GCQ_ERRORS_NONE);
+}
+
 static sigset_t thread_mask;
 
 static void *get_mask(void *arg)
@@ -372,6 +392,7 @@ int main(void)
 		cmocka_unit_test(test_card_off_the_bus),
 		cmocka_unit_test(test_full_queue),
 		cmocka_unit_test(test_random_first_cid),
+		cmocka_unit_test(test_nested_pause),
 		cmocka_unit_test(test_thread_signals),
 	};
 

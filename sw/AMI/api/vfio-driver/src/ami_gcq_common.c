@@ -314,6 +314,21 @@ int ami_gcq_send_heartbeat(gcq_metal_ctx *ctx)
     return (resp.rcode == AMC_PROXY_RESULT_SUCCESS) ? 0 : -1;
 }
 
+static void release_shm(gcq_metal_ctx **ctx)
+{
+    gcq_userspace_unlock_shm(*ctx);
+}
+
+static gcq_metal_ctx *take_shm(gcq_metal_ctx *ctx)
+{
+    gcq_userspace_lock_shm(ctx);
+    return ctx;
+}
+
+/* Hold the data area of the shared memory until the end of the function */
+#define HOLD_SHM(ctx) \
+    __attribute__((cleanup(release_shm), unused)) gcq_metal_ctx *shm_held = take_shm(ctx)
+
 /**
  * ami_gcq_get_sdr() - Fetch SDR (Sensor Data Records) from firmware
  *
@@ -332,6 +347,8 @@ int ami_gcq_get_sdr(gcq_metal_ctx *ctx, uint8_t repo_type, struct sdr_repo *repo
     if (!ctx || !repo_out) {
         return -1;
     }
+
+    HOLD_SHM(ctx);
 
     /* Allocate response buffer */
     sdr_buffer = (uint8_t *)malloc(SDR_RESP_LEN);
@@ -468,6 +485,8 @@ int ami_gcq_eeprom_read(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_t
         return -1;
     }
 
+    HOLD_SHM(ctx);
+
     cid = ami_gcq_allocate_cid(ctx);
 
     /* Build EEPROM read request */
@@ -534,6 +553,8 @@ int ami_gcq_eeprom_write(gcq_metal_ctx *ctx, uint8_t offset, uint8_t len, uint8_
         return -1;
     }
 
+    HOLD_SHM(ctx);
+
     /* First, write data to shared memory */
     volatile uint8_t *dest = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + data_offset, len);
     if (!dest) {
@@ -593,6 +614,8 @@ int ami_gcq_module_read(gcq_metal_ctx *ctx, uint8_t device_id, uint8_t page,
     if (!ctx || !data_out) {
         return -1;
     }
+
+    HOLD_SHM(ctx);
 
     cid = ami_gcq_allocate_cid(ctx);
 
@@ -661,6 +684,8 @@ int ami_gcq_module_write(gcq_metal_ctx *ctx, uint8_t device_id, uint8_t page,
     if (!ctx || !data_in) {
         return -1;
     }
+
+    HOLD_SHM(ctx);
 
     /* First, write data to shared memory */
     volatile uint8_t *dest = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET + data_offset, len);
@@ -782,9 +807,7 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
                                      uint32_t partition,
                                      const uint8_t *pdi_md5,
                                      uint32_t total_pdi_size,
-                                     bool settle,
-                                     ami_event_handler progress_cb,
-                                     void *cb_data)
+                                     bool settle)
 {
     struct amc_proxy_cmd_request req = {0};
     uint16_t cid;
@@ -802,6 +825,8 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
     if (!ctx || !chunk_data || !pdi_md5) {
         return -1;
     }
+
+    HOLD_SHM(ctx);
 
     /* Get shared memory data buffer info */
     struct amc_shared_mem *shm = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET, sizeof(*shm));
@@ -981,11 +1006,6 @@ static int ami_gcq_pdi_chunk_common(gcq_metal_ctx *ctx,
 
     ami_gcq_free_cid(ctx, cid);
 
-    /* Call progress callback if provided */
-    if (progress_cb) {
-        progress_cb(AMI_EVENT_STATUS_OK, chunk_len, cb_data);
-    }
-
     /* Success - chunk was submitted to GCQ */
     return 0;
 }
@@ -1010,10 +1030,16 @@ int ami_gcq_pdi_download_chunk(gcq_metal_ctx *ctx,
                                 ami_event_handler progress_cb,
                                 void *cb_data)
 {
-    return ami_gcq_pdi_chunk_common(ctx, AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD,
-                                    chunk_data, chunk_len, chunk_num, chunk_size_kb,
-                                    is_last_chunk, boot_device, partition,
-                                    pdi_md5, total_pdi_size, settle, progress_cb, cb_data);
+    int ret = ami_gcq_pdi_chunk_common(ctx, AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD,
+                                       chunk_data, chunk_len, chunk_num, chunk_size_kb,
+                                       is_last_chunk, boot_device, partition,
+                                       pdi_md5, total_pdi_size, settle);
+
+    /* Without the shared memory, the callback may send commands */
+    if ((ret == 0) && progress_cb)
+        progress_cb(AMI_EVENT_STATUS_OK, chunk_len, cb_data);
+
+    return ret;
 }
 
 /**
@@ -1041,10 +1067,16 @@ int ami_gcq_pdi_program_chunk(gcq_metal_ctx *ctx,
      * with program_pdi / program_apu_pdi / program_rpu_pdi set → iAPC_PdiProgram().
      * Opcode 0xB raises PDI_PROGRAM_START and targets flash download instead.
      */
-    return ami_gcq_pdi_chunk_common(ctx, AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD,
-                                    chunk_data, chunk_len, chunk_num, chunk_size_kb,
-                                    is_last_chunk, boot_device, partition,
-                                    pdi_md5, total_pdi_size, settle, progress_cb, cb_data);
+    int ret = ami_gcq_pdi_chunk_common(ctx, AMC_PROXY_CMD_OPCODE_PDI_DOWNLOAD,
+                                       chunk_data, chunk_len, chunk_num, chunk_size_kb,
+                                       is_last_chunk, boot_device, partition,
+                                       pdi_md5, total_pdi_size, settle);
+
+    /* Without the shared memory, the callback may send commands */
+    if ((ret == 0) && progress_cb)
+        progress_cb(AMI_EVENT_STATUS_OK, chunk_len, cb_data);
+
+    return ret;
 }
 
 /**
@@ -1062,6 +1094,8 @@ int ami_gcq_partition_copy(gcq_metal_ctx *ctx, uint32_t src_device, uint32_t src
     if (!ctx) {
         return -1;
     }
+
+    HOLD_SHM(ctx);
 
     /* Get shared data memory region from AMC shared memory structure */
     struct amc_shared_mem *shm = gcq_userspace_bar0_at(ctx, AMC_SHARED_MEM_OFFSET, sizeof(*shm));

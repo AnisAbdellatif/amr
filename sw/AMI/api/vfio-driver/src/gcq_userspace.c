@@ -196,11 +196,12 @@ struct gcq_metal_ctx_internal
     /* Synchronization */
     pthread_mutex_t lock;
     pthread_mutex_t log_drain_lock;
+    pthread_mutex_t shm_lock;    /* Data area of the shared memory */
 
     /* Heartbeat background thread */
     pthread_t       hb_thread;
     volatile bool   hb_running;
-    volatile bool   hb_paused;   /* Skip heartbeats during PDI/flash (userspace CQ guard) */
+    int             hb_paused;   /* Number of commands which skip heartbeats, e.g. PDI/flash */
     volatile bool   gcq_halted;  /* Set after heartbeat fatal (legacy stop_gcq_services) */
 
     /* Firmware log background thread */
@@ -781,7 +782,7 @@ static void *gcq_heartbeat_thread(void *arg)
     bool fatal_event_raised = false;
 
     while (ctx->hb_running) {
-        if (ctx->state == GCQ_STATE_ATTACHED && !ctx->hb_paused && !ctx->gcq_halted) {
+        if (ctx->state == GCQ_STATE_ATTACHED && (__atomic_load_n(&ctx->hb_paused, __ATOMIC_SEQ_CST) == 0) && !ctx->gcq_halted) {
             if (!fatal_event_raised && fail_count < HEARTBEAT_FAIL_THRESHOLD) {
                 struct amc_proxy_cmd_request req = {0};
                 struct com_queue_entry resp = {0};
@@ -991,7 +992,7 @@ uint32_t gcq_userspace_create_context(gcq_metal_ctx **ctx_out, int uio_num, bool
     ctx->is_initialized    = false;
     ctx->consumer_attached = false;
     ctx->hb_running        = false;
-    ctx->hb_paused         = false;
+    ctx->hb_paused         = 0;
     ctx->gcq_halted        = false;
     ctx->log_running       = false;
     ctx->last_log_index    = 0;
@@ -1017,6 +1018,14 @@ uint32_t gcq_userspace_create_context(gcq_metal_ctx **ctx_out, int uio_num, bool
     }
 
     if (pthread_mutex_init(&ctx->pending.lock, NULL) != 0) {
+        pthread_mutex_destroy(&ctx->log_drain_lock);
+        pthread_mutex_destroy(&ctx->lock);
+        free(ctx);
+        return GCQ_ERRORS_INVALID_INSTANCE;
+    }
+
+    if (pthread_mutex_init(&ctx->shm_lock, NULL) != 0) {
+        pthread_mutex_destroy(&ctx->pending.lock);
         pthread_mutex_destroy(&ctx->log_drain_lock);
         pthread_mutex_destroy(&ctx->lock);
         free(ctx);
@@ -1692,6 +1701,7 @@ uint32_t gcq_userspace_destroy_context(gcq_metal_ctx *ctx)
     pthread_mutex_destroy(&ctx->pending.lock);
 
     /* Free context */
+    pthread_mutex_destroy(&ctx->shm_lock);
     free(ctx);
 
     GCQ_DEBUG("Context destroyed\n");
@@ -1734,11 +1744,16 @@ uint32_t gcq_userspace_write(gcq_metal_ctx *ctx,
 
     ring = ctx->producer;  /* SQ */
 
-    /* Check if we can produce (with timeout) - poll WITHOUT holding mutex */
+    /* Wait for a free slot, without the mutex between the tries */
     clock_gettime(CLOCK_MONOTONIC, &start);
     bool warned = false;
 
-    while (!gcq_can_produce(ring, ctx->bar_base)) {
+    while (1) {
+        pthread_mutex_lock(&ctx->lock);
+        if (gcq_can_produce(ring, ctx->bar_base))
+            break;  /* and keep the mutex for the write */
+        pthread_mutex_unlock(&ctx->lock);
+
         if (timeout_ms == 0) {
             return GCQ_ERRORS_PRODUCER_NO_FREE_SLOTS;
         }
@@ -1760,15 +1775,6 @@ uint32_t gcq_userspace_write(gcq_metal_ctx *ctx,
         }
 
         usleep(10);  /* 10us instead of 1ms for faster submission */
-    }
-
-    /* Now lock mutex only for the actual write operation */
-    pthread_mutex_lock(&ctx->lock);
-
-    /* Double-check we can still produce (race condition protection) */
-    if (!gcq_can_produce(ring, ctx->bar_base)) {
-        pthread_mutex_unlock(&ctx->lock);
-        return GCQ_ERRORS_PRODUCER_NO_FREE_SLOTS;
     }
 
     /* Get slot address */
@@ -1888,8 +1894,18 @@ uint32_t gcq_userspace_pause_heartbeat(gcq_metal_ctx *ctx, bool pause)
     if (!ctx)
         return GCQ_ERRORS_INVALID_ARG;
 
-    ctx->hb_paused = pause;
+    __atomic_add_fetch(&ctx->hb_paused, pause ? 1 : -1, __ATOMIC_SEQ_CST);
     return GCQ_ERRORS_NONE;
+}
+
+void gcq_userspace_lock_shm(gcq_metal_ctx *ctx)
+{
+    pthread_mutex_lock(&ctx->shm_lock);
+}
+
+void gcq_userspace_unlock_shm(gcq_metal_ctx *ctx)
+{
+    pthread_mutex_unlock(&ctx->shm_lock);
 }
 
 uint32_t gcq_userspace_wait_idle(gcq_metal_ctx *ctx, uint32_t timeout_ms)

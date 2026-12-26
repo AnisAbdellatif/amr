@@ -235,6 +235,7 @@ static bool auto_reply;
 static uint32_t auto_rcode;
 static int n_requests;
 static bool heartbeat_paused;
+static bool shm_locked;
 static uint64_t now_ms = 5000;
 static long slept_us;
 
@@ -301,6 +302,20 @@ uint32_t gcq_userspace_pause_heartbeat(gcq_metal_ctx *ctx, bool pause)
 	return GCQ_ERRORS_NONE;
 }
 
+void gcq_userspace_lock_shm(gcq_metal_ctx *ctx)
+{
+	(void)ctx;
+	assert_false(shm_locked);
+	shm_locked = true;
+}
+
+void gcq_userspace_unlock_shm(gcq_metal_ctx *ctx)
+{
+	(void)ctx;
+	assert_true(shm_locked);
+	shm_locked = false;
+}
+
 uint64_t ami_monotonic_ms(void)
 {
 	return now_ms;
@@ -345,6 +360,7 @@ static int gcq_setup(void **state)
 static int gcq_teardown(void **state)
 {
 	(void)state;
+	assert_false(shm_locked);
 	free(bar0);
 	return 0;
 }
@@ -425,12 +441,22 @@ static void test_late_reply(void **state)
 	assert_int_equal(ami_gcq_wait_response(CTX, cid, &resp, 0), -1);
 }
 
+/* The callback may send commands of its own, so it must not hold the shared memory. */
+static void count_progress(enum ami_event_status status, uint64_t ctr, void *data)
+{
+	(void)status;
+	(void)ctr;
+	assert_false(shm_locked);
+	(*(int *)data)++;
+}
+
 /* Only result code 0 is a flashed chunk. */
 static void test_chunk_result(void **state)
 {
 	const uint8_t md5[MD5_SIZE] = { 0 };
 	uint8_t chunk[256];
 	uint32_t rcode;
+	int n_progress = 0;
 
 	(void)state;
 
@@ -442,9 +468,10 @@ static void test_chunk_result(void **state)
 
 		auto_rcode = rcode;
 		ret = ami_gcq_pdi_download_chunk(CTX, chunk, sizeof(chunk), 0, 1, true, 0, 0,
-			md5, sizeof(chunk), false, NULL, NULL);
+			md5, sizeof(chunk), false, count_progress, &n_progress);
 		assert_int_equal(ret, rcode ? -1 : 0);
 	}
+	assert_int_equal(n_progress, 1);
 
 	/* A buffer outside of the BAR is refused before anything is written. */
 	((struct amc_shared_mem *)&bar0[AMC_SHARED_MEM_OFFSET])->data.amc_data_end = 0xFFFFFFFF;

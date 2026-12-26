@@ -16,6 +16,7 @@
 
 /* API includes */
 #include "ami_device.h"
+#include "ami_eeprom_access.h"
 #include "ami_mem_access.h"
 #include "ami_sensor.h"
 
@@ -108,6 +109,11 @@ int ami_mem_bar_write_range(ami_device *dev, uint8_t idx, uint64_t offset,
 int ami_mem_bar_write(ami_device *dev, uint8_t idx, uint64_t offset, uint32_t val)
 {
 	n_written++;
+	return AMI_STATUS_OK;
+}
+
+int ami_eeprom_write(ami_device *dev, uint8_t offset, uint8_t num, uint8_t *val)
+{
 	return AMI_STATUS_OK;
 }
 
@@ -346,6 +352,14 @@ static void test_bar_wr(void **state)
 	assert_null(strstr(out, "more register(s)"));
 	free(out);
 	unlink(file_path);
+
+	/* no question with -F */
+	n_asked = 0;
+	assert_int_equal(run(&cmd_bar_wr, "-d c1:00.0 -b 0 -a 0x1000 -i 5 -F", &out), EXIT_SUCCESS);
+	free(out);
+	assert_int_equal(run(&cmd_eeprom_wr, "-d c1:00.0 -a 0 -i 5 -F", &out), EXIT_SUCCESS);
+	free(out);
+	assert_int_equal(n_asked, 0);
 }
 
 static void test_sensors(void **state)

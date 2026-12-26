@@ -34,6 +34,7 @@
 #define dev_err(dev, ...)	do { } while (0)
 #define dev_warn		dev_err
 #define dev_info		dev_err
+#define dev_dbg			dev_err
 #define dev_vdbg		dev_err
 
 #define PCI_ANY_ID		(~0)
@@ -48,6 +49,7 @@ struct device { int unused; };
 struct eventfd_ctx { int count; };
 struct list_head { int unused; };
 struct mutex { int unused; };
+struct rw_semaphore { int unused; };
 struct semaphore { int unused; };
 struct file;
 struct file_operations;

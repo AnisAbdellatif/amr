@@ -152,13 +152,13 @@ static void test_download_aved(void **state)
 	const struct ami_base *base = ami_base_detect(256 * MIB);
 
 	/* The chunk with the boot tag is written twice, and the second time as last */
-	check_download(base, 3, 3, 0, 100 * KIB + 5, 4, 5);
-	check_download(base, 3, 3, 0, 64 * KIB, 2, 3);
+	check_download(base, 3, 3, 0, 3 * MIB + 5, 4, 5);
+	check_download(base, 3, 3, 0, 2 * MIB, 2, 3);
 	/* With an FPT, for this base design and for the other one */
-	check_download(base, FPT_UPDATE_MAGIC, FPT_UPDATE_FLAG, 0x8000, 100 * KIB + 5, 4, 5);
-	check_download(base, FPT_UPDATE_MAGIC, FPT_UPDATE_FLAG, 0x80000, 580 * KIB, 19, 20);
+	check_download(base, FPT_UPDATE_MAGIC, FPT_UPDATE_FLAG, 0x8000, 3 * MIB + 5, 4, 5);
+	check_download(base, FPT_UPDATE_MAGIC, FPT_UPDATE_FLAG, 0x80000, 1 * MIB + 4, 2, 3);
 	/* The boot tag is in the last chunk anyway */
-	check_download(base, FPT_UPDATE_MAGIC, FPT_UPDATE_FLAG, 0x8000, 32 * KIB + 100, 2, 2);
+	check_download(base, FPT_UPDATE_MAGIC, FPT_UPDATE_FLAG, 0x80000, 580 * KIB, 1, 1);
 	check_download(base, 3, 3, 0, 100, 1, 1);
 }
 

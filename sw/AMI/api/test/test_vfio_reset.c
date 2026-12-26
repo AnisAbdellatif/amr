@@ -631,6 +631,9 @@ void ami_free_sdr_repo(struct sdr_repo *repo)
 
 void ami_dev_free_sensors(ami_device *dev)
 {
+	if (dev->sensors)
+		free(dev->sensors->sensor_data);
+	free(dev->sensors);
 	dev->sensors = NULL;
 }
 
@@ -1057,6 +1060,19 @@ static void test_name(void **state)
 }
 
 /* The number of a closed file can belong to another one soon */
+/* A second close must not drop the reference of another open device */
+static void test_close_twice(void **state)
+{
+	ami_device *dev = find();
+
+	n_init++;	/* the other device */
+	assert_int_equal(ami_close_cdev(dev), AMI_STATUS_OK);
+	assert_int_equal(ami_close_cdev(dev), AMI_STATUS_OK);
+	ami_dev_delete(&dev);
+	assert_int_equal(n_init, 1);
+	n_init--;
+}
+
 static void test_close_legacy(void **state)
 {
 	struct ami_device dev = { .cdev = dup(STDERR_FILENO) };
@@ -1397,6 +1413,7 @@ int main(void)
 		cmocka_unit_test_setup_teardown(test_device_boot_fails, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_strings, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_name, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_close_twice, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_close_legacy, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_out_of_range, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_eeprom_range, setup, teardown),

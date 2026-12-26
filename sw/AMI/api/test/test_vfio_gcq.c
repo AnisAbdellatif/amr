@@ -219,7 +219,7 @@ static void test_sdr_board_info(void **state)
 /*****************************************************************************/
 
 #define CTX		((gcq_metal_ctx *)&pending)
-#define BAR0_SIZE	(AMC_SHARED_MEM_OFFSET + 0x4000)
+#define BAR0_SIZE	(8 * 1024 * 1024)
 
 static struct gcq_pending_queue pending = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
@@ -457,6 +457,30 @@ static void test_partition_copy(void **state)
 	assert_int_equal(ami_gcq_partition_copy(CTX, 0, 1, 1, 2), -1);
 }
 
+/* The firmware takes the address from the first 8 bytes, the request type from the last 4. */
+static void test_module_request(void **state)
+{
+	const uint8_t expected[] = {
+		0xD4, 0x32, 0x20, 0, 0, 0, 0, 0,  /* address in the shared memory */
+		1, 2, 3, 4,                       /* device, page, offset, length */
+		1, 0, 0, 0                        /* write */
+	};
+	uint8_t data[4] = { 0x11, 0x22, 0x33, 0x44 };
+	uint8_t copy[4] = { 0 };
+
+	(void)state;
+
+	auto_reply = true;
+	assert_int_equal(ami_gcq_module_write(CTX, 1, 2, 3, 4, data), 0);
+	assert_int_equal(last_request.hdr.opcode, AMC_PROXY_CMD_OPCODE_MODULE_READ_WRITE);
+	assert_memory_equal(last_request.raw_payload, expected, sizeof(expected));
+
+	assert_int_equal(ami_gcq_module_read(CTX, 1, 2, 3, 4, copy), 0);
+	assert_memory_equal(last_request.raw_payload, expected, 12);
+	assert_int_equal(last_request.raw_payload[12], 0);
+	assert_memory_equal(copy, data, sizeof(data));
+}
+
 /* Only a refusal is an error: the card may be gone before its answer is read. */
 static void test_device_boot(void **state)
 {
@@ -578,6 +602,7 @@ int main(void)
 		gcq_test(test_late_reply),
 		gcq_test(test_chunk_result),
 		gcq_test(test_partition_copy),
+		gcq_test(test_module_request),
 		gcq_test(test_device_boot),
 		cmocka_unit_test(test_mfg_strings),
 	};

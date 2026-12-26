@@ -12,6 +12,7 @@
 #ifndef _AMI_GCQ_COMMON_H_
 #define _AMI_GCQ_COMMON_H_
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <pthread.h>
@@ -160,16 +161,26 @@ struct amc_proxy_eeprom_rw_request_payload {
 
 /**
  * struct amc_proxy_module_rw_request_payload - Module (QSFP) read/write payload
+ * CRITICAL: Must match AMIProxyCmdModulePayload in firmware
  */
 struct amc_proxy_module_rw_request_payload {
-    uint32_t req_type:1;    /* 0=read, 1=write */
-    uint32_t resvd:31;      /* Reserved */
-    uint64_t address;       /* Shared memory address */
+    uint64_t address;       /* Shared memory address - MUST BE FIRST! */
     uint8_t  device_id;     /* Module device ID */
     uint8_t  page;          /* Page number */
     uint8_t  offset;        /* Byte offset within page */
     uint8_t  len;           /* Number of bytes */
+    uint32_t req_type:1;    /* 0=read, 1=write */
+    uint32_t resvd:31;      /* Reserved */
 } __attribute__((packed));
+
+_Static_assert(offsetof(struct amc_proxy_module_rw_request_payload, address) == 0,
+               "module payload does not match the firmware");
+_Static_assert(offsetof(struct amc_proxy_module_rw_request_payload, device_id) == 8,
+               "module payload does not match the firmware");
+_Static_assert(offsetof(struct amc_proxy_module_rw_request_payload, len) == 11,
+               "module payload does not match the firmware");
+_Static_assert(sizeof(struct amc_proxy_module_rw_request_payload) == 16,
+               "module payload does not match the firmware");
 
 /**
  * struct amc_proxy_fpt_partition_payload - FPT partition read/write payload

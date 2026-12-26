@@ -59,7 +59,7 @@ static const struct option long_options[] = {
 };
 
 static const char help_msg[] = \
-	"module_byte_wr - Write to PCI BAR memory\r\n"
+	"module_byte_wr - Write to a QSFP module\r\n"
 	"\r\nThis command requires root/sudo permissions.\r\n"
 	"\r\nUsage:\r\n"
 	"\t" APP_NAME " module_byte_wr -d <bdf> -c <n> -p <n> -b <n> -i <val>\r\n"

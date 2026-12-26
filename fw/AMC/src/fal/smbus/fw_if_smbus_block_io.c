@@ -688,9 +688,8 @@ static uint32_t ulSmbusBlockIoRead(void* pvFwIf,
 
 			if (OSAL_ERRORS_NONE !=
 				iOSAL_Semaphore_Pend(pxThis->pvWriteCallbackSem, ulOsalTimeout)) {
+				/* No message yet, which is normal and not an error to count */
 				ulStatus = FW_IF_ERRORS_TIMEOUT;
-				INC_ERROR_COUNTER(FW_IF_SMBUS_BLOCK_IO_ERRORS_SEMAPHORE_PEND_FAILED)
-				INC_ERROR_COUNTER(FW_IF_SMBUS_BLOCK_IO_ERRORS_READ_FAILED)
 			} else {
 				/* copy data */
 				pvOSAL_MemCpy(pucData,

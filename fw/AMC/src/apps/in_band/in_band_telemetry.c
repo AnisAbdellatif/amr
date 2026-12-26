@@ -702,7 +702,7 @@ static int iAmiCallback(EVLSignal* pxSignal)
 				}
 			} else {
 				iStatus =
-					iAMI_SetPdiCopyCompleteResponse(pxSignal, AMI_PROXY_RESULT_GET_REQUEST_FAILED);
+					iAMI_SetBootSelectCompleteResponse(pxSignal, AMI_PROXY_RESULT_GET_REQUEST_FAILED);
 			}
 
 			if (OK != iStatus) {

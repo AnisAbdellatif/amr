@@ -25,8 +25,7 @@
 
 #define APC_NAME "APC"
 
-#define APC_TASK_SLEEP_MS (100)
-#define APC_POR_DELAY_MS  (500)
+#define APC_POR_DELAY_MS (500)
 
 #define APC_MBOX_SIZE (10)
 
@@ -1443,8 +1442,7 @@ static void vProxyDriverTask(void* pArg)
 				break;
 			}
 		}
-		pxThis->pulStats[APC_PROXY_STATS_TASK_TIME_MS] =
-			UTIL_ELAPSED_TIME_MS(ulStartMs) iOSAL_Task_SleepMs(APC_TASK_SLEEP_MS);
+		pxThis->pulStats[APC_PROXY_STATS_TASK_TIME_MS] = UTIL_ELAPSED_TIME_MS(ulStartMs)
 	}
 }
 
